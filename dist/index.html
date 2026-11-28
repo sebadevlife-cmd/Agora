@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#212327">
+  <meta name="description" content="Ágora, un espacio de trabajo para crear proyectos entre personas y agentes.">
+  <title>Ágora — Lanzamiento Forma</title>
+  <link rel="icon" href="assets/agora.svg">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="dialogs.css">
+  <link rel="stylesheet" href="media.css">
+  <script src="model.js" defer></script>
+  <script src="media.js" defer></script>
+  <script src="dialogs.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="sidebar" id="sidebar" aria-label="Navegación de salas">
+      <div class="brand"><img src="assets/agora.svg" alt="" width="35" height="35"><span>ágora</span><button class="ib side-close" data-act="menu" aria-label="Cerrar navegación" data-icon="x"></button></div>
+      <div class="sidenav-inner">
+        <button class="workspace" data-act="workspace" aria-expanded="false"><span class="space-mark" data-icon="layers-3"></span><strong>Estudio Norte</strong><span class="end" data-icon="chevrons-up-down"></span></button>
+        <div id="workspace-pop" hidden></div>
+        <button class="search" data-act="search"><span data-icon="search"></span>Buscar en el espacio<kbd>Ctrl K</kbd></button>
+        <nav id="room-nav" aria-label="Salas"></nav>
+        <button class="new-room" data-act="create"><span data-icon="plus"></span>Crear sala</button>
+      </div>
+      <div class="side-bottom"><button class="guide" data-act="about"><span data-icon="circle-help"></span>Guía del espacio</button><button class="profile" data-act="profile"><span id="profile-avatar"></span><span><strong>Seba</strong><small>Administrador</small></span><span class="end" data-icon="chevron-down"></span></button></div>
+    </aside>
+    <button class="scrim" data-act="menu" aria-label="Cerrar navegación"></button>
+    <main class="main">
+      <div class="topbar"><button class="ib menu-toggle" data-act="menu" aria-label="Abrir navegación" data-icon="panel-left"></button><div class="breadcrumbs"><span data-icon="panels-top-left"></span><span>Espacio de trabajo</span><i>/</i><span id="crumb-kind">Proyectos</span><i>/</i><b id="crumb-name">Lanzamiento Forma</b></div><button class="demo" data-act="about"><span class="demo-dot"></span>Demo local</button></div>
+      <header class="room-header">
+        <div id="room-emblem" class="room-emblem"></div><div class="room-heading"><div class="title-row"><h1 id="room-title">Lanzamiento Forma</h1><span id="room-type" class="kind-label">Proyecto</span></div><p id="room-description"></p></div>
+        <div class="team-tools"><button class="avatar-stack" data-act="members" id="team-stack" aria-label="Ver participantes"></button><button class="invite" data-act="members"><span data-icon="user-round-plus"></span><span>Invitar</span></button></div>
+      </header>
+      <div class="body-panes">
+        <section class="chat" aria-label="Conversación de la sala">
+          <div class="chat-tabs" aria-label="Contenido de la sala"><button id="tab-chat" data-act="chat"><span data-icon="message-square"></span>Conversación</button><button id="tab-files" data-act="files"><span data-icon="paperclip"></span>Archivos</button><button id="tab-work" class="mobile-work" data-act="work"><span data-icon="panels-top-left"></span>Mesa</button></div>
+          <div id="messages" class="messages"></div>
+          <div id="composer-region" class="composer-region">
+            <div id="draft-file"></div><div class="composer"><textarea id="input" aria-label="Mensaje a la sala" placeholder="Escribí un mensaje al equipo…" rows="2"></textarea><div class="composer-toolbar"><button class="ib" data-act="attach" title="Adjuntar archivo" aria-label="Adjuntar archivo" data-icon="paperclip"></button><button class="ib mention" data-act="mention" title="Mencionar participante" aria-label="Mencionar participante">@</button><div id="mention-pop" class="mention-pop" hidden></div><button class="send" id="send" data-act="send" title="Enviar mensaje" aria-label="Enviar mensaje"><span data-icon="arrow-up"></span></button></div></div>
+            <div class="composer-hint"><span data-icon="corner-down-left"></span> para enviar <span class="hint-divider">/</span> Shift + Enter para una nueva línea</div>
+          </div>
+        </section>
+        <aside class="work" aria-label="Mesa de trabajo" id="work">
+          <div class="work-heading"><span class="work-icon" data-icon="panels-top-left"></span><h2>Mesa de trabajo</h2><span class="live"><span></span>En vivo</span><button class="ib work-close" data-act="chat" aria-label="Ver conversación" data-icon="x"></button></div>
+          <div class="work-scroll" id="work-body"></div>
+        </aside>
+      </div>
+    </main>
+  </div>
+  <dialog id="dialog"></dialog><input id="file-input" type="file" hidden><div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <noscript>Ágora reúne la conversación y las piezas de cada proyecto. Activá JavaScript para abrir las salas y editar sus piezas.</noscript>
+</body>
+</html>

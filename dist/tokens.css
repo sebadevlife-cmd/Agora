@@ -1,0 +1,15 @@
+:root {
+  --font: "Inter", "Segoe UI", Arial, sans-serif;
+  --art-font: "Arial", "Segoe UI", sans-serif;
+  --ink:#202228; --secondary:#51565e; --quiet:#656b75; --muted:#777d86;
+  --line:#e3e5e8; --line-light:#eeeff1; --white:#fff; --soft:#f5f6f7; --panel:#f8f9fa;
+  --side:#202226; --side-box:#2b2d32; --side-border:#3d3f45; --side-text:#e4e5e8;
+  --side-muted:#abadb6; --side-dim:#9498a2; --side-hover:#32353c; --side-shadow:#0002;
+  --blue:#3e54e8; --blue-hover:#3044ce; --blue-ink:#354cd5; --blue-wash:#edf0ff;
+  --blue-border:#ced6ff; --lilac:#e5e6ff; --lilac-ink:#4e54c2; --green:#16704d;
+  --green-wash:#e6f4ea; --green-dot:#369767; --dot-field:#ced1d5; --stage:#f0f1f2;
+  --art-paper:#e6dbcd; --art-blue:#304cca; --art-light:#fffef6; --art-dark:#191b24;
+  --ink-nico:#285e4b; --ink-clara:#5c449d; --default-avatar:#e0e5ff;
+  --shadow:0 4px 15px #232a4012; --art-shadow:0 5px 11px #20242c21;
+  --veil:#191c2b55; --card-shadow:0 1px 2px #00000006; --dialog-shadow:0 18px 60px #141b3c29;
+}
