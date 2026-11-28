@@ -1,0 +1,441 @@
+import { getModelProvider, rulesProvider, type ModelProvider } from "../agents/models/index.ts";
+import type { ModelRequest, RulesHints } from "../agents/models/types.ts";
+import { Pseudonymizer } from "../agents/pii.ts";
+import type { Runtime } from "../jobs/runtime.ts";
+import { adapterFor, streamChat } from "./adapters/index.ts";
+import { costUsd } from "./catalog.ts";
+import { connectionReady, listProviderRows, orgConnections } from "./connections.ts";
+import { LlmError } from "./errors.ts";
+import { getKind } from "./kinds.ts";
+import { findModel, orgCatalog, type OrgModel } from "./registry.ts";
+import { loadRouting, type RoutingConfig, type TaskType } from "./routing.ts";
+import { budgetState, recordUsage, type BudgetState } from "./usage.ts";
+import {
+  emptyUsage, hasImages, textOf,
+  type ChatMessage, type ChatRequest, type ChatResponse, type Connection, type DiscoveredModel, type EmbedResponse, type Locality
+} from "./types.ts";
+
+export type Candidate =
+  | { type: "conn"; ref: string; conn: Connection; model: string; info: OrgModel; free: boolean }
+  | { type: "legacy"; ref: string; provider: ModelProvider; model: string; free: boolean };
+
+export interface Skipped {
+  ref: string;
+  reason: "unknown" | "unavailable" | "disabled" | "no_credentials" | "residency" | "capability" | "budget";
+}
+
+export interface Attempt {
+  ref: string;
+  providerId: string;
+  model: string;
+  ok: boolean;
+  errorKind?: string;
+  latencyMs: number;
+}
+
+export interface ProviderInfo {
+  id: string;
+  kind: string;
+  name: string;
+  locality: Locality | "in_process";
+}
+
+export interface CompleteResult {
+  response: ChatResponse;
+  provider: ProviderInfo;
+  model: string;
+  ref: string;
+  /** Pedido original cuando no se usó la primera opción de la cadena. */
+  fallbackFrom: string | null;
+  fallbackIndex: number;
+  pseudonymized: boolean;
+  attempts: Attempt[];
+  skipped: Skipped[];
+  budget: { soft: number; hard: boolean };
+}
+
+export interface CallScope {
+  orgId: string;
+  roomId?: string | null;
+  agentId?: string | null;
+  jobId?: string | null;
+  taskType?: TaskType | null;
+}
+
+export interface CompleteInput extends CallScope {
+  /** Cadena ya expandida (primaria + fallbacks); ver routing.selectChain. */
+  refs: string[];
+  request: Omit<ChatRequest, "model">;
+  /** Datos estructurados para el proveedor "rules". */
+  hints?: RulesHints;
+  /** Compartido entre turnos para que los tokens ⟦...⟧ sean estables. */
+  pseudonymizer?: Pseudonymizer;
+  /** Fuerza seudonimizar también en local/self_hosted (p. ej. salas con residencia estricta). */
+  forcePseudonymization?: boolean;
+  /** Recibe el texto visible acumulado (con la PII restaurada) mientras el modelo escribe. */
+  onDelta?: (update: { text: string; delta: string }) => void | Promise<void>;
+  streamThrottleMs?: number;
+  routing?: RoutingConfig;
+}
+
+interface Resolution {
+  env: Runtime["env"];
+  conns: Connection[];
+  catalog: OrgModel[];
+  routing: RoutingConfig;
+}
+
+async function resolution(runtime: Runtime, orgId: string, routing?: RoutingConfig): Promise<Resolution> {
+  const [conns, rows, loaded] = [await orgConnections(runtime, orgId), await listProviderRows(runtime.db, orgId), routing ?? (await loadRouting(runtime.db, orgId)).config];
+  const discovered = rows.filter((row) => row.discovered_models?.length).map((row) => ({ kind: row.kind, models: row.discovered_models as DiscoveredModel[] }));
+  return { env: runtime.env, conns, catalog: await orgCatalog(runtime.db, orgId, discovered), routing: loaded };
+}
+
+function findConnection(conns: Connection[], key: string): Connection | undefined {
+  const lower = key.toLowerCase();
+  return conns.find((conn) => conn.id === key) ?? conns.find((conn) => conn.name.toLowerCase() === lower);
+}
+
+/** Primera conexión utilizable de un tipo: propias primero, luego la de entorno. */
+const byKind = (conns: Connection[], kind: string) =>
+  conns.find((conn) => conn.kind === kind && conn.source === "db" && connectionReady(conn)) ?? conns.find((conn) => conn.kind === kind);
+
+/**
+ * "rules" | "<proveedor en proceso>[:modelo]" | "<conexión>/<modelo>" | "<tipo>/<modelo>" | "<tipo>[:modelo]".
+ * La conexión puede ser el id, el nombre o env:<tipo>.
+ */
+export function resolveRef(ref: string, res: Resolution): Candidate | Skipped {
+  const trimmed = ref.trim();
+  const [head, ...tail] = trimmed.split(":");
+  const legacy = getModelProvider(head!);
+  if (legacy && !trimmed.includes("/")) {
+    return { type: "legacy", ref: trimmed, provider: legacy, model: tail.join(":") || legacy.defaultModel(res.env) || legacy.id, free: !legacy.external };
+  }
+  let conn: Connection | undefined;
+  let model = "";
+  const slash = trimmed.indexOf("/");
+  if (slash > 0) {
+    const key = trimmed.slice(0, slash);
+    model = trimmed.slice(slash + 1);
+    conn = findConnection(res.conns, key) ?? (getKind(key) ? byKind(res.conns, key) : undefined);
+    if (!conn && getKind(key)) return { ref: trimmed, reason: "unavailable" };
+  } else {
+    conn = findConnection(res.conns, trimmed);
+    if (!conn && getKind(head!)) {
+      conn = byKind(res.conns, head!);
+      model = tail.join(":");
+      if (!conn) return { ref: trimmed, reason: "unavailable" };
+    }
+  }
+  if (!conn) return { ref: trimmed, reason: "unknown" };
+  model ||= conn.defaults.model ?? getKind(conn.kind)?.defaultModel ?? "";
+  if (!model) return { ref: trimmed, reason: "unknown" };
+  const info = findModel(res.catalog, conn.kind, model);
+  const free = conn.locality !== "cloud" || (info.pricing.input === 0 && info.pricing.output === 0);
+  return { type: "conn", ref: trimmed, conn, model, info, free };
+}
+
+const isSkipped = (value: Candidate | Skipped): value is Skipped => "reason" in value;
+
+export function filterCandidates(
+  refs: string[], res: Resolution,
+  needs: { tools: boolean; vision: boolean; json: boolean; localOnly: boolean; budget: BudgetState | null }
+): { candidates: Candidate[]; skipped: Skipped[] } {
+  const candidates: Candidate[] = [];
+  const skipped: Skipped[] = [];
+  for (const ref of refs) {
+    const resolved = resolveRef(ref, res);
+    if (isSkipped(resolved)) {
+      skipped.push(resolved);
+      continue;
+    }
+    const skip = (reason: Skipped["reason"]) => skipped.push({ ref, reason });
+    if (resolved.type === "conn") {
+      const { conn, info } = resolved;
+      if (!conn.enabled || !info.enabled) { skip("disabled"); continue; }
+      if (!connectionReady(conn)) { skip("no_credentials"); continue; }
+      if (needs.localOnly && conn.locality === "cloud") { skip("residency"); continue; }
+      if ((needs.tools && !info.capabilities.tools) || (needs.vision && !info.capabilities.vision) || info.type === "embedding") { skip("capability"); continue; }
+    } else {
+      if (!resolved.provider.available(res.env)) { skip("unavailable"); continue; }
+      if (needs.localOnly && resolved.provider.external) { skip("residency"); continue; }
+    }
+    if (needs.budget?.hard && !resolved.free) { skip("budget"); continue; }
+    candidates.push(resolved);
+  }
+  return { candidates, skipped };
+}
+
+// --- Seudonimización selectiva -----------------------------------------------------
+
+function maskMessages(pii: Pseudonymizer, messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((message): ChatMessage => {
+    switch (message.role) {
+      case "system":
+        return { ...message, content: pii.pseudonymize(message.content) };
+      case "user":
+        return {
+          ...message,
+          content: typeof message.content === "string"
+            ? pii.pseudonymize(message.content)
+            : message.content.map((part) => (part.type === "text" ? { ...part, text: pii.pseudonymize(part.text) } : part))
+        };
+      case "assistant":
+        return {
+          ...message,
+          content: pii.pseudonymize(message.content),
+          ...(message.reasoning ? { reasoning: pii.pseudonymize(message.reasoning) } : {}),
+          ...(message.toolCalls ? { toolCalls: message.toolCalls.map((call) => ({ ...call, args: pii.pseudonymizeDeep(call.args) })) } : {})
+        };
+      case "tool":
+        return { ...message, content: pii.pseudonymize(message.content) };
+    }
+  });
+}
+
+export const maskRequest = (pii: Pseudonymizer, request: ChatRequest): ChatRequest => ({
+  ...request,
+  ...(request.system ? { system: pii.pseudonymize(request.system) } : {}),
+  messages: maskMessages(pii, request.messages)
+});
+
+export const restoreResponse = (pii: Pseudonymizer, response: ChatResponse): ChatResponse => ({
+  ...response,
+  text: pii.restore(response.text),
+  ...(response.reasoning ? { reasoning: pii.restore(response.reasoning) } : {}),
+  toolCalls: response.toolCalls.map((call) => ({ ...call, args: pii.restoreDeep(call.args) }))
+});
+
+/** Texto visible: sin el bloque <think> de algunos modelos locales ni un token ⟦...⟧ a medio escribir. */
+const stable = (raw: string) => {
+  let text = raw;
+  if (/^\s*<think>/.test(text)) {
+    const close = text.indexOf("</think>");
+    text = close < 0 ? "" : text.slice(close + "</think>".length).trimStart();
+  }
+  const open = text.lastIndexOf("⟦");
+  return open >= 0 && text.indexOf("⟧", open) < 0 ? text.slice(0, open) : text;
+};
+
+export function needsPseudonymization(candidate: Candidate, routing: RoutingConfig, force: boolean, env: { pseudonymize: boolean }): boolean {
+  if (candidate.type === "legacy") return candidate.provider.external && (env.pseudonymize || force);
+  if (candidate.conn.locality === "cloud") return true;
+  return force || routing.policy.localPii !== "bypass";
+}
+
+// --- Llamadas ----------------------------------------------------------------------
+
+const providerInfo = (candidate: Candidate): ProviderInfo =>
+  candidate.type === "conn"
+    ? { id: candidate.conn.id, kind: candidate.conn.kind, name: candidate.conn.name, locality: candidate.conn.locality }
+    : { id: candidate.provider.id, kind: candidate.provider.id, name: candidate.provider.id, locality: candidate.provider.external ? "cloud" : "in_process" };
+
+function legacyMessages(messages: ChatMessage[]): ModelRequest["messages"] {
+  return messages.flatMap((message): ModelRequest["messages"] => {
+    if (message.role === "system") return [];
+    if (message.role === "user") return [{ role: "user", content: textOf(message.content) }];
+    if (message.role === "assistant") return [{ role: "assistant", content: message.content, ...(message.toolCalls ? { toolCalls: message.toolCalls.map(({ meta: _meta, ...call }) => call) } : {}) }];
+    return [message];
+  });
+}
+
+async function callLegacy(runtime: Runtime, candidate: Extract<Candidate, { type: "legacy" }>, request: ChatRequest, hints: RulesHints | undefined, pii: Pseudonymizer | null): Promise<ChatResponse> {
+  const legacy: ModelRequest = {
+    model: candidate.model, temperature: request.temperature ?? 0.4, system: request.system ?? "",
+    messages: legacyMessages(request.messages), tools: request.tools ?? [],
+    hints: hints ?? { agentName: "Ágora", instruction: textOf(request.messages.findLast((m) => m.role === "user")?.content ?? ""), attachments: [], artifact: null }
+  };
+  const reply = await candidate.provider.generate(pii ? pii.pseudonymizeDeep(legacy) : legacy, runtime.env);
+  const restored = pii ? pii.restoreDeep(reply) : reply;
+  return {
+    text: restored.text, toolCalls: restored.toolCalls,
+    usage: { inputTokens: restored.usage?.inputTokens ?? 0, outputTokens: restored.usage?.outputTokens ?? 0 },
+    finishReason: restored.toolCalls.length ? "tool_calls" : "stop", model: restored.model || candidate.model
+  };
+}
+
+async function callConn(
+  candidate: Extract<Candidate, { type: "conn" }>, request: ChatRequest, pii: Pseudonymizer | null,
+  onDelta: CompleteInput["onDelta"], throttleMs: number
+): Promise<ChatResponse> {
+  const { conn } = candidate;
+  const outgoing = pii ? maskRequest(pii, request) : request;
+  const adapter = adapterFor(conn.protocol);
+  if (!onDelta || !adapter.stream || candidate.info.capabilities.streaming === false) {
+    const reply = await adapter.chat(conn, outgoing);
+    return pii ? restoreResponse(pii, reply) : reply;
+  }
+  let raw = "";
+  let sent = "";
+  let last = 0;
+  let final: ChatResponse | null = null;
+  const flush = async (force: boolean) => {
+    const visible = pii ? pii.restore(stable(raw)) : stable(raw);
+    if (visible.length <= sent.length || (!force && Date.now() - last < throttleMs)) return;
+    const delta = visible.slice(sent.length);
+    sent = visible;
+    last = Date.now();
+    await onDelta({ text: visible, delta });
+  };
+  for await (const event of streamChat(conn, outgoing)) {
+    if (event.type === "text") {
+      raw += event.delta;
+      await flush(false);
+    } else if (event.type === "done") final = event.response;
+  }
+  if (!final) throw new LlmError("unavailable", "El proveedor cortó la respuesta antes de terminar.", { provider: conn.kind });
+  const restored = pii ? restoreResponse(pii, final) : final;
+  raw = final.text;
+  await flush(true);
+  return restored;
+}
+
+/**
+ * Llama a la cadena de modelos: filtra por credenciales, residencia, capacidades y
+ * presupuesto; prueba en orden y pasa al siguiente ante cualquier error del proveedor
+ * (auth, 429, timeouts, contexto...). Registra una fila de uso por intento.
+ */
+export async function complete(runtime: Runtime, input: CompleteInput): Promise<CompleteResult> {
+  const res = await resolution(runtime, input.orgId, input.routing);
+  const budget = await budgetState(runtime.db, input);
+  const localOnly = Boolean(input.roomId && res.routing.rooms[input.roomId]?.localOnly);
+  const needs = {
+    tools: Boolean(input.request.tools?.length),
+    vision: hasImages(input.request.messages),
+    json: Boolean(input.request.responseFormat),
+    localOnly,
+    budget
+  };
+  const { candidates, skipped } = filterCandidates(input.refs, res, needs);
+  const requested = input.refs[0] ?? "rules";
+  if (!candidates.length) {
+    if (budget.block) {
+      throw new LlmError("budget");
+    }
+    candidates.push({ type: "legacy", ref: "rules", provider: rulesProvider, model: "rules", free: true });
+  }
+  const pseudonymizer = input.pseudonymizer ?? new Pseudonymizer();
+  const attempts: Attempt[] = [];
+  let lastError: LlmError | null = null;
+  let lastRetryable: LlmError | null = null;
+
+  for (const [index, candidate] of candidates.entries()) {
+    const info = providerInfo(candidate);
+    const usePii = needsPseudonymization(candidate, res.routing, Boolean(input.forcePseudonymization), runtime.env);
+    const pii = usePii ? pseudonymizer : null;
+    const request: ChatRequest = { ...input.request, model: candidate.model };
+    if (candidate.type === "conn") {
+      request.temperature ??= candidate.conn.defaults.temperature;
+      request.maxTokens ??= candidate.conn.defaults.maxTokens;
+      request.timeoutMs ??= candidate.conn.timeoutMs;
+    }
+    const started = Date.now();
+    try {
+      const response = candidate.type === "conn"
+        ? await callConn(candidate, request, pii, input.onDelta, input.streamThrottleMs ?? runtime.env.streamThrottleMs)
+        : await callLegacy(runtime, candidate, request, input.hints, pii);
+      const latencyMs = Date.now() - started;
+      attempts.push({ ref: candidate.ref, providerId: info.id, model: candidate.model, ok: true, latencyMs });
+      await recordUsage(runtime.db, {
+        ...scopeOf(input), providerId: info.id, providerKind: info.kind, providerName: info.name, locality: info.locality,
+        model: candidate.model, status: "ok", inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens, latencyMs,
+        costUsd: candidate.type === "conn" ? costUsd(candidate.info, response.usage) : 0, fallbackIndex: index, pseudonymized: usePii
+      });
+      const usedFirst = candidate.ref === requested && index === 0;
+      return {
+        response, provider: info, model: candidate.model, ref: candidate.ref,
+        fallbackFrom: usedFirst ? null : requested, fallbackIndex: index, pseudonymized: usePii, attempts, skipped,
+        budget: { soft: budget.soft.length, hard: Boolean(budget.hard) }
+      };
+    } catch (error) {
+      if (!(error instanceof LlmError)) throw error;
+      const latencyMs = Date.now() - started;
+      attempts.push({ ref: candidate.ref, providerId: info.id, model: candidate.model, ok: false, errorKind: error.kind, latencyMs });
+      await recordUsage(runtime.db, {
+        ...scopeOf(input), providerId: info.id, providerKind: info.kind, providerName: info.name, locality: info.locality,
+        model: candidate.model, status: "error", errorKind: error.kind, inputTokens: 0, outputTokens: 0, latencyMs, costUsd: 0,
+        fallbackIndex: index, pseudonymized: usePii
+      });
+      runtime.log.warn({ provider: info.id, model: candidate.model, kind: error.kind }, "El proveedor de modelos falló; probamos el siguiente.");
+      lastError = error;
+      if (error.retryable) lastRetryable = error;
+    }
+  }
+  throw lastRetryable ?? lastError!;
+}
+
+const scopeOf = (scope: CallScope) => ({
+  orgId: scope.orgId, roomId: scope.roomId ?? null, agentId: scope.agentId ?? null, jobId: scope.jobId ?? null, taskType: scope.taskType ?? null
+});
+
+// --- Embeddings --------------------------------------------------------------------
+
+export interface EmbedInput extends CallScope {
+  input: string[];
+  /** "<conexión>/<modelo>" o "<tipo>[:modelo]"; si no, la primera conexión con modelo de embeddings. */
+  ref?: string;
+}
+
+export async function embed(runtime: Runtime, input: EmbedInput): Promise<EmbedResponse & { provider: ProviderInfo; pseudonymized: boolean }> {
+  const res = await resolution(runtime, input.orgId);
+  const localOnly = Boolean(input.roomId && res.routing.rooms[input.roomId]?.localOnly);
+  let conn: Connection | undefined;
+  let model = "";
+  if (input.ref) {
+    const resolved = resolveRef(input.ref, res);
+    if (!isSkipped(resolved) && resolved.type === "conn") {
+      conn = resolved.conn;
+      model = input.ref.includes("/") || input.ref.includes(":") ? resolved.model : resolved.conn.defaults.embeddingModel ?? resolved.model;
+    }
+  } else {
+    conn = res.conns.find((item) => connectionReady(item) && item.defaults.embeddingModel && adapterFor(item.protocol).embed && (!localOnly || item.locality !== "cloud"));
+    model = conn?.defaults.embeddingModel ?? "";
+  }
+  if (!conn || !model || !connectionReady(conn)) throw new LlmError("unavailable", "No hay un proveedor de embeddings configurado.");
+  if (localOnly && conn.locality === "cloud") throw new LlmError("bad_request", "Esta sala no permite proveedores en la nube.", { provider: conn.kind });
+  const adapter = adapterFor(conn.protocol);
+  if (!adapter.embed) throw new LlmError("bad_request", "Ese proveedor no ofrece embeddings.", { provider: conn.kind });
+  const usePii = conn.locality === "cloud" || res.routing.policy.localPii !== "bypass";
+  const pii = usePii ? new Pseudonymizer() : null;
+  const started = Date.now();
+  const info: ProviderInfo = { id: conn.id, kind: conn.kind, name: conn.name, locality: conn.locality };
+  try {
+    const result = await adapter.embed(conn, { model, input: pii ? input.input.map((text) => pii.pseudonymize(text)) : input.input, timeoutMs: conn.timeoutMs });
+    await recordUsage(runtime.db, {
+      ...scopeOf(input), providerId: conn.id, providerKind: conn.kind, providerName: conn.name, locality: conn.locality, model,
+      operation: "embed", status: "ok", inputTokens: result.usage.inputTokens, outputTokens: 0, latencyMs: Date.now() - started,
+      costUsd: costUsd(findModel(res.catalog, conn.kind, model), result.usage), fallbackIndex: 0, pseudonymized: usePii
+    });
+    return { ...result, provider: info, pseudonymized: usePii };
+  } catch (error) {
+    if (error instanceof LlmError) {
+      await recordUsage(runtime.db, {
+        ...scopeOf(input), providerId: conn.id, providerKind: conn.kind, providerName: conn.name, locality: conn.locality, model,
+        operation: "embed", status: "error", errorKind: error.kind, inputTokens: 0, outputTokens: 0, latencyMs: Date.now() - started,
+        costUsd: 0, fallbackIndex: 0, pseudonymized: usePii
+      });
+    }
+    throw error;
+  }
+}
+
+/** Prueba de conectividad: lista modelos (o, si no se puede, un chat mínimo). */
+export async function testConnection(conn: Connection): Promise<{ ok: boolean; latencyMs: number; models: DiscoveredModel[] | null; error?: { kind: string; message: string } }> {
+  const started = Date.now();
+  const adapter = adapterFor(conn.protocol);
+  try {
+    if (adapter.listModels && getKind(conn.kind)?.openai?.modelsPath !== null) {
+      const models = await adapter.listModels(conn);
+      return { ok: true, latencyMs: Date.now() - started, models };
+    }
+    const model = conn.defaults.model ?? getKind(conn.kind)?.defaultModel;
+    if (!model) return { ok: false, latencyMs: 0, models: null, error: { kind: "bad_request", message: "Configurá un modelo por defecto para probar la conexión." } };
+    await adapter.chat(conn, { model, messages: [{ role: "user", content: "ping" }], maxTokens: 8, timeoutMs: Math.min(conn.timeoutMs, 20_000) });
+    return { ok: true, latencyMs: Date.now() - started, models: null };
+  } catch (error) {
+    if (error instanceof LlmError) return { ok: false, latencyMs: Date.now() - started, models: null, error: { kind: error.kind, message: error.message } };
+    throw error;
+  }
+}
+
+export { emptyUsage, resolution };

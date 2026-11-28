@@ -14,7 +14,7 @@ const listQuery = z.object({
 
 const idempotencyKey = z.string().trim().min(1).max(200);
 
-// Drive (fase 1) reemplazará fileId por una referencia validada a su tabla.
+// fileId tiene que ser un archivo de Drive de la sala; el servicio toma nombre, tipo y tamaño de Drive.
 const attachment = z.looseObject({
   name: z.string().trim().min(1).max(200),
   mimeType: z.string().max(100).optional(),
