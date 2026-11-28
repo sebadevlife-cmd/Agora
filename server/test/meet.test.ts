@@ -1,4 +1,8 @@
+import { createHmac } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createMeetProvider, liveKitProvider } from "../src/modules/meet/providers.ts";
+import * as meet from "../src/modules/meet/service.ts";
+import * as rooms from "../src/modules/rooms/service.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
 
 let t: TestContext;
@@ -7,6 +11,7 @@ const cookies: Record<string, string> = {};
 const call = (who: string, method: "GET" | "POST", url: string) =>
   t.app.inject({ method, url: `/api/v1${url}`, headers: { cookie: cookies[who]! }, ...(method === "POST" ? { payload: {} } : {}) });
 
+const decode = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString());
 
 beforeAll(async () => {
   t = await createTestContext();
@@ -53,4 +58,29 @@ describe("Meet", () => {
     expect((await call("seba", "GET", `/rooms/${t.seed.rooms.operaciones}/meet`)).statusCode).toBe(404);
   });
 
+  it("con LiveKit firma un token de acceso a la sala, sin publicar para rol de lectura", async () => {
+    const provider = liveKitProvider({ url: "ws://127.0.0.1:1", apiKey: "clave", apiSecret: "secreto-de-prueba", ttlSeconds: 600 });
+    const dto = await meet.getMeet(t.db, provider, t.actor("clara"), t.seed.rooms.forma!);
+    // Sin servidor de LiveKit alcanzable, la lista sale de lo que informaron los webhooks.
+    expect(dto).toMatchObject({ provider: "livekit", serverUrl: "ws://127.0.0.1:1", participantsSource: "webhook" });
+    const [header, payload, signature] = dto.token!.split(".");
+    expect(createHmac("sha256", "secreto-de-prueba").update(`${header}.${payload}`).digest("base64url")).toBe(signature);
+    const claims = decode(payload!);
+    expect(claims).toMatchObject({
+      iss: "clave", sub: `agent:${t.seed.agents.clara}`, name: "Clara",
+      video: { room: "agora-estudio-norte-forma", roomJoin: true, canPublish: true, canSubscribe: true }
+    });
+    expect(claims.exp - claims.nbf).toBe(600);
+    expect(dto.joinUrl).toContain(encodeURIComponent(dto.token!));
+
+    await rooms.addMembers(t.db, t.actor("seba"), t.seed.rooms.forma!, [{ type: "human", id: t.seed.users.vale!, role: "viewer" }]);
+    const viewer = await meet.getMeet(t.db, provider, t.actor("vale"), t.seed.rooms.forma!);
+    expect(decode(viewer.token!.split(".")[1]!).video).toMatchObject({ roomJoin: true, canPublish: false });
+  });
+
+  it("elige LiveKit sólo con URL, clave y secreto", () => {
+    expect(createMeetProvider({}).kind).toBe("jitsi");
+    expect(createMeetProvider({ LIVEKIT_URL: "wss://lk.example.com", LIVEKIT_API_KEY: "k" }).kind).toBe("jitsi");
+    expect(createMeetProvider({ LIVEKIT_URL: "wss://lk.example.com", LIVEKIT_API_KEY: "k", LIVEKIT_API_SECRET: "s" }).kind).toBe("livekit");
+  });
 });
