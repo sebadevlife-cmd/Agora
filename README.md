@@ -23,6 +23,10 @@ También podés abrir `dist/index.html` con doble clic. Para probar la persisten
 
 La demo funciona sin conexión a internet. La aplicación y las imágenes se sirven desde `dist/`. Los participantes del directorio y sus intervenciones son de demostración. Un motor de reglas local interpreta cambios de color y texto y la incorporación de puntos. Las invitaciones actualizan la lista de miembros dentro del prototipo. La colaboración entre usuarios conectados desde distintos equipos, la inferencia con modelos reales y los procesos multimedia corresponden al piloto de producción.
 
+## API del piloto
+
+La carpeta `server/` contiene la API (fase 0): salas, mensajes, piezas con revisiones, sesiones y eventos SSE. Funciona sin Docker gracias a un Postgres embebido. Las instrucciones están en `server/README.md`. El prototipo de `dist/` sigue funcionando por su cuenta.
+
 ## Arquitectura para el piloto
 
 **Sala** sería la unidad común para los departamentos permanentes y los proyectos transversales. Cada sala pertenecería a una organización. Una membresía relacionaría a cada persona o agente con su rol. Los mensajes, las piezas y las ejecuciones tendrían identificadores propios para vincular una petición con el trabajo que desencadena y la versión que produce.
