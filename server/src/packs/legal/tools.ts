@@ -453,8 +453,8 @@ registerTool({
   async handler(input, ctx) {
     const items = input.framework === "fiscal"
       ? FISCAL_ITEMS.map(({ dayOfQuarterEnd, ...item }) => ({ ...item, status: "pendiente" as const, owner: input.owner, due: input.quarterEnd ? addDays(input.quarterEnd, dayOfQuarterEnd) : undefined }))
-      : RGPD_ITEMS.map((item) => ({ ...item, status: "pendiente" as const, owner: input.owner }));
-    const summaryMarkdown = md(`## Checklist ${input.framework}: ${input.scope}`, table(["Requisito", "Referencia", "Vence"], items.map((item) => [item.requirement, item.reference, ("due" in item && item.due) || "—"])));
+      : RGPD_ITEMS.map((item) => ({ ...item, status: "pendiente" as const, owner: input.owner, due: undefined }));
+    const summaryMarkdown = md(`## Checklist ${input.framework}: ${input.scope}`, table(["Requisito", "Referencia", "Vence"], items.map((item) => [item.requirement, item.reference, item.due ?? "—"])));
     const saved = await saveArtifact(ctx, {
       type: "compliance_checklist", title: `Checklist ${input.framework} ${input.scope}`, note: "Checklist de cumplimiento",
       content: { framework: input.framework, scope: input.scope, items, score: 0, summaryMarkdown }
