@@ -4,7 +4,9 @@ import { newId } from "../lib/ids.ts";
 import type { Actor, Principal } from "../lib/principal.ts";
 import * as artifacts from "../modules/artifacts/service.ts";
 import * as messages from "../modules/messages/service.ts";
+import { runPackSeeds } from "../modules/packs/seed.ts";
 import * as rooms from "../modules/rooms/service.ts";
+import { seedSouls } from "../modules/soul/seed.ts";
 
 /** Paleta del prototipo (dist/model.js). */
 const palette = { azul: "#304CCA", negro: "#242526" };
@@ -137,7 +139,7 @@ async function insertAgent(q: Queryable, orgId: string, agent: PersonSeed & { de
  * (Taller Sur) para probar el aislamiento entre organizaciones. Usa los servicios reales,
  * así que también deja los eventos en el outbox.
  */
-export async function seedDemo(db: Db, options: { password: string }): Promise<SeedResult | { created: false }> {
+export async function seedDemo(db: Db, options: { password: string; packs?: boolean }): Promise<SeedResult | { created: false }> {
   const [existing] = await db.query("SELECT id FROM organization WHERE slug = 'estudio-norte'");
   if (existing) return { created: false };
 
@@ -222,6 +224,10 @@ export async function seedDemo(db: Db, options: { password: string }): Promise<S
   });
   result.rooms.operaciones = operaciones.id;
   await messages.postMessage(db, ana, operaciones.id, { idempotencyKey: "seed:operaciones:m0", text: "Hola, equipo del taller." });
+
+  await seedSouls(db, result);
+  // Los packs de departamento siembran encima; en tests es opt-in (runPackSeeds) para no mover los datos base.
+  if (options.packs ?? process.env.NODE_ENV !== "test") await runPackSeeds(db, result);
 
   return result;
 }

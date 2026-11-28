@@ -1,0 +1,195 @@
+import { requireRoomAccess } from "../../lib/access.ts";
+import { notFound } from "../../lib/errors.ts";
+import type { Actor } from "../../lib/principal.ts";
+import * as messages from "../messages/service.ts";
+import type { JobContext } from "../jobs/queue.ts";
+import type { Runtime } from "../jobs/runtime.ts";
+import { toolJsonSchema } from "../tools/registry.ts";
+import { executeTool, usableTools, type ToolResult } from "../tools/service.ts";
+import { loadAgentConfig, type AgentConfig } from "./config.ts";
+import { buildContext, type ContextSection } from "./context.ts";
+import { complete, type CompleteResult } from "../llm/gateway.ts";
+import { loadRouting, selectChain, taskTypeFor, type TaskType } from "../llm/routing.ts";
+import type { ChatMessage } from "../llm/types.ts";
+import type { RulesHints } from "./models/types.ts";
+import { Pseudonymizer } from "./pii.ts";
+
+export interface AgentRunInput {
+  orgId: string;
+  roomId: string;
+  agentId: string;
+  instruction: string;
+  sourceMessage?: messages.MessageDto | null;
+  /** Modelo por tarea (p. ej. un paso de workflow); si no, el de la configuración del agente. */
+  model?: string | null;
+  allowArtifactEdit?: boolean;
+  /** Publica la respuesta en la conversación (por defecto sí). */
+  postReply?: boolean;
+  /** Indicaciones extra de la tarea (p. ej. el paso de un workflow). */
+  taskContext?: string;
+  /** Tipo de tarea para el ruteo de modelos; si no, se deduce de la plantilla del agente. */
+  taskType?: TaskType | null;
+}
+
+export interface AgentRunResult {
+  text: string;
+  messageId: string | null;
+  revisionId: string | null;
+  revisionLabel: string | null;
+  toolCalls: Array<{ name: string; ok: boolean; code?: string }>;
+  provider: string;
+  providerKind: string;
+  locality: string;
+  model: string;
+  taskType: TaskType;
+  fallbackFrom: string | null;
+  pseudonymized: number;
+  usage: { inputTokens: number; outputTokens: number };
+}
+
+type ModelStep = Pick<CompleteResult, "response" | "provider" | "model" | "ref" | "fallbackFrom" | "pseudonymized" | "attempts" | "skipped">;
+
+export function composeSystemPrompt(config: AgentConfig, sections: ContextSection[], taskContext?: string): string {
+  const method = config.methodology;
+  const parts = [
+    config.systemPrompt,
+    `## Metodología: ${method.name}\n${method.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}` +
+      (method.checklist.length ? `\nAntes de responder, verificá:\n${method.checklist.map((item) => `- ${item}`).join("\n")}` : "") +
+      (method.outputFormat ? `\nFormato de salida: ${method.outputFormat}` : ""),
+    "## Reglas\n- Para cambiar la pieza usá la herramienta artifact.propose_revision con baseRevisionId de la versión vigente; nunca describas un cambio como hecho si no lo aplicaste.\n" +
+      "- Los valores entre ⟦ ⟧ son datos protegidos: usalos tal cual, sin intentar deducirlos.\n- Respondé breve, en castellano rioplatense.",
+    ...(taskContext ? [`## Tarea\n${taskContext}`] : []),
+    ...sections.map((section) => `## ${section.title}\n${section.content}`)
+  ];
+  return parts.join("\n\n");
+}
+
+/**
+ * Bucle del agente: contexto -> modelo -> tools -> respuesta. Cada respuesta del modelo
+ * y cada tool quedan confirmadas por paso (job_step_result), así un reintento tras una
+ * caída reproduce lo ya decidido y no duplica revisiones ni mensajes.
+ */
+export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRunInput): Promise<AgentRunResult> {
+  const { db, env } = runtime;
+  const actor: Actor = { orgId: input.orgId, principal: { type: "agent", id: input.agentId } };
+  const { room, role } = await requireRoomAccess(db, actor, input.roomId);
+  const resolved = await loadAgentConfig(db, input.orgId, room.id, input.agentId, env.defaultModel);
+  if (!resolved) throw notFound("No encontramos al agente.");
+  const { config, agent } = resolved;
+
+  await job.progress("Leyendo el contexto de la sala");
+  const sections = await buildContext({
+    db, actor, room, role, agent, config, instruction: input.instruction, sourceMessage: input.sourceMessage ?? null
+  });
+  const artifactData = sections.find((section) => section.key === "artifact")?.data as RulesHints["artifact"] | undefined;
+  const tools = (await usableTools(db, room.id, role, config.toolIds))
+    .filter(({ tool }) => input.allowArtifactEdit !== false || tool.id !== "artifact.propose_revision")
+    .map(({ tool }) => ({ name: tool.id, description: tool.description, parameters: toolJsonSchema(tool) }));
+
+  const taskType: TaskType = input.taskType ?? taskTypeFor(agent, resolved.templateKey);
+  const routing = (await loadRouting(db, input.orgId)).config;
+  const chain = selectChain(routing, {
+    stepModel: input.model, agentId: agent.id, taskType, configModel: config.model,
+    configModelInherited: resolved.sources.model === "default", envDefault: env.defaultModel
+  });
+  const forcePii = sections.some((section) => section.requirePseudonymization);
+  const pii = new Pseudonymizer({ names: sections.flatMap((section) => section.sensitiveNames ?? []) });
+  const streaming = routing.policy.streaming ?? env.streaming;
+
+  const system = composeSystemPrompt(config, sections, input.taskContext);
+  const hints: RulesHints = {
+    agentName: agent.name,
+    instruction: input.instruction,
+    attachments: (input.sourceMessage?.attachments ?? []).map((item) => ({ name: String((item as { name?: unknown }).name ?? "archivo") })),
+    artifact: artifactData ?? null
+  };
+  const history: ChatMessage[] = [{ role: "user", content: input.instruction }];
+  const calls: AgentRunResult["toolCalls"] = [];
+  let revision: { id: string; label: string | null } | null = null;
+  let text = "";
+  let last: ModelStep | null = null;
+  let fallbackFrom: string | null = null;
+  let pseudonymized = false;
+  const usage = { inputTokens: 0, outputTokens: 0 };
+
+  for (let turn = 0; turn < env.maxTurns; turn += 1) {
+    // El razonamiento del modelo queda en el resultado del paso (traza del trabajo), nunca en la respuesta.
+    const step = await job.memo<ModelStep>(`model:${turn}`, async () => {
+      await job.progress("Pensando", { turn, model: chain.refs[0] });
+      const result = await complete(runtime, {
+        orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
+        refs: chain.refs, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
+        request: {
+          system, messages: history, tools,
+          temperature: chain.profile?.temperature ?? config.temperature,
+          ...(chain.profile?.maxTokens ? { maxTokens: chain.profile.maxTokens } : {})
+        },
+        ...(streaming ? { onDelta: ({ text: partial, delta }) => job.progress("Escribiendo", { delta, text: partial, turn }) } : {})
+      });
+      const { response, provider, model, ref, fallbackFrom: from, pseudonymized: masked, attempts, skipped } = result;
+      return { response, provider, model, ref, fallbackFrom: from, pseudonymized: masked, attempts, skipped };
+    });
+    const response = step.response;
+    last = step;
+    fallbackFrom ??= step.fallbackFrom;
+    pseudonymized ||= step.pseudonymized;
+    usage.inputTokens += response.usage.inputTokens;
+    usage.outputTokens += response.usage.outputTokens;
+    history.push({
+      role: "assistant", content: response.text, toolCalls: response.toolCalls,
+      ...(response.reasoning ? { reasoning: response.reasoning } : {})
+    });
+    text = response.text;
+    if (!response.toolCalls.length) break;
+
+    for (const [index, call] of response.toolCalls.entries()) {
+      await job.progress(`Usando ${call.name}`, { tool: call.name });
+      const result: ToolResult = await executeTool(runtime, {
+        toolId: call.name,
+        args: call.args,
+        actor,
+        roomId: room.id,
+        job,
+        stepKey: `t${turn}.c${index}`,
+        agentConfig: config as unknown as Record<string, unknown> & { toolIds: string[] }
+      });
+      calls.push({ name: call.name, ok: result.ok, ...(result.ok ? {} : { code: result.error.code }) });
+      if (result.ok && call.name === "artifact.propose_revision" && result.revisionId && (result.data as { changed?: boolean })?.changed) {
+        revision = { id: result.revisionId, label: (result.data as { revision?: { label?: string } }).revision?.label ?? null };
+      }
+      history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(result) });
+    }
+    if (turn === env.maxTurns - 1) text = text || "Listo.";
+  }
+
+  const finalText = text.trim() || (revision ? `Listo. Ya podés ver la versión ${revision.label} en la mesa de trabajo.` : "Listo.");
+  let messageId: string | null = null;
+  if (input.postReply !== false) {
+    const posted = await job.commitStep("reply", async (txdb) => {
+      const { message } = await messages.postMessage(txdb, actor, room.id, {
+        idempotencyKey: `job:${job.job.id}:reply`,
+        text: finalText.slice(0, 12000),
+        replyTo: input.sourceMessage?.id ?? null,
+        artifactRevisionId: revision?.id ?? null
+      });
+      return { messageId: message.id };
+    });
+    messageId = posted.messageId;
+  }
+
+  return {
+    text: finalText,
+    messageId,
+    revisionId: revision?.id ?? null,
+    revisionLabel: revision?.label ?? null,
+    toolCalls: calls,
+    provider: last?.provider.id ?? "rules",
+    providerKind: last?.provider.kind ?? "rules",
+    locality: last?.provider.locality ?? "in_process",
+    model: last?.model ?? "rules",
+    taskType,
+    fallbackFrom,
+    pseudonymized: pseudonymized ? pii.size : 0,
+    usage
+  };
+}

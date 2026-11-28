@@ -1,8 +1,11 @@
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import cookie from "@fastify/cookie";
+import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyServerOptions } from "fastify";
 import { z } from "zod";
 import { authHook } from "./lib/auth.ts";
-import type { Config } from "./lib/config.ts";
+import { serverRoot, type Config } from "./lib/config.ts";
 import type { Db } from "./lib/db.ts";
 import { EventDispatcher } from "./lib/dispatcher.ts";
 import { AppError } from "./lib/errors.ts";
@@ -23,6 +26,13 @@ export interface BuildAppOptions {
   /** Por defecto se descubren todos los módulos de src/modules. */
   modules?: AgoraModule[];
   logger?: FastifyServerOptions["logger"];
+  /** Carpeta de la interfaz web servida en "/". Por defecto WEB_DIR o ../dist; false la desactiva. */
+  webDir?: string | false;
+}
+
+function defaultWebDir(): string | false {
+  const dir = process.env.WEB_DIR ? resolve(process.env.WEB_DIR) : resolve(serverRoot, "../dist");
+  return existsSync(join(dir, "index.html")) ? dir : false;
 }
 
 const statusMessages: Record<number, string> = {
@@ -95,6 +105,20 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     },
     { prefix: "/api/v1" }
   );
+
+  const webDir = options.webDir ?? defaultWebDir();
+  if (webDir) {
+    await app.register(fastifyStatic, {
+      root: webDir,
+      prefix: "/",
+      index: "index.html",
+      cacheControl: false,
+      setHeaders: (res) => {
+        res.header("Cache-Control", "no-cache");
+        res.header("X-Content-Type-Options", "nosniff");
+      }
+    });
+  }
 
   app.addHook("onReady", () => dispatcher.start());
   app.addHook("onClose", () => dispatcher.stop());

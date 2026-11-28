@@ -4,6 +4,7 @@ import { badRequest, conflict } from "../../lib/errors.ts";
 import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import { samePrincipal, type Actor, type Principal } from "../../lib/principal.ts";
+import { linkFilesToMessage, resolveDriveAttachments } from "../drive/attachments.ts";
 import { MessageEvents } from "./events.ts";
 import * as repo from "./repo.ts";
 
@@ -68,6 +69,7 @@ export async function postMessage(db: Db, actor: Actor, roomId: string, input: P
     if (input.artifactRevisionId && (!isUuid(input.artifactRevisionId) || !(await repo.revisionInRoom(q, room.id, input.artifactRevisionId)))) {
       throw badRequest("invalid_revision", "Esa versión no pertenece a una pieza de esta sala.");
     }
+    const drive = await resolveDriveAttachments(q, room.id, attachments);
 
     const row = await repo.insertMessage(q, {
       id: newId(),
@@ -75,7 +77,7 @@ export async function postMessage(db: Db, actor: Actor, roomId: string, input: P
       author: actor.principal,
       text,
       replyTo: input.replyTo ?? null,
-      attachments,
+      attachments: drive.attachments,
       artifactRevisionId: input.artifactRevisionId ?? null,
       idempotencyKey: input.idempotencyKey
     });
@@ -84,6 +86,7 @@ export async function postMessage(db: Db, actor: Actor, roomId: string, input: P
       if (!winner) throw conflict("idempotency_race", "No pudimos confirmar el mensaje. Probá de nuevo.");
       return replayed(winner, actor);
     }
+    await linkFilesToMessage(q, drive.fileIds, row.id);
     const message = toMessageDto(row);
     await emit(q, { orgId: actor.orgId, roomId: room.id, type: MessageEvents.created, payload: { message }, actor: actor.principal });
     return { message, created: true };

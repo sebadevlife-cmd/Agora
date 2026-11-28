@@ -1,0 +1,61 @@
+import type { Queryable } from "../../lib/db.ts";
+import { loadAgentConfigs } from "./config.ts";
+
+const fold = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export interface RoomAgent {
+  id: string;
+  slug: string;
+  name: string;
+  role: string;
+}
+
+/** Agentes de la sala que pueden escribir (rol "agent"), en orden de incorporación. */
+export async function writableAgents(q: Queryable, orgId: string, roomId: string): Promise<RoomAgent[]> {
+  return q.query<RoomAgent>(
+    `SELECT a.id, a.slug, a.name, a.role
+       FROM room_membership m JOIN agent a ON a.id = m.principal_id AND a.org_id = $2
+      WHERE m.room_id = $1 AND m.principal_type = 'agent' AND m.role = 'agent' AND a.archived_at IS NULL
+      ORDER BY m.created_at, a.name`,
+    [roomId, orgId]
+  );
+}
+
+/**
+ * Elige qué agente responde, de forma determinista:
+ * 1. mención (@slug o el nombre), 2. palabras clave de su ruteo, 3. afinidad con el tipo
+ * de pieza (p. ej. dirección de arte para carteles), 4. el primero en modo "auto".
+ */
+export async function routeMessage(
+  q: Queryable,
+  input: { orgId: string; roomId: string; text: string; artifactType: string | null; defaultModel: string }
+): Promise<RoomAgent | null> {
+  const agents = await writableAgents(q, input.orgId, input.roomId);
+  if (!agents.length) return null;
+  const text = fold(input.text);
+  const mentioned = agents.find((agent) =>
+    new RegExp(`(?:^|[\\s(¿¡,.;:])@?(?:${escapeRegExp(fold(agent.name))}|${escapeRegExp(fold(agent.slug))})\\b`).test(text));
+  if (mentioned) return mentioned;
+
+  const configs = await loadAgentConfigs(q, input.orgId, input.roomId, agents.map((agent) => agent.id), input.defaultModel);
+  const auto = agents.filter((agent) => configs.get(agent.id)?.config.routing.mode !== "mention");
+  if (!auto.length) return null;
+
+  let best: RoomAgent | null = null;
+  let bestScore = 0;
+  for (const agent of auto) {
+    const keywords = configs.get(agent.id)?.config.routing.keywords ?? [];
+    const score = keywords.filter((keyword) => new RegExp(`\\b${escapeRegExp(fold(keyword))}`).test(text)).length;
+    if (score > bestScore) {
+      best = agent;
+      bestScore = score;
+    }
+  }
+  if (best) return best;
+  if (input.artifactType) {
+    const affinity = auto.find((agent) => configs.get(agent.id)?.config.routing.artifactTypes.includes(input.artifactType!));
+    if (affinity) return affinity;
+  }
+  return auto[0]!;
+}

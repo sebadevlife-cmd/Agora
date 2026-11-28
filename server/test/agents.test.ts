@@ -1,0 +1,256 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { triggerOf } from "../src/modules/agents/module.ts";
+import { registerModelProvider } from "../src/modules/agents/models/index.ts";
+import type { ModelRequest } from "../src/modules/agents/models/types.ts";
+import { SimulatedCrash } from "../src/modules/jobs/queue.ts";
+import { runtimeOf, type Runtime } from "../src/modules/jobs/runtime.ts";
+import { executeTool } from "../src/modules/tools/service.ts";
+import { createTestContext, type ApiClient, type TestContext } from "./helpers.ts";
+import { client, type RuntimeClient } from "./runtime-support.ts";
+
+let t: TestContext;
+let rt: Runtime;
+let seba: RuntimeClient;
+let forma: string;
+let poster: string;
+let keySeq = 0;
+
+const say = (client: ApiClient, roomId: string, text: string) =>
+  client.post(`/rooms/${roomId}/messages`, { text }, { "idempotency-key": `ag-${++keySeq}` });
+
+async function messagesOf(roomId: string) {
+  return (await seba.get(`/rooms/${roomId}/messages?limit=200`)).json().messages as Array<{
+    id: string; text: string; author: { type: string; id: string }; replyTo: string | null; artifactRevisionId: string | null;
+  }>;
+}
+
+async function revisionsOf(roomId: string, artifactId: string) {
+  return (await seba.get(`/rooms/${roomId}/artifacts/${artifactId}/revisions?limit=200`)).json().revisions as Array<{
+    id: string; label: string; content: Record<string, unknown>; author: { type: string; id: string };
+  }>;
+}
+
+/** Lo que haría el worker en producción: disparador + cola hasta vaciar. */
+async function process() {
+  await triggerOf(rt).pollOnce();
+  await rt.queue.drain();
+}
+
+beforeAll(async () => {
+  t = await createTestContext();
+  rt = runtimeOf(t.app.agora);
+  seba = client(t.app, await t.login("seba"));
+  forma = t.seed.rooms.forma!;
+  poster = t.seed.artifacts.forma!;
+  await triggerOf(rt).pollOnce(); // fija el piso: lo sembrado no dispara respuestas
+});
+afterAll(() => t.close());
+
+describe("runtime de agentes", () => {
+  it("lo sembrado no dispara respuestas", async () => {
+    expect(await triggerOf(rt).pollOnce()).toBe(0);
+    expect(await rt.queue.drain()).toBe(0);
+  });
+
+  it("un pedido de color en Forma: Clara responde con una sola revisión nueva (proveedor rules)", async () => {
+    const before = await revisionsOf(forma, poster);
+    const posted = (await say(seba, forma, "Probemos el cartel en verde")).json().message;
+    expect(await triggerOf(rt).pollOnce()).toBe(1);
+    expect(await triggerOf(rt).pollOnce()).toBe(0);
+    expect(await rt.queue.drain()).toBe(1);
+
+    const after = await revisionsOf(forma, poster);
+    expect(after).toHaveLength(before.length + 1);
+    expect(after[0]).toMatchObject({
+      label: "v1.3", author: { type: "agent", id: t.seed.agents.clara }, content: { color: "#166753", headline: "forma." }
+    });
+    const reply = (await messagesOf(forma)).at(-1)!;
+    expect(reply).toMatchObject({
+      author: { type: "agent", id: t.seed.agents.clara },
+      replyTo: posted.id,
+      artifactRevisionId: after[0]!.id,
+      text: "Actualicé el color. Ya podés ver la versión v1.3 en la mesa de trabajo."
+    });
+    const types = (await t.db.query<{ type: string }>(
+      "SELECT type FROM event_outbox WHERE room_id = $1 AND type LIKE 'agent.job_%' ORDER BY id", [forma]
+    )).map((row) => row.type);
+    expect(types).toEqual(expect.arrayContaining(["agent.job_queued", "agent.job_started", "agent.job_progress", "agent.job_finished"]));
+  });
+
+  it("respeta la mención y responde sin editar cuando no hay cambio pedido", async () => {
+    await say(seba, forma, "@Nico, ¿cuál es la idea central de la campaña?");
+    await process();
+    const reply = (await messagesOf(forma)).at(-1)!;
+    expect(reply.author).toEqual({ type: "agent", id: t.seed.agents.nico });
+    expect(reply.artifactRevisionId).toBeNull();
+    expect(reply.text).toContain("Podemos probar un color");
+  });
+
+  it("en un documento suma un punto y rutea por afinidad con el tipo de pieza", async () => {
+    const marketing = t.seed.rooms.marketing!;
+    await say(seba, marketing, "Agregá un punto: medir el alcance orgánico");
+    await process();
+    const reply = (await messagesOf(marketing)).at(-1)!;
+    expect(reply.author).toEqual({ type: "agent", id: t.seed.agents.ines });
+    const [head] = await revisionsOf(marketing, t.seed.artifacts.marketing!);
+    expect((head!.content.points as string[]).at(-1)).toBe("medir el alcance orgánico");
+  });
+
+  it("ante un 409 relee la versión vigente y reaplica el parche una sola vez", async () => {
+    const [stale] = (await revisionsOf(forma, poster)).slice(1);
+    const result = await executeTool(rt, {
+      toolId: "artifact.propose_revision",
+      args: { artifactId: poster, baseRevisionId: stale!.id, patch: { headline: "Forma, en casa" }, note: "Titular" },
+      actor: t.actor("clara"),
+      roomId: forma
+    });
+    expect(result).toMatchObject({ ok: true, data: { changed: true, retriedAfterConflict: true } });
+    const [head] = await revisionsOf(forma, poster);
+    expect(head!.content).toMatchObject({ headline: "Forma, en casa", color: "#166753" });
+  });
+
+  it("caída antes del COMMIT: el reintento deja exactamente una revisión y un mensaje", async () => {
+    const before = { revisions: (await revisionsOf(forma, poster)).length, messages: (await messagesOf(forma)).length };
+    let crashed = false;
+    rt.queue.faults.beforeStepCommit = (_job, key) => {
+      if (key.startsWith("tool:") && !crashed) {
+        crashed = true;
+        throw new SimulatedCrash();
+      }
+    };
+    try {
+      await say(seba, forma, "Clara, pasalo a violeta");
+      await process();
+      expect(crashed).toBe(true);
+      const [stuck] = await t.db.query<{ id: string; status: string }>("SELECT id, status FROM job WHERE kind = 'agent.reply' ORDER BY created_at DESC LIMIT 1");
+      expect(stuck!.status).toBe("running");
+      expect(await rt.queue.drain()).toBe(0); // el lease todavía vale
+      await t.db.query("UPDATE job SET locked_until = now() - interval '1 second' WHERE id = $1", [stuck!.id]);
+      expect(await rt.queue.drain()).toBe(1);
+      expect((await rt.queue.get(stuck!.id))!.status).toBe("succeeded");
+    } finally {
+      rt.queue.faults = {};
+    }
+    expect(await revisionsOf(forma, poster)).toHaveLength(before.revisions + 1);
+    // el pedido + una sola respuesta
+    expect(await messagesOf(forma)).toHaveLength(before.messages + 2);
+  });
+
+  it("caída después del COMMIT: el reintento reutiliza lo confirmado y no duplica", async () => {
+    const before = { revisions: (await revisionsOf(forma, poster)).length, messages: (await messagesOf(forma)).length };
+    let crashes = 0;
+    rt.queue.faults.afterStepCommit = (_job, key) => {
+      if ((key === "reply" || key.startsWith("tool:")) && crashes < 2) {
+        crashes += 1;
+        throw new SimulatedCrash();
+      }
+    };
+    try {
+      await say(seba, forma, "Clara, probá con terracota");
+      await process();
+      for (let i = 0; i < 3; i += 1) {
+        await t.db.query("UPDATE job SET locked_until = now() - interval '1 second' WHERE status = 'running'");
+        await rt.queue.drain();
+      }
+      expect(crashes).toBe(2);
+    } finally {
+      rt.queue.faults = {};
+    }
+    const revisions = await revisionsOf(forma, poster);
+    expect(revisions).toHaveLength(before.revisions + 1);
+    expect(revisions[0]!.content.color).toBe("#A64732");
+    const messages = await messagesOf(forma);
+    expect(messages).toHaveLength(before.messages + 2);
+    expect(messages.at(-1)!.artifactRevisionId).toBe(revisions[0]!.id);
+    const [job] = await t.db.query<{ status: string; attempts: number }>("SELECT status, attempts FROM job WHERE kind = 'agent.reply' ORDER BY created_at DESC LIMIT 1");
+    expect(job).toMatchObject({ status: "succeeded", attempts: 3 });
+  });
+
+  it("con un proveedor externo la PII sale seudonimizada y vuelve restaurada (texto y argumentos de tools)", async () => {
+    const requests: string[] = [];
+    registerModelProvider({
+      id: "fake",
+      external: true,
+      available: () => true,
+      defaultModel: () => "eco",
+      async generate(request: ModelRequest) {
+        requests.push(JSON.stringify(request));
+        const last = request.messages.at(-1)!;
+        if (last.role === "tool") return { text: "Listo, avisé en la sala.", toolCalls: [], provider: "fake", model: request.model };
+        const tokens = (last.content.match(/⟦[A-Z]+_\d+⟧/g) ?? []).join(" ");
+        return {
+          text: "",
+          toolCalls: [{ id: "c1", name: "room.post_message", args: { text: `Datos registrados: ${tokens}` } }],
+          provider: "fake",
+          model: request.model
+        };
+      }
+    });
+    const web = t.seed.rooms.web!;
+    const put = await seba.put(`/rooms/${web}/agents/${t.seed.agents.teo}/config`, { model: "fake:eco" });
+    expect(put.statusCode).toBe(200);
+    expect(put.json()).toMatchObject({ model: "fake:eco", sources: { model: "room" } });
+
+    await say(seba, web, "Contacto del proveedor: lucia.perez@proveedor.es, tel +34 699 112 233, IBAN ES91 2100 0418 4502 0005 1332");
+    await process();
+
+    expect(requests).toHaveLength(2);
+    for (const raw of requests) {
+      expect(raw).not.toContain("lucia.perez@proveedor.es");
+      expect(raw).not.toContain("699 112 233");
+      expect(raw).not.toContain("ES91 2100");
+    }
+    expect(requests[0]).toContain("⟦EMAIL_1⟧");
+    const texts = (await messagesOf(web)).slice(-2).map((m) => m.text);
+    expect(texts[0]).toBe("Datos registrados: lucia.perez@proveedor.es +34 699 112 233 ES91 2100 0418 4502 0005 1332");
+    expect(texts[1]).toBe("Listo, avisé en la sala.");
+    const [job] = await t.db.query<{ result: { provider: string; pseudonymized: number } }>(
+      "SELECT result FROM job WHERE kind = 'agent.reply' ORDER BY created_at DESC LIMIT 1"
+    );
+    expect(job!.result).toMatchObject({ provider: "fake", pseudonymized: 3 });
+  });
+});
+
+describe("configuración de agentes por sala", () => {
+  it("lista los agentes de la sala con su configuración efectiva y la plantilla asociada", async () => {
+    const res = await seba.get(`/rooms/${forma}/agents`);
+    expect(res.statusCode).toBe(200);
+    const clara = res.json().agents.find((a: { id: string }) => a.id === t.seed.agents.clara);
+    expect(clara).toMatchObject({
+      name: "Clara", membershipRole: "agent", hasOverrides: false,
+      config: { templateKey: "direccion-de-arte", model: "rules", sources: { systemPrompt: "template", temperature: "default" } }
+    });
+    expect(clara.config.toolIds).toContain("artifact.propose_revision");
+    expect(clara.config.methodology.steps.length).toBeGreaterThan(0);
+  });
+
+  it("los ajustes de sala se superponen al perfil sin tocarlo y null vuelve a heredar", async () => {
+    const url = `/rooms/${forma}/agents/${t.seed.agents.clara}/config`;
+    const julia = client(t.app, await t.login("julia"));
+    const put = await julia.put(url, {
+      temperature: 0.8,
+      knowledge: [{ title: "Paleta de Forma", kind: "text", content: "El verde de marca es #166753 y el fondo es crema." }],
+      memory: { preferences: ["Mostrar siempre el objeto en primer plano"] }
+    });
+    expect(put.statusCode).toBe(200);
+    const body = put.json();
+    expect(body).toMatchObject({ temperature: 0.8, sources: { temperature: "room", knowledge: "room" }, overrides: { temperature: 0.8 } });
+    expect(body.knowledge[0].id).toBeTruthy();
+
+    const search = await executeTool(rt, {
+      toolId: "knowledge.search", args: { query: "verde de marca" }, actor: t.actor("clara"), roomId: forma, agentConfig: body
+    });
+    expect(search).toMatchObject({ ok: true, data: { results: [{ title: "Paleta de Forma" }] } });
+
+    const otherRoom = (await seba.get(`/rooms/${t.seed.rooms.marca}/agents/${t.seed.agents.clara}/config`)).json();
+    expect(otherRoom).toMatchObject({ temperature: 0.3, knowledge: [] });
+
+    const cleared = (await julia.put(url, { temperature: null })).json();
+    expect(cleared).toMatchObject({ temperature: 0.3, sources: { temperature: "default", knowledge: "room" } });
+
+    const vale = t.as(await t.login("vale"));
+    expect((await vale.get(url)).statusCode).toBe(404);
+    const invalid = await julia.put(url, { temperature: 7 });
+    expect(invalid.statusCode).toBe(400);
+  });
+});

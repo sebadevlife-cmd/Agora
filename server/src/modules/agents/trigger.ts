@@ -1,0 +1,125 @@
+import { OUTBOX_CHANNEL } from "../../lib/outbox.ts";
+import type { MessageDto } from "../messages/service.ts";
+import type { Runtime } from "../jobs/runtime.ts";
+import { routeMessage } from "./router.ts";
+
+export const AGENT_REPLY_JOB = "agent.reply";
+
+// Margen para eventos con id menor confirmados después (transacciones concurrentes en otras salas).
+const RESCAN_SECONDS = 30;
+
+/**
+ * Convierte cada message.created de una persona en un trabajo agent.reply. Lee el outbox
+ * con un cursor persistente (sin tocar el módulo de mensajes); la clave reply:<mensaje>
+ * garantiza un solo trabajo por mensaje aunque un evento se lea dos veces.
+ */
+export class MessageTrigger {
+  private timer: NodeJS.Timeout | undefined;
+  private unlisten: (() => Promise<void>) | undefined;
+  private running = false;
+  private pending = false;
+  private stopped = true;
+
+  constructor(private readonly runtime: Runtime) {}
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    try {
+      this.unlisten = await this.runtime.db.listen(OUTBOX_CHANNEL, () => this.wake());
+    } catch (error) {
+      this.runtime.log.warn({ err: error }, "El disparador de agentes no pudo escuchar el outbox; sigo con sondeo");
+    }
+    this.timer = setInterval(() => this.wake(), this.runtime.env.pollMs);
+    this.timer.unref();
+    this.wake();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    clearInterval(this.timer);
+    await this.unlisten?.().catch(() => undefined);
+    while (this.running) await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  wake(): void {
+    if (this.stopped) return;
+    if (this.running) {
+      this.pending = true;
+      return;
+    }
+    this.running = true;
+    void (async () => {
+      try {
+        do {
+          this.pending = false;
+          const enqueued = await this.pollOnce();
+          if (enqueued) this.runtime.queue.wake();
+        } while (this.pending && !this.stopped);
+      } catch (error) {
+        if (!this.stopped) this.runtime.log.error({ err: error }, "Fallo en el disparador de agentes");
+      } finally {
+        this.running = false;
+      }
+    })();
+  }
+
+  /**
+   * Procesa los mensajes nuevos. La primera vez sólo fija el piso: lo que ya estaba
+   * en el outbox (datos sembrados, historia) nunca dispara respuestas.
+   */
+  async pollOnce(): Promise<number> {
+    const { db, env, queue } = this.runtime;
+    return db.tx(async (q) => {
+      const [state] = await q.query<{ cursor: string; floor: string; initialized: boolean }>(
+        "SELECT cursor, floor, initialized FROM agent_trigger_state WHERE id = 1 FOR UPDATE"
+      );
+      if (!state) return 0;
+      if (!state.initialized) {
+        await q.query(
+          `UPDATE agent_trigger_state SET initialized = true,
+                  cursor = (SELECT coalesce(max(id), 0) FROM event_outbox),
+                  floor = (SELECT coalesce(max(id), 0) FROM event_outbox)
+            WHERE id = 1`
+        );
+        return 0;
+      }
+      const rows = await q.query<{ id: string; org_id: string; room_id: string; payload: { message: MessageDto } }>(
+        `SELECT id, org_id, room_id, payload FROM event_outbox
+          WHERE type = 'message.created' AND actor_type = 'human' AND room_id IS NOT NULL AND id > $2
+            AND (id > $1 OR created_at > now() - $3 * interval '1 second')
+          ORDER BY id LIMIT 500`,
+        [state.cursor, state.floor, RESCAN_SECONDS]
+      );
+      let enqueued = 0;
+      let cursor = BigInt(state.cursor);
+      for (const row of rows) {
+        if (BigInt(row.id) > cursor) cursor = BigInt(row.id);
+        const message = row.payload.message;
+        const [room] = await q.query<{ archived_at: Date | null }>("SELECT archived_at FROM room WHERE id = $1", [row.room_id]);
+        if (!room || room.archived_at) continue;
+        const [artifact] = await q.query<{ type: string }>(
+          "SELECT type FROM artifact WHERE room_id = $1 AND archived_at IS NULL ORDER BY created_at LIMIT 1",
+          [row.room_id]
+        );
+        const agent = await routeMessage(q, {
+          orgId: row.org_id, roomId: row.room_id, text: message.text, artifactType: artifact?.type ?? null, defaultModel: env.defaultModel
+        });
+        if (!agent) continue;
+        const { created } = await queue.enqueueTx(q, {
+          orgId: row.org_id,
+          roomId: row.room_id,
+          agentId: agent.id,
+          kind: AGENT_REPLY_JOB,
+          idempotencyKey: `reply:${message.id}`,
+          payload: { messageId: message.id },
+          createdBy: message.author
+        });
+        if (created) enqueued += 1;
+      }
+      if (cursor > BigInt(state.cursor)) {
+        await q.query("UPDATE agent_trigger_state SET cursor = $1 WHERE id = 1", [cursor.toString()]);
+      }
+      return enqueued;
+    });
+  }
+}
