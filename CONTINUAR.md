@@ -29,6 +29,25 @@ Handoff del 2026-11-28. El snapshot recuperable de todo el árbol (incluido lo i
 - Tests de aceptación de la fase 4: dos sesiones, reanudación de SSE, idempotencia ante caída de un job, restore, y 404 entre organizaciones.
 - Deploy en Hetzner: Coolify, dos servidores (API + LiveKit), MinIO, backups y CI.
 
+## Ampliación del roadmap (2026-11-28): Yogurt y PPT-Master
+
+Únicas incorporaciones de la lista propuesta por producto. Son capacidades planificadas, no implementadas. Antes de incorporar código externo, identificar los repositorios upstream exactos, revisar licencias, dependencias, seguridad y compatibilidad; no asumir que sus APIs o licencias permiten integración directa.
+
+### Yogurt: notas de reuniones local-first
+- Evaluar captura de audio y transcripción local sin bot participante, con consentimiento explícito, indicador de grabación y controles de retención/borrado.
+- Integrar con Meet/LiveKit y el scribe existente sin duplicar el worker de voz; evaluar cliente local para captura/transcripción cuando el navegador no sea suficiente.
+- Generar resumen, acuerdos y tareas revisables; guardar resultados autorizados como piezas versionadas de la sala y respetar permisos por organización.
+- Aceptación: reunión de prueba sin bot, transcripción local verificable, sin envío de audio a terceros por defecto, revisión humana y aislamiento entre organizaciones.
+
+### PPT-Master: presentaciones nativas editables
+- Evaluar generación de PPTX desde documentos, piezas versionadas y conversaciones autorizadas de la sala.
+- Integrar como herramienta/job del runtime existente, con selección de fuentes, plantilla, revisión y exportación al Drive de la sala.
+- Exigir formas, textos, tablas y gráficos editables cuando corresponda, no diapositivas rasterizadas; validar apertura en PowerPoint y trazabilidad de fuentes.
+- Aceptación: generar un PPTX válido desde una pieza de proyecto, editar sus elementos y descargarlo con permisos correctos.
+
+### Secuencia propuesta
+Primero estabilizar los WIP de LiveKit, scribe, runtime y permisos; después hacer spikes de ambos upstreams y abrir PRs independientes contra main, sin alterar los PRs en curso. Añadir tests de aceptación y documentar requisitos locales y licencias. No incorporar los otros seis proyectos de la lista.
+
 ## Decisiones ya tomadas
 
 - Greenfield: no se reutiliza el runtime de Agentitos.
@@ -58,5 +77,5 @@ Seguí Ágora desde CONTINUAR.md en la raíz del repo (C:\Users\Usuario\Desktop\
 
 No reinicies desde cero el trabajo abortado (LiveKit, rutinas, permisos, voice-agent). Terminá esas tajadas WIP sobre sus ramas, sin borrar archivos ajenos. El módulo server/src/modules/meet está mezclado con LiveKit: partilo con cuidado contra el checkpoint, no lo copies entero encima de otro PR. No commitees server/test/zz-scratch-aif.test.ts.
 
-Abrí o actualizá los PRs contra main (no existe master). Los archivos compartidos (server/package.json, package-lock.json, .env.example, README.md, src/app.ts, src/lib/modules.ts, src/seed/demo.ts) viven en el PR de runtime; el resto se rebasea encima. Corré npm run typecheck y npm test en server/. No commitees secretos. La copy de la UI va en castellano rioplatense. Si pido Kimi, usá el model slug kimi-k2.7-code.
+Abrí o actualizá los PRs contra main (no existe master). Los archivos compartidos (server/package.json, package-lock.json, .env.example, README.md, src/app.ts, src/lib/modules.ts, src/seed/demo.ts) viven en el PR de runtime; el resto se rebasea encima. Corré npm run typecheck y npm test en server/. No commitees secretos. La copy de la UI va en castellano rioplatense. Incorporá al roadmap Yogurt y PPT-Master según la sección Ampliación del roadmap; no los des por implementados ni interrumpas los WIP existentes. Si pido Kimi, usá el model slug kimi-k2.7-code.
 ```
