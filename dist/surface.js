@@ -1,0 +1,1063 @@
+(function () {
+  'use strict';
+
+  // Menú por sala de la barra superior y sus paneles. En modo offline cada panel explica
+  // qué necesita; contra la API consume soul/drive/meet y el contrato del runtime.
+  const items = [
+    ['soul', 'Soul', 'heart', 'Manifiesto y forma de trabajar de la sala'],
+    ['meet', 'Meet', 'video', 'Reunión permanente de la sala'],
+    ['workflows', 'Workflows', 'workflow', 'Secuencias de tareas de la sala'],
+    ['tools', 'Tools', 'wrench', 'Capacidades integradas de los agentes'],
+    ['agents', 'Agentes', 'bot', 'Prompt y conocimiento de los agentes'],
+    ['drive', 'Drive', 'hard-drive', 'Archivos de la sala']
+  ];
+  const titles = Object.fromEntries(items.map(([id, label, glyph, detail]) => [id, { label, glyph, detail }]));
+  const riskLabels = { read: 'Lectura', write: 'Escritura', external: 'Externa', publish: 'Publicación' };
+  const riskHelp = {
+    read: 'Consulta información sin cambiar nada.',
+    write: 'Crea o modifica contenido dentro de Ágora.',
+    external: 'Habla con servicios fuera de Ágora.',
+    publish: 'Publica o envía algo hacia afuera, en nombre del equipo.'
+  };
+  const statusLabels = {
+    pending: 'Pendiente', queued: 'En cola', running: 'En curso', in_progress: 'En curso', waiting: 'Esperando', waiting_approval: 'Espera aprobación',
+    awaiting_approval: 'Espera aprobación', pending_approval: 'Espera aprobación', approved: 'Aprobado', completed: 'Completado', succeeded: 'Completado',
+    done: 'Completado', failed: 'Falló', rejected: 'Rechazado', cancelled: 'Cancelado', canceled: 'Cancelado', skipped: 'Omitido'
+  };
+  const finished = new Set(['completed', 'succeeded', 'done', 'failed', 'rejected', 'cancelled', 'canceled']);
+  const kindLabels = { agent_task: 'Agente', tool_call: 'Herramienta', human_approval: 'Aprobación', condition: 'Condición', wait: 'Espera', parallel: 'En paralelo' };
+  const needsDecision = (step) => step.status === 'waiting' && (step.type === 'human_approval' || (step.type === 'tool_call' && step.approvalId));
+
+  let ctx = null;
+  let drawer = null;
+  let panel = null;
+  let panelRoom = null;
+  let trigger = null;
+  let view = {};
+  let seq = 0;
+
+  const esc = (value) => ctx.esc(value);
+  const icon = (name, size) => ctx.icon(name, size);
+  const room = () => ctx.current();
+  const $body = () => drawer.querySelector('.sf-body');
+  const canEditRoom = () => ['owner', 'editor'].includes(room()?.myRole);
+  const fmtDate = (iso) => iso ? new Date(iso).toLocaleString('es-AR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  const fmtSize = (size) => size < 1024 ? size + ' B' : size < 1048576 ? Math.round(size / 1024) + ' KB' : (size / 1048576).toLocaleString('es-AR', { maximumFractionDigits: 1 }) + ' MB';
+  const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now() + '-' + Math.random());
+  const lines = (text) => String(text || '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const person = (id) => ctx.M.people[id] || { name: 'Participante' };
+
+  // --- Menú -----------------------------------------------------------------------
+
+  function renderMenu() {
+    const nav = document.getElementById('room-menu');
+    nav.innerHTML = `<div class="rm-list">${items.map(([id, label, glyph, detail]) => `<button type="button" class="rm-item" data-act="surface" data-panel="${id}" aria-haspopup="dialog" aria-expanded="false" title="${esc(detail)}"><span class="rm-icon">${icon(glyph, 15)}</span><span class="rm-label">${esc(label)}</span></button>`).join('')}</div>
+      <button type="button" class="rm-toggle" data-act="room-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="room-menu-pop">${icon('menu', 15)}<span>Sala</span></button>
+      <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(label)}</strong><small>${esc(detail)}</small></span></button>`).join('')}</div>`;
+    nav.addEventListener('click', (event) => {
+      if (event.target.closest('.rm-toggle')) toggleMenu();
+    });
+    nav.addEventListener('keydown', (event) => {
+      const pop = nav.querySelector('.rm-pop');
+      const entries = [...pop.querySelectorAll('[role=menuitem]')];
+      if (event.target.closest('.rm-toggle') && ['ArrowDown', 'Enter', ' '].includes(event.key) && pop.hidden) {
+        event.preventDefault(); toggleMenu(true); return;
+      }
+      if (pop.hidden || !entries.includes(event.target)) return;
+      const index = entries.indexOf(event.target);
+      if (event.key === 'ArrowDown') { event.preventDefault(); entries[(index + 1) % entries.length].focus(); }
+      if (event.key === 'ArrowUp') { event.preventDefault(); entries[(index - 1 + entries.length) % entries.length].focus(); }
+      if (event.key === 'Home') { event.preventDefault(); entries[0].focus(); }
+      if (event.key === 'End') { event.preventDefault(); entries.at(-1).focus(); }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeMenu(true); }
+      if (event.key === 'Tab') closeMenu();
+    });
+  }
+
+  function toggleMenu(focusFirst) {
+    const nav = document.getElementById('room-menu');
+    const pop = nav.querySelector('.rm-pop');
+    const open = pop.hidden;
+    pop.hidden = !open;
+    nav.querySelector('.rm-toggle').setAttribute('aria-expanded', String(open));
+    if (open && (focusFirst || document.activeElement === nav.querySelector('.rm-toggle'))) pop.querySelector('[role=menuitem]').focus();
+  }
+
+  function closeMenu(returnFocus) {
+    const nav = document.getElementById('room-menu');
+    const pop = nav?.querySelector('.rm-pop');
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    nav.querySelector('.rm-toggle').setAttribute('aria-expanded', 'false');
+    if (returnFocus) nav.querySelector('.rm-toggle').focus();
+  }
+
+  // --- Cajón ----------------------------------------------------------------------
+
+  function open(name, source) {
+    if (!titles[name] || !room()) return;
+    const isMobileItem = source?.getAttribute('role') === 'menuitem';
+    trigger = isMobileItem ? document.querySelector('.rm-toggle') : source || document.querySelector(`.rm-item[data-panel="${name}"]`);
+    document.querySelectorAll('.rm-item').forEach((button) => button.setAttribute('aria-expanded', String(button.dataset.panel === name)));
+    panel = name;
+    panelRoom = room().id;
+    view = {};
+    const { label, glyph } = titles[name];
+    drawer.dataset.panel = name;
+    drawer.innerHTML = `<div class="sf-shell"><header class="sf-head"><span class="sf-head-icon">${icon(glyph, 18)}</span><div><h2 id="sf-heading" tabindex="-1">${esc(label)}</h2><p>${esc(room().name)}</p></div><button type="button" class="sf-close" data-sf="close" aria-label="Cerrar ${esc(label)}">${icon('x', 18)}</button></header><div class="sf-body" aria-busy="true"></div></div>`;
+    if (!drawer.open) drawer.showModal();
+    drawer.querySelector('#sf-heading').focus({ preventScroll: true });
+    load();
+  }
+
+  function close() {
+    if (drawer.open) drawer.close();
+  }
+
+  function onClosed() {
+    document.querySelectorAll('.rm-item').forEach((button) => button.setAttribute('aria-expanded', 'false'));
+    panel = null;
+    view = {};
+    seq += 1;
+    const target = trigger && trigger.offsetParent !== null ? trigger : document.querySelector('.rm-toggle');
+    target?.focus({ preventScroll: true });
+  }
+
+  async function load() {
+    const token = ++seq;
+    const body = $body();
+    body.setAttribute('aria-busy', 'true');
+    if (!body.innerHTML) body.innerHTML = '<p class="sf-loading" role="status">Cargando…</p>';
+    try {
+      await renderers[panel](body, () => token === seq && drawer.open);
+    } catch (error) {
+      if (token === seq) body.innerHTML = errorBox(error);
+    } finally {
+      if (token === seq) body.setAttribute('aria-busy', 'false');
+    }
+  }
+
+  function focusView() {
+    const target = $body().querySelector('[data-focus]');
+    if (target) { target.setAttribute('tabindex', '-1'); target.focus({ preventScroll: true }); }
+  }
+
+  function notice(title, text, glyph = 'circle-help') {
+    return `<div class="sf-notice">${icon(glyph, 20)}<div><h3>${esc(title)}</h3><p>${esc(text)}</p></div></div>`;
+  }
+
+  const offlineText = 'Esta función necesita el servidor de Ágora. Iniciá npm run dev en la carpeta server y abrí http://127.0.0.1:4300 para usarla con tu equipo.';
+
+  function errorBox(error) {
+    if (error?.unavailable) return notice('No disponible todavía', 'El servidor todavía no expone esta función. Cuando el runtime de agentes esté activo, vas a poder usarla desde acá.', 'clock');
+    if (error?.status === 403) return notice('Sin permiso', error.message || 'No tenés permiso para ver esto en la sala.', 'shield');
+    return notice('No pudimos cargar esto', error?.message || 'Probá de nuevo en un momento.', 'refresh') + '<div class="sf-actions"><button type="button" class="sf-btn" data-sf="reload">Reintentar</button></div>';
+  }
+
+  async function guarded(button, action) {
+    if (button) button.disabled = true;
+    try { return await action(); }
+    catch (error) { ctx.toast(error.message || 'No se pudo completar la acción.'); return undefined; }
+    finally { if (button && button.isConnected) button.disabled = false; }
+  }
+
+  // --- Soul ------------------------------------------------------------------------
+
+  function prose(markdown) {
+    const blocks = String(markdown || '').split(/\n{2,}/).map((block) => block.trim()).filter(Boolean);
+    return blocks.map((block) => {
+      if (/^#{1,6}\s/.test(block)) return `<h4>${esc(block.replace(/^#{1,6}\s*/, ''))}</h4>`;
+      const rows = block.split('\n');
+      if (rows.every((row) => /^\s*[-*]\s/.test(row))) return `<ul>${rows.map((row) => `<li>${esc(row.replace(/^\s*[-*]\s*/, ''))}</li>`).join('')}</ul>`;
+      return `<p>${esc(block).replace(/\n/g, '<br>')}</p>`;
+    }).join('');
+  }
+
+  const listBlock = (title, values, ordered) => values?.length
+    ? `<section class="sf-section"><h3>${esc(title)}</h3><${ordered ? 'ol' : 'ul'} class="sf-list">${values.map((value) => `<li>${esc(value)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}></section>` : '';
+
+  function soulView(soul) {
+    const f = soul.fields || {};
+    const r = room();
+    const badge = soul.source === 'room' ? `Propio de la sala · v${soul.version}` : soul.source === 'org' ? 'Heredado de la organización' : 'Sin manifiesto';
+    const empty = soul.source === 'empty';
+    return `<div class="sf-meta"><span class="sf-badge${soul.source === 'room' ? ' is-own' : ''}">${esc(badge)}</span>${soul.updatedAt ? `<small>Actualizado por ${esc(soul.updatedBy?.name || 'el equipo')} · ${esc(fmtDate(soul.updatedAt))}</small>` : ''}</div>
+      ${empty ? notice('Esta sala todavía no tiene Soul', 'Escribí el propósito, los principios y la forma de trabajar del equipo. Los agentes lo usan como contexto en cada respuesta.', 'heart') : ''}
+      ${f.purpose ? `<section class="sf-section sf-purpose" data-focus><h3>Propósito</h3><p>${esc(f.purpose)}</p></section>` : ''}
+      ${listBlock('Principios', f.principles, true)}
+      ${f.rituals?.length ? `<section class="sf-section"><h3>Rituales</h3><ul class="sf-rituals">${f.rituals.map((ritual) => `<li><div><strong>${esc(ritual.name)}</strong>${ritual.cadence ? `<span class="sf-chip">${icon('clock', 12)}${esc(ritual.cadence)}</span>` : ''}</div>${ritual.description ? `<p>${esc(ritual.description)}</p>` : ''}</li>`).join('')}</ul></section>` : ''}
+      ${f.qualityBar?.length ? `<section class="sf-section"><h3>Definición de terminado</h3><ul class="sf-checklist">${f.qualityBar.map((value) => `<li>${icon('check', 13)}<span>${esc(value)}</span></li>`).join('')}</ul></section>` : ''}
+      ${f.voice ? `<section class="sf-section"><h3>Tono y voz</h3><p>${esc(f.voice)}</p></section>` : ''}
+      ${listBlock('Cómo decidimos', f.decisionRules)}
+      ${soul.markdown ? `<section class="sf-section"><h3>Manifiesto</h3><div class="sf-prose">${prose(soul.markdown)}</div></section>` : ''}
+      <div class="sf-actions sf-sticky">${canEditRoom() ? `<button type="button" class="sf-btn sf-primary" data-sf="soul-edit">${icon('pencil', 14)}${empty || soul.source === 'org' ? 'Escribir el Soul de la sala' : 'Editar'}</button>` : ''}<button type="button" class="sf-btn" data-sf="soul-history" aria-expanded="${Boolean(view.versions)}">${icon('history', 14)}Historial</button>${r.myRole === 'owner' && soul.source === 'room' ? `<button type="button" class="sf-btn sf-quiet" data-sf="soul-reset">Volver a heredar</button>` : ''}</div>
+      ${view.versions ? `<section class="sf-section"><h3>Versiones</h3>${view.versions.length ? `<ol class="sf-versions">${view.versions.map((v) => `<li><span class="version-tag">v${v.version}</span><div><strong>${esc(v.note || 'Edición')}</strong><small>${esc(person(v.author.id).name)} · ${esc(fmtDate(v.createdAt))}</small></div></li>`).join('')}</ol>` : '<p class="sf-muted">La sala hereda el Soul de la organización: todavía no tiene versiones propias.</p>'}</section>` : ''}`;
+  }
+
+  const ritualRow = (ritual = {}) => `<div class="sf-ritual-row"><input type="text" name="r-name" aria-label="Nombre del ritual" placeholder="Nombre" maxlength="120" value="${esc(ritual.name || '')}"><input type="text" name="r-cadence" aria-label="Cadencia" placeholder="Cadencia (p. ej. lunes)" maxlength="120" value="${esc(ritual.cadence || '')}"><input type="text" name="r-desc" aria-label="Descripción del ritual" placeholder="Qué hacemos" maxlength="600" value="${esc(ritual.description || '')}"><button type="button" class="sf-icon-btn" data-sf="ritual-remove" aria-label="Quitar ritual">${icon('x', 14)}</button></div>`;
+
+  function soulForm(soul) {
+    const f = soul.fields || {};
+    const area = (name, label, value, rows = 3, hint = '') => `<label class="sf-field"><span>${esc(label)}${hint ? ` <small>${esc(hint)}</small>` : ''}</span><textarea name="${name}" rows="${rows}">${esc(value)}</textarea></label>`;
+    return `<form class="sf-form" data-sf-form="soul"><h3 class="sf-form-title" data-focus>${soul.source === 'room' ? 'Editar el Soul' : 'Soul propio de la sala'}</h3>
+      ${soul.source !== 'room' ? '<p class="sf-muted">Partís del Soul de la organización. Al guardar, la sala pasa a tener uno propio.</p>' : ''}
+      ${area('purpose', 'Propósito', f.purpose, 2)}
+      ${area('principles', 'Principios', (f.principles || []).join('\n'), 5, 'uno por línea')}
+      <fieldset class="sf-field"><legend>Rituales</legend><div class="sf-rituals-edit">${(f.rituals || []).map(ritualRow).join('')}</div><button type="button" class="sf-btn sf-quiet" data-sf="ritual-add">${icon('plus', 14)}Agregar ritual</button></fieldset>
+      ${area('qualityBar', 'Definición de terminado', (f.qualityBar || []).join('\n'), 4, 'una condición por línea')}
+      ${area('voice', 'Tono y voz', f.voice, 2)}
+      ${area('decisionRules', 'Cómo decidimos', (f.decisionRules || []).join('\n'), 3, 'una regla por línea')}
+      ${area('markdown', 'Manifiesto', soul.markdown, 8, 'texto libre; separá párrafos con una línea en blanco')}
+      <label class="sf-field"><span>Nota de la versión <small>opcional</small></span><input type="text" name="note" maxlength="500" placeholder="Qué cambió"></label>
+      <p class="sf-error" role="alert" hidden></p>
+      <div class="sf-actions sf-sticky"><button type="button" class="sf-btn sf-quiet" data-sf="soul-cancel">Cancelar</button><button type="submit" class="sf-btn sf-primary">${icon('check', 14)}Guardar versión</button></div></form>`;
+  }
+
+  async function renderSoul(body, alive) {
+    if (!ctx.live) { body.innerHTML = notice('El Soul vive en el servidor', offlineText, 'heart'); return; }
+    if (!view.soul) {
+      const { soul } = await ctx.api.api.get(`/rooms/${room().id}/soul`);
+      if (!alive()) return;
+      view.soul = soul;
+    }
+    body.innerHTML = view.editing ? soulForm(view.soul) : soulView(view.soul);
+  }
+
+  async function saveSoul(form) {
+    const rituals = [...form.querySelectorAll('.sf-ritual-row')].map((row) => ({
+      name: row.querySelector('[name=r-name]').value.trim(),
+      cadence: row.querySelector('[name=r-cadence]').value.trim(),
+      description: row.querySelector('[name=r-desc]').value.trim()
+    })).filter((ritual) => ritual.name);
+    const data = new FormData(form);
+    const payload = {
+      baseVersion: view.soul.version,
+      markdown: String(data.get('markdown') || ''),
+      note: String(data.get('note') || '').trim() || undefined,
+      fields: {
+        purpose: String(data.get('purpose') || '').trim(), principles: lines(data.get('principles')), rituals,
+        qualityBar: lines(data.get('qualityBar')), voice: String(data.get('voice') || '').trim(), decisionRules: lines(data.get('decisionRules'))
+      }
+    };
+    const error = form.querySelector('.sf-error');
+    try {
+      const { soul } = await ctx.api.api.put(`/rooms/${room().id}/soul`, payload);
+      view.soul = soul; view.editing = false; view.versions = null;
+      room().soul = soul;
+      ctx.toast(`Soul guardado como v${soul.version}`);
+      await load(); focusView();
+    } catch (issue) {
+      error.hidden = false;
+      if (issue.code === 'soul_conflict') {
+        error.innerHTML = `${esc(issue.message)} <button type="button" class="sf-link" data-sf="soul-latest">Ver la última versión</button>`;
+        view.latest = issue.details?.current;
+      } else {
+        error.textContent = issue.message;
+      }
+    }
+  }
+
+  // --- Meet ------------------------------------------------------------------------
+
+  const kindTag = { agent: 'Agente', guest: 'Invitado' };
+
+  function participantsList(list, source) {
+    if (!list.length) return '<p class="sf-muted">Todavía no hay nadie en la reunión.</p>';
+    const speaking = new Set((window.AgoraCall?.state().participants || []).filter((p) => p.speaking).map((p) => p.identity));
+    return `<ul class="sf-people">${list.map((p) => `<li data-identity="${esc(p.identity || '')}" class="${p.identity && speaking.has(p.identity) ? 'is-speaking' : ''}">${p.person ? ctx.avatar(p.person.id, 28) : `<span class="mc-guest-avatar">${esc((p.name || '?').charAt(0))}</span>`}<span><strong>${esc(p.name)}</strong>${kindTag[p.kind] ? `<span class="sf-chip">${esc(kindTag[p.kind])}</span>` : ''}${p.joinedAt ? `<small>Desde ${esc(fmtDate(p.joinedAt))}</small>` : ''}</span></li>`).join('')}</ul>${source === 'presence' ? '<p class="sf-muted sf-small">Según quienes entraron desde Ágora.</p>' : ''}`;
+  }
+
+  const fmtClock = (ms) => { const s = Math.floor((ms || 0) / 1000); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+  const segmentItem = (s) => `<li data-seg="${esc(s.id)}"><span class="mc-at">${esc(fmtClock(s.startMs))}</span><strong>${esc(s.speaker.name)}</strong> ${esc(s.text)}</li>`;
+
+  function meetIndicators(meet) {
+    const s = meet.session;
+    const chips = [];
+    if (s?.status === 'active') chips.push(`<span class="mc-ind is-live">${icon('radio', 12)}Reunión en curso</span>`);
+    if (meet.settings?.transcriptionEnabled && (s?.transcribing || meet.agents?.some((a) => a.role === 'scribe'))) chips.push(`<span class="mc-ind">${icon('captions', 12)}Transcribiendo</span>`);
+    if (s?.recording) chips.push(`<span class="mc-ind is-rec">${icon('circle-dot', 12)}Grabando</span>`);
+    if (!meet.settings?.transcriptionEnabled) chips.push(`<span class="mc-ind is-off">Sin transcripción</span>`);
+    return chips.length ? `<div class="mc-indicators" role="status">${chips.join('')}</div>` : '';
+  }
+
+  function callControls(meet, r) {
+    const call = window.AgoraCall;
+    const inCall = call?.state().connected && call.roomId === r.id;
+    if (!call?.available()) {
+      return `<div class="sf-actions"><a class="sf-btn sf-primary" href="${esc(meet.joinUrl)}" target="_blank" rel="noopener noreferrer">${icon('video', 15)}Unirse en otra pestaña</a></div>`;
+    }
+    if (!inCall) {
+      return `<div class="sf-actions"><button type="button" class="sf-btn sf-primary" data-sf="mc-join">${icon('video', 15)}Unirse a la reunión</button><a class="sf-btn sf-quiet" href="${esc(meet.joinUrl)}" target="_blank" rel="noopener noreferrer">Abrir en otra pestaña</a></div>${meet.can?.publish === false ? '<p class="sf-muted sf-small">Tenés acceso de lectura: entrás a ver y escuchar, sin micrófono ni cámara.</p>' : ''}`;
+    }
+    const st = call.state();
+    return `<div class="sf-actions mc-controls">${st.canPublish ? `<button type="button" class="sf-btn" data-sf="mc-mic" aria-pressed="${st.mic}">${icon(st.mic ? 'mic' : 'mic-off', 14)}${st.mic ? 'Silenciar' : 'Activar micrófono'}</button><button type="button" class="sf-btn" data-sf="mc-cam" aria-pressed="${st.cam}">${icon(st.cam ? 'video' : 'video-off', 14)}${st.cam ? 'Apagar cámara' : 'Encender cámara'}</button>` : ''}<button type="button" class="sf-btn sf-danger" data-sf="mc-leave">${icon('phone-off', 14)}Salir</button></div>`;
+  }
+
+  function agentsSection(meet, r) {
+    if (meet.provider !== 'livekit') return '';
+    const active = meet.agents || [];
+    const scribe = active.find((a) => a.role === 'scribe');
+    const roomAgents = r.members.map((id) => ctx.M.people[id]).filter((p) => p?.type === 'agent' && p.key !== 'escriba');
+    const inCall = window.AgoraCall?.state().connected && window.AgoraCall.roomId === r.id;
+    const row = (a) => `<li><span>${ctx.M.people[a.agentId] ? ctx.avatar(a.agentId, 24) : ''}<strong>${esc(a.agent?.name || person(a.agentId).name)}</strong> <span class="sf-chip">${a.role === 'scribe' ? 'Escriba' : 'Especialista'}</span> <small>${a.status === 'joined' ? 'en la llamada' : 'entrando…'}</small></span>${a.role === 'specialist' && inCall ? `<button type="button" class="sf-btn sf-quiet" data-sf="mc-ptt" data-id="${esc(a.agentId)}" title="Mantené apretado y hablale">${icon('mic', 13)}Hablarle</button>` : ''}${meet.can?.inviteAgents ? `<button type="button" class="sf-icon-btn" data-sf="mc-agent-remove" data-id="${esc(a.dispatchId || a.id)}" aria-label="Sacar de la reunión">${icon('x', 14)}</button>` : ''}</li>`;
+    return `<section class="sf-section"><h3>Agentes en la reunión</h3>
+      ${active.length ? `<ul class="mc-agents">${active.map(row).join('')}</ul>` : '<p class="sf-muted">Ningún agente está en la llamada.</p>'}
+      ${meet.can?.inviteAgents ? `<div class="sf-actions mc-invite">${scribe ? '' : `<button type="button" class="sf-btn" data-sf="mc-scribe" ${meet.settings?.transcriptionEnabled ? '' : 'disabled title="La transcripción está apagada"'}>${icon('notebook-pen', 14)}Sumar al Escriba</button>`}
+        ${roomAgents.length ? `<label class="mc-select"><span class="sr-only">Agente</span><select data-mc="agent">${roomAgents.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label><button type="button" class="sf-btn" data-sf="mc-invite">${icon('user-round-plus', 14)}Invitar a la reunión</button>` : ''}</div>
+        <p class="sf-muted sf-small">También podés escribir en el chat «invitá a Clara a la reunión». Los especialistas hablan sólo si los nombran${meet.settings?.agentSpeakPolicy === 'push_to_talk' ? ' con «Hablarle»' : ' o con «Hablarle»'}.</p>` : ''}</section>`;
+  }
+
+  function transcriptSection(meet) {
+    if (meet.provider !== 'livekit') return '';
+    const segments = view.transcript || [];
+    const s = meet.session;
+    const done = !s && view.lastSession?.summary;
+    return `<section class="sf-section"><h3>Transcripción en vivo</h3>
+      <ol class="mc-transcript" aria-live="polite" data-mc="transcript">${segments.map(segmentItem).join('')}</ol>
+      ${segments.length ? '' : `<p class="sf-muted sf-small" data-mc="transcript-empty">${meet.settings?.transcriptionEnabled ? 'Cuando el Escriba esté en la llamada, lo que se diga aparece acá, por hablante.' : 'La transcripción está apagada en esta sala.'}</p>`}
+      ${s?.status === 'active' && meet.can?.publish ? `<div class="sf-actions"><button type="button" class="sf-btn sf-quiet" data-sf="mc-end">${icon('square', 13)}Terminar y resumir</button></div>` : ''}
+      ${done ? `<p class="sf-muted sf-small">La minuta de la última reunión ya está en el chat de la sala.</p>` : ''}</section>`;
+  }
+
+  function privacySection(meet) {
+    if (meet.provider !== 'livekit') return '';
+    const st = meet.settings || {};
+    if (!meet.can?.manage) {
+      return `<section class="sf-section"><h3>Privacidad</h3><ul class="sf-checklist"><li>${icon(st.transcriptionEnabled ? 'check' : 'x', 13)}<span>Transcripción ${st.transcriptionEnabled ? 'activada' : 'apagada'}</span></li><li>${icon(st.recordingEnabled ? 'check' : 'x', 13)}<span>Grabación ${st.recordingEnabled ? 'habilitada (con consentimiento)' : 'apagada'}</span></li><li>${icon('clock', 13)}<span>Las transcripciones se guardan ${esc(st.retentionDays)} días</span></li></ul></section>`;
+    }
+    return `<section class="sf-section"><h3>Privacidad y consentimiento</h3><form class="sf-form" data-sf-form="meet-settings">
+      <label class="sf-switch"><input type="checkbox" name="transcriptionEnabled" ${st.transcriptionEnabled ? 'checked' : ''}><span>Transcribir las reuniones</span></label>
+      <label class="sf-switch"><input type="checkbox" name="scribeAutoJoin" ${st.scribeAutoJoin ? 'checked' : ''}><span>El Escriba entra solo al empezar</span></label>
+      <label class="sf-switch"><input type="checkbox" name="recordingEnabled" ${st.recordingEnabled ? 'checked' : ''}><span>Grabar (audio y video, requiere consentimiento)</span></label>
+      <label class="sf-field"><span>Los agentes hablan</span><select name="agentSpeakPolicy"><option value="addressed" ${st.agentSpeakPolicy === 'addressed' ? 'selected' : ''}>Cuando los nombran</option><option value="push_to_talk" ${st.agentSpeakPolicy === 'push_to_talk' ? 'selected' : ''}>Sólo con «Hablarle»</option></select></label>
+      <label class="sf-field"><span>Guardar transcripciones (días)</span><input type="number" name="retentionDays" min="1" max="3650" value="${esc(st.retentionDays)}"></label>
+      ${meet.session?.status === 'active' && st.recordingEnabled ? `<div class="sf-actions"><button type="button" class="sf-btn" data-sf="mc-rec" data-action="${meet.session.recording ? 'stop' : 'start'}">${icon('circle-dot', 13)}${meet.session.recording ? 'Detener grabación' : 'Empezar a grabar'}</button></div>` : ''}
+      <div class="sf-actions"><button type="submit" class="sf-btn sf-primary">${icon('check', 14)}Guardar</button></div></form></section>`;
+  }
+
+  function guestSection(meet) {
+    if (meet.provider !== 'livekit' || !meet.can?.inviteAgents) return '';
+    const links = view.guestLinks || [];
+    return `<section class="sf-section"><h3>Invitados externos</h3>
+      ${links.length ? `<ul class="sf-rows">${links.map((l) => `<li class="mc-guest-link"><span><strong>${esc(l.label || 'Enlace de invitado')}</strong><small>Vence ${esc(fmtDate(l.expiresAt))}${l.canPublish ? '' : ' · sólo ver y escuchar'}</small></span><button type="button" class="sf-icon-btn" data-sf="mc-guest-revoke" data-id="${esc(l.id)}" aria-label="Revocar enlace">${icon('x', 14)}</button></li>`).join('')}</ul>` : ''}
+      <div class="sf-actions"><button type="button" class="sf-btn" data-sf="mc-guest">${icon('link', 14)}Crear enlace de invitado</button></div>
+      <p class="sf-muted sf-small">El enlace vence (24 h por defecto) y sólo deja entrar a esta reunión, sin acceso a la sala.</p></section>`;
+  }
+
+  async function renderMeet(body, alive) {
+    const r = room();
+    if (!ctx.live) {
+      const url = `https://meet.jit.si/agora-estudio-norte-${encodeURIComponent(r.slug || r.id)}`;
+      body.innerHTML = `${meetCard(r, 'jitsi', url.split('/').pop())}<div class="sf-actions"><a class="sf-btn sf-primary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('video', 15)}Unirse a la reunión</a></div>${notice('Presencia sin servidor', 'En la demo local abrís la sala de Jitsi, pero Ágora no sabe quién está adentro. ' + offlineText, 'circle-help')}`;
+      return;
+    }
+    const { meet } = await ctx.api.api.get(`/rooms/${r.id}/meet`);
+    if (!alive()) return;
+    view.meet = meet;
+    if (meet.provider !== 'livekit') {
+      const joined = meet.participants.some((p) => p.person?.id === ctx.M.currentUser);
+      body.innerHTML = `${meetCard(r, meet.provider, meet.roomName)}
+        <div class="sf-actions"><a class="sf-btn sf-primary" href="${esc(meet.joinUrl)}" target="_blank" rel="noopener noreferrer" data-sf="meet-join">${icon('video', 15)}${joined ? 'Volver a la reunión' : 'Unirse a la reunión'}</a><button type="button" class="sf-btn" data-sf="meet-copy">${icon('link', 14)}Copiar enlace</button>${joined ? `<button type="button" class="sf-btn sf-quiet" data-sf="meet-leave">Salir</button>` : ''}</div>
+        <section class="sf-section" aria-live="polite"><h3>En la reunión <span class="sf-count">${meet.participants.length}</span></h3>${participantsList(meet.participants, meet.participantsSource)}</section>
+        <p class="sf-muted sf-small">La reunión es permanente: el mismo enlace sirve siempre para esta sala. Para sumar agentes con voz, transcripción y minuta, configurá LiveKit en el servidor.</p>`;
+      return;
+    }
+    const [agentsData, transcriptData, guestsData] = await Promise.all([
+      ctx.api.api.get(`/rooms/${r.id}/meet/agents`).catch(() => ({ dispatches: [] })),
+      ctx.api.api.get(`/rooms/${r.id}/meet/transcript`).catch(() => ({ session: null, segments: [] })),
+      meet.can?.inviteAgents ? ctx.api.api.get(`/rooms/${r.id}/meet/guests`).catch(() => ({ links: [] })) : { links: [] }
+    ]);
+    if (!alive()) return;
+    meet.agents = (agentsData.dispatches || []).map((d) => ({ ...d, dispatchId: d.id }));
+    const activeSession = meet.session && transcriptData.session?.id === meet.session.id;
+    view.transcript = activeSession ? transcriptData.segments.slice(-200) : [];
+    view.lastSession = transcriptData.session;
+    view.guestLinks = guestsData.links || [];
+    body.innerHTML = `${meetCard(r, meet.provider, meet.roomName)}${meetIndicators(meet)}
+      ${callControls(meet, r)}
+      <div class="mc-stage-slot" data-mc="stage"></div>
+      <section class="sf-section" aria-live="polite"><h3>En la reunión <span class="sf-count">${meet.participants.length}</span></h3>${participantsList(meet.participants, meet.participantsSource)}</section>
+      ${agentsSection(meet, r)}
+      ${transcriptSection(meet)}
+      ${guestSection(meet)}
+      ${privacySection(meet)}`;
+    window.AgoraCall?.mount(body.querySelector('[data-mc="stage"]'), r.id);
+    const list = body.querySelector('[data-mc="transcript"]');
+    if (list) list.scrollTop = list.scrollHeight;
+  }
+
+  function appendSegments(segments) {
+    const list = drawer.querySelector('[data-mc="transcript"]');
+    if (!list || !view.meet) return false;
+    drawer.querySelector('[data-mc="transcript-empty"]')?.remove();
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    for (const segment of segments) {
+      if (list.querySelector(`[data-seg="${CSS.escape(segment.id)}"]`)) continue;
+      list.insertAdjacentHTML('beforeend', segmentItem(segment));
+      (view.transcript ||= []).push(segment);
+    }
+    if (nearBottom) list.scrollTop = list.scrollHeight;
+    return true;
+  }
+
+  async function meetAction(action, button) {
+    const r = room();
+    const base = `/rooms/${r.id}/meet`;
+    const call = window.AgoraCall;
+    switch (action) {
+      case 'mc-join': {
+        const joined = await guarded(button, async () => {
+          const { meet } = await ctx.api.api.post(`${base}/join`, {});
+          return call.join({ serverUrl: meet.serverUrl, token: meet.token, roomId: r.id });
+        });
+        if (joined) { ctx.toast('Entraste a la reunión'); load(); }
+        break;
+      }
+      case 'mc-leave': await call.leave(); ctx.api.api.post(`${base}/leave`, {}).catch(() => undefined); load(); break;
+      case 'mc-mic': await guarded(button, () => call.toggleMic()); load(); break;
+      case 'mc-cam': await guarded(button, () => call.toggleCam()); load(); break;
+      case 'mc-scribe':
+        if (await guarded(button, () => ctx.api.api.post(`${base}/agents`, { role: 'scribe' })) !== undefined) { ctx.toast('El Escriba está entrando a la reunión'); load(); }
+        break;
+      case 'mc-invite': {
+        const agentId = drawer.querySelector('[data-mc="agent"]')?.value;
+        if (!agentId) return;
+        if (await guarded(button, () => ctx.api.api.post(`${base}/agents`, { agentId, role: 'specialist' })) !== undefined) { ctx.toast(`${person(agentId).name} está entrando a la reunión`); load(); }
+        break;
+      }
+      case 'mc-agent-remove':
+        if (await guarded(button, () => ctx.api.api.del(`${base}/agents/${encodeURIComponent(button.dataset.id)}`)) !== undefined) load();
+        break;
+      case 'mc-end':
+        if (!window.confirm('¿Terminar la reunión? El Escriba arma la minuta y la publica en el chat.')) return;
+        await call?.leave();
+        if (await guarded(button, () => ctx.api.api.post(`${base}/end`, {})) !== undefined) { ctx.toast('Reunión terminada: la minuta llega en un momento'); load(); }
+        break;
+      case 'mc-rec': {
+        const done = await guarded(button, () => ctx.api.api.post(`${base}/recording`, { action: button.dataset.action }));
+        if (done !== undefined) { ctx.toast(button.dataset.action === 'start' ? 'Grabando' : 'Grabación detenida'); load(); }
+        break;
+      }
+      case 'mc-guest': {
+        const label = window.prompt('¿Para quién es el enlace? (opcional)', '') ?? null;
+        if (label === null) return;
+        const data = await guarded(button, () => ctx.api.api.post(`${base}/guests`, { label: label.trim() || undefined, expiresInHours: 24 }));
+        if (!data) return;
+        try { await navigator.clipboard.writeText(data.link.url); ctx.toast('Enlace de invitado copiado'); } catch { window.prompt('Copiá el enlace de invitado', data.link.url); }
+        load();
+        break;
+      }
+      case 'mc-guest-revoke':
+        if (await guarded(button, () => ctx.api.api.del(`${base}/guests/${encodeURIComponent(button.dataset.id)}`)) !== undefined) { ctx.toast('Enlace revocado'); load(); }
+        break;
+    }
+  }
+
+  async function saveMeetSettings(form) {
+    const data = new FormData(form);
+    const next = {
+      transcriptionEnabled: data.get('transcriptionEnabled') === 'on',
+      scribeAutoJoin: data.get('scribeAutoJoin') === 'on',
+      recordingEnabled: data.get('recordingEnabled') === 'on',
+      agentSpeakPolicy: String(data.get('agentSpeakPolicy') || 'addressed'),
+      retentionDays: Number(data.get('retentionDays')) || 90
+    };
+    if (next.recordingEnabled && !view.meet.settings.recordingEnabled) {
+      if (!window.confirm('Para grabar, confirmá que todas las personas de la reunión (incluidos invitados) saben que se graba y están de acuerdo.')) return;
+      next.recordingConsent = true;
+    }
+    const done = await guarded(form.querySelector('[type=submit]'), () => ctx.api.api.put(`/rooms/${room().id}/meet/settings`, next));
+    if (done) { ctx.toast('Privacidad de la reunión guardada'); load(); }
+  }
+
+  function meetCard(r, provider, roomName) {
+    const label = provider === 'livekit' ? 'LiveKit' : 'Jitsi Meet (desarrollo)';
+    return `<div class="sf-card sf-meet" data-focus><span class="sf-meet-icon">${icon('video', 22)}</span><div><h3>Sala permanente de ${esc(r.name)}</h3><p>${esc(label)} · <code>${esc(roomName)}</code></p></div></div>`;
+  }
+
+  // --- Workflows -------------------------------------------------------------------
+
+  const stepName = (step) => step.name || step.id || 'Paso';
+  const stepKind = (step) => step.type || '';
+  const stepStatus = (step) => step.status || 'pending';
+  const outputText = (output) => {
+    if (!output || typeof output !== 'object') return typeof output === 'string' ? output : '';
+    if (typeof output.summary === 'string') return output.summary;
+    if (typeof output.text === 'string') return output.text;
+    if (typeof output.comment === 'string' && output.comment) return output.comment;
+    return '';
+  };
+  const inputFields = (inputs = {}) => Object.entries(inputs).map(([name, spec]) => {
+    const id = `wf-in-${name.replace(/[^a-z0-9_-]/gi, '')}`;
+    const value = spec.default === undefined || typeof spec.default === 'object' ? '' : String(spec.default);
+    const control = spec.type === 'boolean'
+      ? `<input id="${id}" type="checkbox" data-wf-input="${esc(name)}" data-type="boolean" ${spec.default ? 'checked' : ''}>`
+      : `<input id="${id}" type="text" data-wf-input="${esc(name)}" data-type="${esc(spec.type || 'string')}" value="${esc(value)}" ${spec.required ? 'required' : ''} ${spec.type === 'number' ? 'inputmode="decimal"' : ''}>`;
+    return `<label class="sf-field" for="${id}"><span>${esc(name)}${spec.required ? '' : ' <small>(opcional)</small>'}</span>${spec.description ? `<small>${esc(spec.description)}</small>` : ''}${control}</label>`;
+  }).join('');
+  const statusBadge = (status) => `<span class="sf-status is-${esc(String(status).replace(/[^a-z_]/g, ''))}">${esc(statusLabels[status] || status)}</span>`;
+
+  async function renderWorkflows(body, alive) {
+    if (!ctx.live) { body.innerHTML = notice('Workflows necesita el servidor', offlineText, 'workflow'); return; }
+    const base = `/rooms/${room().id}/workflows`;
+    const runRow = (run) => `<li><button type="button" class="sf-row" data-sf="wf-open-run" data-id="${esc(run.id)}" data-workflow="${esc(run.workflowId)}"><span><strong>${esc(run.name || 'Ejecución')}</strong><small>${esc(fmtDate(run.createdAt))}</small></span>${statusBadge(stepStatus(run))}</button></li>`;
+    if (view.runId) {
+      const { run } = await ctx.api.api.get(`/rooms/${room().id}/runs/${view.runId}`);
+      if (!alive()) return;
+      view.run = run;
+      view.workflowId = view.workflowId || run.workflowId;
+      const steps = run.steps || [];
+      body.innerHTML = `<button type="button" class="sf-back" data-sf="wf-back-detail">${icon('chevron-left', 14)}Volver al workflow</button>
+        <div class="sf-card"><h3 data-focus>${esc(run.name || 'Ejecución')}</h3><p class="sf-meta">${statusBadge(stepStatus(run))}<small>Iniciada ${esc(fmtDate(run.createdAt))}</small></p>${run.error ? `<p class="sf-error-text">${esc(run.error.message)}</p>` : ''}</div>
+        <ol class="sf-steps" aria-live="polite">${steps.map((step) => {
+          const status = stepStatus(step);
+          const text = outputText(step.output);
+          return `<li class="is-${esc(status)}"><div class="sf-step-head"><strong>${esc(stepName(step))}</strong>${statusBadge(status)}</div>${stepKind(step) ? `<small>${esc(kindLabels[stepKind(step)] || stepKind(step))}</small>` : ''}${step.error ? `<p class="sf-error-text">${esc(step.error.message || step.error)}</p>` : ''}${text ? `<p>${esc(text)}</p>` : ''}${needsDecision(step) ? `<div class="sf-actions"><button type="button" class="sf-btn sf-primary" data-sf="wf-approve" data-id="${esc(step.id)}">${icon('check', 14)}Aprobar</button><button type="button" class="sf-btn" data-sf="wf-reject" data-id="${esc(step.id)}">Rechazar</button></div>` : ''}</li>`;
+        }).join('') || '<li class="sf-muted">La ejecución todavía no tiene pasos.</li>'}</ol>
+        ${finished.has(stepStatus(run)) ? '' : '<p class="sf-muted sf-small">El avance se actualiza en vivo.</p>'}`;
+      return;
+    }
+    if (view.workflowId) {
+      const [{ workflow }, runsData] = await Promise.all([
+        ctx.api.api.get(`${base}/${view.workflowId}`),
+        ctx.api.api.get(`${base}/${view.workflowId}/runs?limit=10`).catch(() => ({ runs: [] }))
+      ]);
+      if (!alive()) return;
+      view.workflow = workflow;
+      const runs = ctx.api.list(runsData, 'runs');
+      const steps = workflow.definition?.steps || [];
+      const fields = inputFields(workflow.inputs);
+      body.innerHTML = `<button type="button" class="sf-back" data-sf="wf-back-list">${icon('chevron-left', 14)}Todos los workflows</button>
+        <div class="sf-card"><h3 data-focus>${esc(workflow.name)}</h3>${workflow.description ? `<p>${esc(workflow.description)}</p>` : ''}<p class="sf-meta"><span class="sf-badge${workflow.source === 'room' ? ' is-own' : ''}">${workflow.source === 'room' ? 'Personalizado en la sala' : workflow.source === 'org' ? 'De la organización' : 'Plantilla'}</span><small>v${esc(workflow.version)}</small></p></div>
+        <section class="sf-section"><h3>Pasos</h3><ol class="sf-steps">${steps.map((step) => `<li><div class="sf-step-head"><strong>${esc(stepName(step))}</strong>${stepKind(step) ? `<span class="sf-chip">${esc(kindLabels[stepKind(step)] || stepKind(step))}</span>` : ''}</div>${step.description ? `<small>${esc(step.description)}</small>` : ''}</li>`).join('') || '<li class="sf-muted">Sin pasos definidos.</li>'}</ol></section>
+        ${fields ? `<section class="sf-section"><h3>Datos para iniciar</h3><div class="sf-form">${fields}</div></section>` : ''}
+        <div class="sf-actions sf-sticky"><button type="button" class="sf-btn sf-primary" data-sf="wf-run">${icon('play', 14)}Iniciar ejecución</button></div>
+        ${runs.length ? `<section class="sf-section"><h3>Ejecuciones recientes</h3><ul class="sf-rows">${runs.map(runRow).join('')}</ul></section>` : ''}`;
+      return;
+    }
+    const [data, runsData, schedulesData] = await Promise.all([
+      ctx.api.api.get(base),
+      ctx.api.api.get(`/rooms/${room().id}/runs?limit=5`).catch(() => ({ runs: [] })),
+      ctx.api.api.get(`/rooms/${room().id}/schedules`).catch(() => ({ schedules: [] }))
+    ]);
+    if (!alive()) return;
+    const workflows = ctx.api.list(data, 'workflows');
+    const runs = ctx.api.list(runsData, 'runs');
+    view.workflows = workflows;
+    view.schedules = ctx.api.list(schedulesData, 'schedules');
+    if (view.scheduleRunsFor) {
+      const history = await ctx.api.api.get(`/rooms/${room().id}/schedules/${view.scheduleRunsFor}/runs?limit=10`).catch(() => ({ runs: [] }));
+      if (!alive()) return;
+      view.scheduleRuns = history.runs || [];
+    }
+    const card = (w) => `<li><button type="button" class="sf-row" data-sf="wf-open" data-id="${esc(w.id)}"><span class="sf-row-icon">${icon('workflow', 16)}</span><span><strong>${esc(w.name)}</strong><small>${esc(w.description || '')}${w.stepCount ? ` · ${w.stepCount} pasos` : ''}</small></span>${icon('chevron-right', 14)}</button></li>`;
+    body.innerHTML = `<p class="sf-muted" data-focus>Secuencias deterministas de pasos: agentes, herramientas y aprobaciones humanas.</p>
+      ${runs.length ? `<section class="sf-section"><h3>Últimas ejecuciones</h3><ul class="sf-rows">${runs.map(runRow).join('')}</ul></section>` : ''}
+      ${workflows.length ? `<section class="sf-section"><h3>Disponibles en la sala</h3><ul class="sf-rows">${workflows.map(card).join('')}</ul></section>` : notice('Sin workflows', 'Esta sala todavía no tiene workflows.', 'workflow')}
+      ${schedulesSection()}`;
+  }
+
+  // --- Rutinas (schedules) -----------------------------------------------------------
+
+  const TIMEZONES = ['Europe/Madrid', 'America/New_York', 'America/Argentina/Buenos_Aires', 'America/Mexico_City', 'UTC'];
+  const runStatusLabels = { queued: 'En cola', started: 'Disparada', skipped_overlap: 'Omitida (seguía la anterior)', skipped_catch_up: 'Omitida (servidor apagado)', failed: 'Falló' };
+  const fmtNext = (iso, tz) => iso ? new Date(iso).toLocaleString('es-AR', { timeZone: tz, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+
+  function targetLabel(s) {
+    if (s.target?.type === 'workflow') return `Workflow «${(view.workflows || []).find((w) => w.id === s.target.workflowId)?.name || s.target.workflowId}»`;
+    if (s.target?.type === 'agent_task') return `Tarea para ${person(s.target.agentId).name}`;
+    return '';
+  }
+
+  function schedulesSection() {
+    const list = view.schedules || [];
+    const editable = canEditRoom();
+    const item = (s) => `<li class="rt-item${s.enabled ? '' : ' is-paused'}"><div class="rt-head"><strong>${esc(s.name)}</strong>${s.enabled ? `<span class="sf-status is-running">Activa</span>` : `<span class="sf-status is-waiting">En pausa</span>`}</div>
+      <div class="rt-meta"><code>${esc(s.cron)}</code><span>${esc(s.timezone)}</span><span>· ${esc(targetLabel(s))}</span></div>
+      <div class="rt-meta">${s.enabled ? `Próxima: ${esc(fmtNext(s.nextRunAt, s.timezone))}` : 'No va a correr hasta que la reanudes'}${s.catchUp === 'run_once' ? ' · si el servidor estuvo apagado, corre una vez al volver' : ''}</div>
+      <div class="sf-actions">${editable ? `<button type="button" class="sf-btn sf-quiet" data-sf="rt-toggle" data-id="${esc(s.id)}" data-enabled="${s.enabled}">${icon(s.enabled ? 'pause' : 'play', 13)}${s.enabled ? 'Pausar' : 'Reanudar'}</button><button type="button" class="sf-btn sf-quiet" data-sf="rt-run" data-id="${esc(s.id)}">${icon('play', 13)}Correr ahora</button>` : ''}<button type="button" class="sf-btn sf-quiet" data-sf="rt-history" data-id="${esc(s.id)}" aria-expanded="${view.scheduleRunsFor === s.id}">${icon('history', 13)}Historial</button>${editable ? `<button type="button" class="sf-icon-btn" data-sf="rt-delete" data-id="${esc(s.id)}" aria-label="Borrar rutina">${icon('trash', 14)}</button>` : ''}</div>
+      ${view.scheduleRunsFor === s.id ? `<ol class="rt-runs">${(view.scheduleRuns || []).map((r) => `<li><span>${esc(fmtNext(r.slotAt, s.timezone))}${r.trigger === 'manual' ? ' · manual' : r.trigger === 'catch_up' ? ' · recuperada' : ''}</span>${statusBadge(r.outcome && r.status === 'started' ? r.outcome : r.status)}</li>`).join('') || '<li class="sf-muted">Todavía no corrió.</li>'}</ol>` : ''}</li>`;
+    return `<section class="sf-section"><h3>${icon('calendar-clock', 15)} Rutinas <span class="sf-count">${list.length}</span></h3>
+      <p class="sf-muted sf-small">Corren solas según un cron, en la zona horaria que elijas. Cada horario corre una sola vez, aunque el servidor se reinicie.</p>
+      ${list.length ? `<ul class="rt-list">${list.map(item).join('')}</ul>` : ''}
+      ${editable ? (view.scheduleForm ? scheduleForm() : `<div class="sf-actions"><button type="button" class="sf-btn" data-sf="rt-new">${icon('plus', 14)}Nueva rutina</button></div>`) : ''}</section>`;
+  }
+
+  function scheduleForm() {
+    const workflows = view.workflows || [];
+    const agents = room().members.map((id) => ctx.M.people[id]).filter((p) => p?.type === 'agent');
+    return `<form class="sf-form rt-form" data-sf-form="schedule"><h4>Nueva rutina</h4>
+      <label class="sf-field"><span>Nombre</span><input name="name" required maxlength="120" placeholder="Resumen diario"></label>
+      <div class="sf-row-2"><label class="sf-field"><span>Cron <small>min hora día mes díaSemana</small></span><input name="cron" required value="0 9 * * 1-5" data-rt="cron"></label>
+      <label class="sf-field"><span>Zona horaria</span><select name="timezone" data-rt="tz">${TIMEZONES.map((tz) => `<option>${esc(tz)}</option>`).join('')}</select></label></div>
+      <p class="sf-muted sf-small" data-rt="preview" aria-live="polite"></p>
+      <label class="sf-field"><span>Qué hace</span><select name="targetType" data-rt="type"><option value="workflow">Iniciar un workflow</option><option value="agent_task">Pedirle una tarea a un agente</option></select></label>
+      <label class="sf-field" data-rt-for="workflow"><span>Workflow</span><select name="workflowId">${workflows.map((w) => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('')}</select></label>
+      <label class="sf-field" data-rt-for="agent_task" hidden><span>Agente</span><select name="agentId">${agents.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
+      <label class="sf-field" data-rt-for="agent_task" hidden><span>Instrucción</span><textarea name="instruction" rows="2" maxlength="4000" placeholder="Prepará el resumen del día con lo pendiente"></textarea></label>
+      <label class="sf-field"><span>Si el servidor estuvo apagado a esa hora</span><select name="catchUp"><option value="skip">Saltear ese horario</option><option value="run_once">Correr una vez al volver</option></select></label>
+      <p class="sf-error" role="alert" hidden></p>
+      <div class="sf-actions"><button type="button" class="sf-btn sf-quiet" data-sf="rt-cancel">Cancelar</button><button type="submit" class="sf-btn sf-primary">${icon('check', 14)}Crear rutina</button></div></form>`;
+  }
+
+  let previewTimer;
+  function previewCron(form) {
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(async () => {
+      const out = form.querySelector('[data-rt="preview"]');
+      const cron = form.querySelector('[data-rt="cron"]').value.trim();
+      const tz = form.querySelector('[data-rt="tz"]').value;
+      try {
+        const data = await ctx.api.api.get(`/schedules/preview?cron=${encodeURIComponent(cron)}&timezone=${encodeURIComponent(tz)}&count=3`);
+        out.textContent = 'Próximas: ' + data.upcoming.map((d) => fmtNext(d, tz)).join(' · ');
+      } catch (error) { out.textContent = error.message; }
+    }, 300);
+  }
+
+  async function saveSchedule(form) {
+    const data = new FormData(form);
+    const type = data.get('targetType');
+    const target = type === 'workflow'
+      ? { type, workflowId: String(data.get('workflowId') || ''), inputs: {} }
+      : { type, agentId: String(data.get('agentId') || ''), instruction: String(data.get('instruction') || '').trim() };
+    const payload = { name: String(data.get('name') || '').trim(), cron: String(data.get('cron') || '').trim(), timezone: String(data.get('timezone')), catchUp: String(data.get('catchUp')), target };
+    const error = form.querySelector('.sf-error');
+    try {
+      await ctx.api.api.post(`/rooms/${room().id}/schedules`, payload);
+      view.scheduleForm = false;
+      ctx.toast('Rutina creada');
+      load();
+    } catch (issue) { error.hidden = false; error.textContent = issue.message; }
+  }
+
+  async function scheduleAction(action, button) {
+    const base = `/rooms/${room().id}/schedules`;
+    const id = button.dataset.id;
+    switch (action) {
+      case 'rt-new': view.scheduleForm = true; await load(); { const form = drawer.querySelector('[data-sf-form="schedule"]'); if (form) { previewCron(form); form.querySelector('input').focus(); } } break;
+      case 'rt-cancel': view.scheduleForm = false; load(); break;
+      case 'rt-toggle':
+        if (await guarded(button, () => ctx.api.api.post(`${base}/${id}/${button.dataset.enabled === 'true' ? 'pause' : 'resume'}`, {})) !== undefined) load();
+        break;
+      case 'rt-run':
+        if (await guarded(button, () => ctx.api.api.post(`${base}/${id}/run`, {})) !== undefined) { ctx.toast('Rutina disparada'); view.scheduleRunsFor = id; load(); }
+        break;
+      case 'rt-history': view.scheduleRunsFor = view.scheduleRunsFor === id ? null : id; load(); break;
+      case 'rt-delete':
+        if (!window.confirm('¿Borrar esta rutina? Las ejecuciones ya hechas quedan en el historial de la sala.')) return;
+        if (await guarded(button, () => ctx.api.api.del(`${base}/${id}`)) !== undefined) { ctx.toast('Rutina borrada'); load(); }
+        break;
+    }
+  }
+
+  function readInputs() {
+    const inputs = {};
+    for (const field of drawer.querySelectorAll('[data-wf-input]')) {
+      const name = field.dataset.wfInput;
+      if (field.dataset.type === 'boolean') { inputs[name] = field.checked; continue; }
+      const value = field.value.trim();
+      if (!value) continue;
+      if (field.dataset.type === 'number') { const n = Number(value.replace(',', '.')); inputs[name] = Number.isFinite(n) ? n : value; }
+      else if (field.dataset.type === 'object') { try { inputs[name] = JSON.parse(value); } catch { inputs[name] = value; } }
+      else inputs[name] = value;
+    }
+    return inputs;
+  }
+
+  async function startRun(button) {
+    const missing = [...drawer.querySelectorAll('[data-wf-input][required]')].find((field) => !field.value.trim());
+    if (missing) { missing.focus(); ctx.toast('Completá los datos para iniciar'); return; }
+    const data = await guarded(button, () => ctx.api.api.post(`/rooms/${room().id}/workflows/${view.workflowId}/runs`, { inputs: readInputs(), idempotencyKey: uid() }));
+    if (!data) return;
+    view.runId = data.run.id;
+    ctx.toast('Ejecución iniciada');
+    await load(); focusView();
+  }
+
+  async function decideStep(button, decision) {
+    const base = `/rooms/${room().id}/runs/${view.runId}/steps/${encodeURIComponent(button.dataset.id)}/${decision}`;
+    const done = await guarded(button, () => ctx.api.api.post(base, {}));
+    if (done === undefined) return;
+    ctx.toast(decision === 'approve' ? 'Paso aprobado' : 'Paso rechazado');
+    load();
+  }
+
+  // --- Tools -----------------------------------------------------------------------
+
+  async function renderTools(body, alive) {
+    if (!ctx.live) { body.innerHTML = notice('Tools necesita el servidor', offlineText, 'wrench'); return; }
+    const [data, approvalsData] = await Promise.all([
+      ctx.api.api.get(`/rooms/${room().id}/tools`),
+      ctx.api.api.get(`/rooms/${room().id}/approvals?status=pending`).catch(() => ({ approvals: [] }))
+    ]);
+    if (!alive()) return;
+    const tools = ctx.api.list(data, 'tools');
+    const approvals = ctx.api.list(approvalsData, 'approvals');
+    view.tools = tools;
+    const groups = new Map();
+    for (const tool of tools) {
+      const category = tool.category || 'General';
+      if (!groups.has(category)) groups.set(category, []);
+      groups.get(category).push(tool);
+    }
+    const editable = canEditRoom();
+    const approvalItem = (a) => `<li class="sf-tool"><div class="sf-tool-copy"><div><strong>${esc(a.toolName)}</strong> ${a.risk ? `<span class="sf-risk is-${esc(a.risk)}">${esc(riskLabels[a.risk] || a.risk)}</span>` : ''}</div><p>Lo pidió ${esc(person(a.requestedBy?.id).name)} · ${esc(fmtDate(a.createdAt))}</p></div>${editable ? `<div class="sf-actions"><button type="button" class="sf-btn sf-primary" data-sf="ap-approve" data-id="${esc(a.id)}">${icon('check', 14)}Aprobar</button><button type="button" class="sf-btn" data-sf="ap-reject" data-id="${esc(a.id)}">Rechazar</button></div>` : ''}</li>`;
+    body.innerHTML = `<p class="sf-muted" data-focus>Lo que los agentes de la sala pueden hacer. Las herramientas de riesgo alto conviene que pidan aprobación.</p>
+      ${approvals.length ? `<section class="sf-section" aria-live="polite"><h3>Esperan tu aprobación <span class="sf-count">${approvals.length}</span></h3><ul class="sf-tools">${approvals.map(approvalItem).join('')}</ul></section>` : ''}
+      <dl class="sf-legend">${Object.entries(riskLabels).map(([risk, label]) => `<div><dt><span class="sf-risk is-${risk}">${label}</span></dt><dd>${esc(riskHelp[risk])}</dd></div>`).join('')}</dl>
+      ${tools.length ? [...groups].map(([category, list]) => `<section class="sf-section"><h3>${esc(category)}</h3><ul class="sf-tools">${list.map((tool) => `<li class="sf-tool"><div class="sf-tool-copy"><div><strong>${esc(tool.name)}</strong> <span class="sf-risk is-${esc(tool.risk)}">${esc(riskLabels[tool.risk] || tool.risk)}</span></div>${tool.description ? `<p>${esc(tool.description)}</p>` : ''}</div><div class="sf-tool-toggles"><label class="sf-switch"><input type="checkbox" data-sf-change="tool-enabled" data-id="${esc(tool.id)}" ${tool.enabled ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>Activa</span></label><label class="sf-switch"><input type="checkbox" data-sf-change="tool-approval" data-id="${esc(tool.id)}" ${tool.requiresApproval ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>Pide aprobación</span></label></div></li>`).join('')}</ul></section>`).join('') : notice('Sin herramientas', 'Todavía no hay herramientas registradas para esta sala.', 'wrench')}`;
+  }
+
+  async function changeTool(input) {
+    const tool = view.tools.find((t) => t.id === input.dataset.id);
+    if (!tool) return;
+    const patch = input.dataset.sfChange === 'tool-enabled' ? { enabled: input.checked } : { requiresApproval: input.checked };
+    input.disabled = true;
+    try {
+      const data = await ctx.api.api.put(`/rooms/${room().id}/tools/${encodeURIComponent(tool.id)}`, { enabled: tool.enabled, requiresApproval: tool.requiresApproval, ...patch });
+      Object.assign(tool, patch, data?.tool || {});
+      ctx.toast(`${tool.name}: ${'enabled' in patch ? (patch.enabled ? 'activada' : 'desactivada') : patch.requiresApproval ? 'pide aprobación' : 'no pide aprobación'}`);
+    } catch (error) {
+      input.checked = !input.checked;
+      ctx.toast(error.message || 'No se pudo cambiar la herramienta.');
+    } finally {
+      input.disabled = false;
+    }
+  }
+
+  // --- Agentes ---------------------------------------------------------------------
+
+  const knowledgeRow = (item = {}, files = []) => {
+    const kind = item.kind || 'text';
+    return `<div class="sf-knowledge" data-id="${esc(item.id || '')}"><div class="sf-knowledge-head"><input type="text" name="k-title" aria-label="Título del conocimiento" placeholder="Título" maxlength="200" value="${esc(item.title || '')}"><select name="k-kind" aria-label="Tipo"><option value="text"${kind === 'text' ? ' selected' : ''}>Texto</option><option value="url"${kind === 'url' ? ' selected' : ''}>Enlace</option><option value="file"${kind === 'file' ? ' selected' : ''}>Archivo del Drive</option></select><button type="button" class="sf-icon-btn" data-sf="k-remove" aria-label="Quitar conocimiento">${icon('x', 14)}</button></div>
+      <textarea name="k-content" rows="3" aria-label="Contenido" placeholder="Pegá el conocimiento" ${kind === 'text' ? '' : 'hidden'}>${esc(item.content || '')}</textarea>
+      <input type="url" name="k-url" aria-label="Enlace" placeholder="https://" value="${esc(item.url || '')}" ${kind === 'url' ? '' : 'hidden'}>
+      <select name="k-file" aria-label="Archivo del Drive" ${kind === 'file' ? '' : 'hidden'}><option value="">Elegí un archivo</option>${files.map((f) => `<option value="${esc(f.id)}"${f.id === item.fileId ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>`;
+  };
+
+  function agentsFromRoom() {
+    return room().members.map((id) => ctx.M.people[id]).filter((p) => p?.type === 'agent');
+  }
+
+  async function renderAgents(body, alive) {
+    const r = room();
+    if (!ctx.live) {
+      body.innerHTML = `<ul class="sf-rows">${agentsFromRoom().map((p) => `<li><div class="sf-row">${ctx.avatar(p.id, 30)}<span><strong>${esc(p.name)}</strong><small>${esc(p.role)}</small></span></div></li>`).join('')}</ul>${notice('La configuración vive en el servidor', offlineText, 'bot')}`;
+      return;
+    }
+    if (view.agentId) {
+      const [configRes, toolsRes, filesRes] = await Promise.all([
+        ctx.api.api.get(`/rooms/${r.id}/agents/${view.agentId}/config`),
+        ctx.api.api.get(`/rooms/${r.id}/tools`).catch(() => null),
+        ctx.api.api.get(`/rooms/${r.id}/drive/files`).catch(() => ({ files: [] }))
+      ]);
+      if (!alive()) return;
+      const config = configRes.config || configRes;
+      const tools = toolsRes ? ctx.api.list(toolsRes, 'tools') : [];
+      view.files = filesRes.files || [];
+      const agent = person(view.agentId);
+      const toolIds = new Set(config.toolIds || []);
+      const editable = canEditRoom();
+      body.innerHTML = `<button type="button" class="sf-back" data-sf="ag-back">${icon('chevron-left', 14)}Agentes de la sala</button>
+        <form class="sf-form" data-sf-form="agent"><div class="sf-card sf-agent-card">${ctx.avatar(view.agentId, 40)}<div><h3 data-focus>${esc(agent.name)}</h3><p>${esc(agent.role || '')}</p></div></div>
+        <label class="sf-field"><span>Prompt de sistema</span><textarea name="systemPrompt" rows="10" ${editable ? '' : 'readonly'}>${esc(config.systemPrompt || '')}</textarea></label>
+        <div class="sf-grid-2"><label class="sf-field"><span>Modelo</span><input type="text" name="model" maxlength="120" value="${esc(config.model || '')}" ${editable ? '' : 'readonly'}></label>
+        <label class="sf-field"><span>Temperatura <output>${esc(config.temperature ?? 0.7)}</output></span><input type="range" name="temperature" min="0" max="2" step="0.1" value="${esc(config.temperature ?? 0.7)}" ${editable ? '' : 'disabled'}></label></div>
+        <fieldset class="sf-field"><legend>Conocimiento especializado</legend><div class="sf-knowledge-list">${(config.knowledge || []).map((item) => knowledgeRow(item, view.files)).join('') || ''}</div>${editable ? `<button type="button" class="sf-btn sf-quiet" data-sf="k-add">${icon('plus', 14)}Agregar conocimiento</button>` : ''}</fieldset>
+        <fieldset class="sf-field"><legend>Herramientas</legend>${tools.length ? `<div class="sf-checks">${tools.map((tool) => `<label class="sf-check"><input type="checkbox" name="toolIds" value="${esc(tool.id)}" ${toolIds.has(tool.id) ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>${esc(tool.name)} <span class="sf-risk is-${esc(tool.risk)}">${esc(riskLabels[tool.risk] || tool.risk)}</span></span></label>`).join('')}</div>` : `<p class="sf-muted">${[...toolIds].length ? esc([...toolIds].join(', ')) : 'Sin herramientas asignadas.'}</p>`}</fieldset>
+        <label class="sf-field"><span>Preferencias que recuerda <small>una por línea</small></span><textarea name="preferences" rows="3" ${editable ? '' : 'readonly'}>${esc((config.memory?.preferences || []).join('\n'))}</textarea></label>
+        <p class="sf-error" role="alert" hidden></p>
+        ${editable ? `<div class="sf-actions sf-sticky"><button type="submit" class="sf-btn sf-primary">${icon('check', 14)}Guardar configuración</button></div>` : ''}</form>`;
+      view.toolsAvailable = Boolean(toolsRes);
+      view.config = config;
+      return;
+    }
+    let agents;
+    let unavailable = false;
+    try {
+      const data = await ctx.api.api.get(`/rooms/${r.id}/agents`);
+      agents = ctx.api.list(data, 'agents').map((item) => item.agent || item);
+    } catch (error) {
+      if (!error.unavailable) throw error;
+      unavailable = true;
+      agents = agentsFromRoom();
+    }
+    if (!alive()) return;
+    body.innerHTML = `<p class="sf-muted" data-focus>Cada agente trabaja con su prompt de sistema, su conocimiento especializado y las herramientas que le asignes en esta sala.</p>
+      <ul class="sf-rows">${agents.map((a) => `<li><button type="button" class="sf-row" data-sf="ag-open" data-id="${esc(a.id)}" ${unavailable ? 'disabled' : ''}>${ctx.avatar(a.id, 30)}<span><strong>${esc(a.name || person(a.id).name)}</strong><small>${esc(a.role || person(a.id).role || '')}</small></span>${unavailable ? '' : icon('chevron-right', 14)}</button></li>`).join('') || '<li class="sf-muted">No hay agentes en esta sala. Convocá uno desde Invitar.</li>'}</ul>
+      ${unavailable ? notice('Configuración no disponible todavía', 'El runtime de agentes todavía no expone la configuración en este servidor.', 'clock') : ''}`;
+  }
+
+  async function saveAgent(form) {
+    const data = new FormData(form);
+    const knowledge = [...form.querySelectorAll('.sf-knowledge')].map((row) => {
+      const kind = row.querySelector('[name=k-kind]').value;
+      const item = { title: row.querySelector('[name=k-title]').value.trim(), kind };
+      if (row.dataset.id) item.id = row.dataset.id;
+      if (kind === 'text') item.content = row.querySelector('[name=k-content]').value;
+      if (kind === 'url') item.url = row.querySelector('[name=k-url]').value.trim();
+      if (kind === 'file') item.fileId = row.querySelector('[name=k-file]').value;
+      return item;
+    }).filter((item) => item.title);
+    const next = {
+      systemPrompt: String(data.get('systemPrompt') || ''),
+      model: String(data.get('model') || '').trim(),
+      temperature: Number(data.get('temperature')),
+      knowledge,
+      memory: { ...(view.config.memory || {}), preferences: lines(data.get('preferences')) },
+      toolIds: view.toolsAvailable ? data.getAll('toolIds').map(String) : (view.config.toolIds || [])
+    };
+    const payload = Object.fromEntries(Object.entries(next).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(view.config[key])));
+    const error = form.querySelector('.sf-error');
+    if (!Object.keys(payload).length) { error.hidden = true; ctx.toast('No hay cambios para guardar'); return; }
+    const submit = form.querySelector('[type=submit]');
+    submit.disabled = true;
+    try {
+      const res = await ctx.api.api.put(`/rooms/${room().id}/agents/${view.agentId}/config`, payload);
+      view.config = res?.config || res || { ...view.config, ...next };
+      error.hidden = true;
+      ctx.toast('Configuración guardada');
+    } catch (issue) {
+      error.hidden = false;
+      error.textContent = issue.message;
+    } finally {
+      submit.disabled = false;
+    }
+  }
+
+  // --- Drive -----------------------------------------------------------------------
+
+  async function renderDrive(body, alive) {
+    const r = room();
+    if (!ctx.live) {
+      const files = r.messages.filter((m) => m.attachment);
+      body.innerHTML = `${files.length ? `<ul class="sf-files">${files.map((m) => `<li class="sf-file"><span class="file-icon">${icon(m.attachment.type?.startsWith('image/') ? 'image' : 'paperclip', 16)}</span><div class="sf-file-copy"><strong>${esc(m.attachment.name)}</strong><small>${esc(fmtSize(m.attachment.size || 0))} · ${esc(person(m.author).name)}</small></div><div class="sf-file-actions"><button type="button" class="sf-btn" data-sf="local-open" data-id="${esc(m.id)}">Abrir</button></div></li>`).join('')}</ul>` : '<p class="sf-muted">Todavía no hay archivos en esta sala.</p>'}${notice('Drive compartido', 'En la demo local sólo ves lo que adjuntaste en este navegador. ' + offlineText, 'hard-drive')}`;
+      return;
+    }
+    const query = view.folder !== undefined && view.folder !== null ? `?folder=${encodeURIComponent(view.folder)}` : '';
+    const data = await ctx.api.api.get(`/rooms/${r.id}/drive/files${query}`);
+    if (!alive()) return;
+    view.files = data.files;
+    view.folders = data.folders;
+    const canWrite = ['owner', 'editor'].includes(r.myRole);
+    const mine = (file) => file.uploadedBy.id === ctx.M.currentUser || r.myRole === 'owner';
+    body.innerHTML = `${canWrite ? `<div class="sf-drop" data-sf-drop><div>${icon('upload', 20)}<p><strong>Arrastrá archivos acá</strong> o elegilos desde tu equipo.</p></div><div class="sf-upload-row"><label class="sf-field sf-inline"><span>Carpeta</span><input type="text" name="folder" list="sf-folders" maxlength="200" placeholder="Raíz" value="${esc(view.uploadFolder || '')}"></label><label class="sf-btn sf-primary sf-file-pick">${icon('upload', 14)}Subir archivos<input type="file" multiple data-sf-change="drive-upload" class="sf-visually-hidden"></label></div><datalist id="sf-folders">${data.folders.map((f) => `<option value="${esc(f.folder)}">`).join('')}</datalist><p class="sf-muted sf-small" role="status" data-upload-status></p></div>` : ''}
+      ${data.folders.length > 1 || data.folders.some((f) => f.folder) ? `<div class="sf-folders" role="group" aria-label="Filtrar por carpeta"><button type="button" class="sf-chip-btn" data-sf="drive-folder" data-id="" aria-pressed="${view.folder === undefined || view.folder === null}">Todas</button>${data.folders.map((f) => `<button type="button" class="sf-chip-btn" data-sf="drive-folder" data-id="${esc(f.folder)}" data-has="1" aria-pressed="${view.folder === f.folder}">${icon('folder', 12)}${esc(f.folder || 'Raíz')} <span>${f.count}</span></button>`).join('')}</div>` : ''}
+      <h3 class="sf-visually-hidden" data-focus>Archivos</h3>
+      ${data.files.length ? `<ul class="sf-files">${data.files.map((file) => `<li class="sf-file"><span class="file-icon">${icon(file.mime.startsWith('image/') ? 'image' : 'paperclip', 16)}</span><div class="sf-file-copy"><strong>${esc(file.name)}</strong><small>${esc(fmtSize(file.size))} · ${esc(person(file.uploadedBy.id).name)} · ${esc(fmtDate(file.createdAt))}${file.folder ? ' · ' + esc(file.folder) : ''}${file.messageId ? ' · en el chat' : ''}</small></div><div class="sf-file-actions"><button type="button" class="sf-icon-btn" data-sf="drive-open" data-id="${esc(file.id)}" aria-label="Abrir ${esc(file.name)}" title="Abrir">${icon('maximize-2', 14)}</button><button type="button" class="sf-icon-btn" data-sf="drive-download" data-id="${esc(file.id)}" aria-label="Descargar ${esc(file.name)}" title="Descargar">${icon('download', 14)}</button>${canWrite ? `<button type="button" class="sf-icon-btn" data-sf="drive-share" data-id="${esc(file.id)}" aria-label="Compartir ${esc(file.name)} en el chat" title="Compartir en el chat">${icon('share', 14)}</button>` : ''}${canWrite && mine(file) ? `<button type="button" class="sf-icon-btn is-danger" data-sf="drive-delete" data-id="${esc(file.id)}" aria-label="Borrar ${esc(file.name)}" title="Borrar">${icon('trash', 14)}</button>` : ''}</div></li>`).join('')}</ul>` : '<p class="sf-muted">Todavía no hay archivos en esta carpeta.</p>'}`;
+  }
+
+  async function uploadFiles(files) {
+    const status = $body().querySelector('[data-upload-status]');
+    const folder = $body().querySelector('input[name=folder]')?.value.trim() || '';
+    view.uploadFolder = folder;
+    let done = 0;
+    for (const file of files) {
+      if (status) status.textContent = `Subiendo ${file.name} (${done + 1} de ${files.length})…`;
+      try { await ctx.M.uploadFile(room().id, file, folder); done += 1; }
+      catch (error) { ctx.toast(`${file.name}: ${error.message}`); }
+    }
+    if (done) ctx.toast(done === 1 ? 'Archivo subido' : `${done} archivos subidos`);
+    load();
+  }
+
+  async function driveAction(action, button) {
+    const r = room();
+    const file = view.files?.find((f) => f.id === button.dataset.id);
+    if (!file) return;
+    if (action === 'drive-open') ctx.openFile(file);
+    if (action === 'drive-download') {
+      await guarded(button, async () => {
+        const url = await ctx.M.fileUrl(r.id, file.id, 'attachment');
+        const link = document.createElement('a');
+        link.href = url; link.download = file.name; link.rel = 'noopener';
+        document.body.append(link); link.click(); link.remove();
+      });
+    }
+    if (action === 'drive-share') {
+      const done = await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/drive/files/${file.id}/share`, { idempotencyKey: uid(), text: '' }));
+      if (done) ctx.toast('Compartido en la conversación');
+    }
+    if (action === 'drive-delete') {
+      if (!window.confirm(`¿Borrar «${file.name}» del Drive de la sala?`)) return;
+      const done = await guarded(button, () => ctx.api.api.del(`/rooms/${r.id}/drive/files/${file.id}`));
+      if (done !== undefined) { ctx.toast('Archivo borrado'); load(); }
+    }
+  }
+
+  const renderers = { soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive };
+
+  // --- Eventos del cajón -------------------------------------------------------------
+
+  function wire() {
+    drawer = document.getElementById('surface');
+    drawer.addEventListener('close', onClosed);
+    drawer.addEventListener('click', async (event) => {
+      if (event.target === drawer) { close(); return; }
+      const button = event.target.closest('[data-sf]');
+      if (!button) return;
+      const action = button.dataset.sf;
+      const r = room();
+      switch (action) {
+        case 'close': close(); break;
+        case 'reload': load(); break;
+        case 'soul-edit': view.editing = true; await load(); focusView(); break;
+        case 'soul-cancel': view.editing = false; await load(); focusView(); break;
+        case 'soul-latest': view.soul = view.latest || null; view.editing = false; await load(); focusView(); break;
+        case 'soul-history':
+          view.versions = view.versions ? null : (await guarded(button, () => ctx.api.api.get(`/rooms/${r.id}/soul/versions`)))?.versions || [];
+          await load(); break;
+        case 'soul-reset':
+          if (!window.confirm('¿Quitar el Soul propio? La sala va a heredar el de la organización.')) return;
+          { const res = await guarded(button, () => ctx.api.api.del(`/rooms/${r.id}/soul`)); if (res) { view.soul = res.soul; r.soul = res.soul; ctx.toast('La sala vuelve a heredar el Soul de la organización'); load(); } }
+          break;
+        case 'ritual-add': button.previousElementSibling.insertAdjacentHTML('beforeend', ritualRow()); button.previousElementSibling.lastElementChild.querySelector('input').focus(); break;
+        case 'ritual-remove': button.closest('.sf-ritual-row').remove(); break;
+        case 'meet-join': ctx.api.api.post(`/rooms/${r.id}/meet/join`, {}).then(() => load()).catch(() => undefined); break;
+        case 'meet-copy':
+          try { await navigator.clipboard.writeText(view.meet.joinUrl.split('#')[0]); ctx.toast('Enlace copiado'); } catch { ctx.toast(view.meet.joinUrl.split('#')[0]); }
+          break;
+        case 'meet-leave': if (await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/meet/leave`, {})) !== undefined) load(); break;
+        case 'wf-open': view.workflowId = button.dataset.id; view.runId = null; await load(); focusView(); break;
+        case 'wf-back-list': view.workflowId = null; view.runId = null; await load(); focusView(); break;
+        case 'wf-back-detail': view.runId = null; await load(); focusView(); break;
+        case 'ap-approve': case 'ap-reject': {
+          const decision = action === 'ap-approve' ? 'approve' : 'reject';
+          const done = await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/approvals/${encodeURIComponent(button.dataset.id)}/${decision}`, {}));
+          if (done !== undefined) { ctx.toast(decision === 'approve' ? 'Aprobado: el agente sigue' : 'Rechazado'); load(); }
+          break;
+        }
+        case 'wf-open-run': view.runId = button.dataset.id; view.workflowId = button.dataset.workflow || view.workflowId; await load(); focusView(); break;
+        case 'wf-run': startRun(button); break;
+        case 'wf-approve': decideStep(button, 'approve'); break;
+        case 'wf-reject': decideStep(button, 'reject'); break;
+        case 'ag-open': view.agentId = button.dataset.id; await load(); focusView(); break;
+        case 'ag-back': view.agentId = null; await load(); focusView(); break;
+        case 'k-add': { const list = drawer.querySelector('.sf-knowledge-list'); list.insertAdjacentHTML('beforeend', knowledgeRow({}, view.files || [])); list.lastElementChild.querySelector('input').focus(); break; }
+        case 'k-remove': button.closest('.sf-knowledge').remove(); break;
+        case 'drive-folder': view.folder = button.dataset.has ? button.dataset.id : null; await load(); break;
+        case 'local-open': { const m = r.messages.find((x) => x.id === button.dataset.id); if (m?.attachment) ctx.openLocalFile(m.attachment); break; }
+        case 'mc-ptt': break;
+        default:
+          if (action.startsWith('drive-')) driveAction(action, button);
+          else if (action.startsWith('mc-')) meetAction(action, button);
+          else if (action.startsWith('rt-')) scheduleAction(action, button);
+      }
+    });
+    drawer.addEventListener('change', (event) => {
+      const target = event.target;
+      if (target.dataset.sfChange === 'tool-enabled' || target.dataset.sfChange === 'tool-approval') changeTool(target);
+      if (target.dataset.sfChange === 'drive-upload' && target.files.length) uploadFiles([...target.files]);
+      if (target.name === 'k-kind') {
+        const row = target.closest('.sf-knowledge');
+        for (const [name, kind] of [['k-content', 'text'], ['k-url', 'url'], ['k-file', 'file']]) row.querySelector(`[name=${name}]`).hidden = target.value !== kind;
+      }
+    });
+    drawer.addEventListener('input', (event) => {
+      if (event.target.name === 'temperature') event.target.closest('label').querySelector('output').textContent = event.target.value;
+    });
+    drawer.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const form = event.target;
+      if (form.dataset.sfForm === 'soul') saveSoul(form);
+      if (form.dataset.sfForm === 'agent') saveAgent(form);
+      if (form.dataset.sfForm === 'meet-settings') saveMeetSettings(form);
+      if (form.dataset.sfForm === 'schedule') saveSchedule(form);
+    });
+    drawer.addEventListener('input', (event) => {
+      const form = event.target.closest('[data-sf-form="schedule"]');
+      if (form && (event.target.dataset.rt === 'cron' || event.target.dataset.rt === 'tz')) previewCron(form);
+    });
+    drawer.addEventListener('change', (event) => {
+      if (event.target.dataset.rt === 'tz') previewCron(event.target.form);
+      if (event.target.dataset.rt !== 'type') return;
+      for (const field of event.target.form.querySelectorAll('[data-rt-for]')) field.hidden = field.dataset.rtFor !== event.target.value;
+    });
+    // Push-to-talk: mientras el botón está apretado, lo que digas va para ese agente.
+    const ptt = (active) => (event) => {
+      const button = event.target.closest?.('[data-sf="mc-ptt"]');
+      if (!button || !window.AgoraCall) return;
+      if (active) button.setPointerCapture?.(event.pointerId);
+      button.classList.toggle('is-active', active);
+      window.AgoraCall.pushToTalk(button.dataset.id, active).catch(() => undefined);
+    };
+    drawer.addEventListener('pointerdown', ptt(true));
+    drawer.addEventListener('pointerup', ptt(false));
+    drawer.addEventListener('pointercancel', ptt(false));
+    let wasConnected = false;
+    window.AgoraCall?.onChange((st) => {
+      if (panel !== 'meet' || !drawer.open) return;
+      if (st.connected !== wasConnected) { wasConnected = st.connected; refreshSoon(); return; }
+      const speaking = new Set(st.participants.filter((p) => p.speaking).map((p) => p.identity));
+      drawer.querySelectorAll('.sf-people [data-identity]').forEach((li) => li.classList.toggle('is-speaking', speaking.has(li.dataset.identity)));
+    });
+    drawer.addEventListener('dragover', (event) => {
+      const zone = event.target.closest('[data-sf-drop]');
+      if (!zone) return;
+      event.preventDefault();
+      zone.classList.add('is-over');
+    });
+    drawer.addEventListener('dragleave', (event) => event.target.closest('[data-sf-drop]')?.classList.remove('is-over'));
+    drawer.addEventListener('drop', (event) => {
+      const zone = event.target.closest('[data-sf-drop]');
+      if (!zone) return;
+      event.preventDefault();
+      zone.classList.remove('is-over');
+      if (event.dataTransfer.files.length) uploadFiles([...event.dataTransfer.files]);
+    });
+  }
+
+  let refreshTimer;
+  function refreshSoon() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => { if (drawer.open) load(); }, 250);
+  }
+
+  window.AgoraSurface = {
+    init(context) {
+      ctx = context;
+      renderMenu();
+      wire();
+    },
+    open,
+    closeMenu,
+    /** La sala visible cambió o se volvió a dibujar. */
+    update() {
+      if (!ctx) return;
+      const r = room();
+      document.getElementById('room-menu').classList.toggle('is-disabled', !r);
+      if (!drawer.open || !r) return;
+      if (r.id !== panelRoom) {
+        panelRoom = r.id;
+        view = {};
+        drawer.querySelector('.sf-head p').textContent = r.name;
+        $body().innerHTML = '';
+        load();
+      }
+    },
+    /** Evento en vivo de una sala (SSE). */
+    notify(roomId, event) {
+      if (!drawer?.open || roomId !== panelRoom) return;
+      const type = event?.type || '';
+      if (panel === 'soul' && type === 'soul.updated') {
+        const soul = event.data?.payload?.soul;
+        if (view.editing) {
+          const error = drawer.querySelector('.sf-error');
+          if (soul && soul.version !== view.soul?.version && error) { error.hidden = false; error.innerHTML = `Alguien guardó una versión nueva del Soul (v${esc(soul.version)}). <button type="button" class="sf-link" data-sf="soul-latest">Ver la última versión</button>`; view.latest = soul; }
+        } else if (soul) { view.soul = soul; view.versions = null; refreshSoon(); }
+      }
+      if (panel === 'drive' && type.startsWith('drive.')) refreshSoon();
+      if (panel === 'meet' && type === 'meet.transcript_segment') {
+        const payload = event.data?.payload || {};
+        if (!view.meet?.session || payload.sessionId !== view.meet.session.id || !appendSegments(payload.segments || [])) refreshSoon();
+      } else if (panel === 'meet' && type.startsWith('meet.')) refreshSoon();
+      if (panel === 'workflows' && type.startsWith('schedule.')) refreshSoon();
+      if (panel === 'tools' && type.startsWith('tool.approval')) refreshSoon();
+      if (panel === 'workflows' && (type.startsWith('workflow.') || type === 'tool.approval_requested')) {
+        const payload = event.data?.payload || {};
+        const runId = payload.runId || payload.run?.id;
+        if (view.runId ? !runId || runId === view.runId : !view.workflowId) refreshSoon();
+      }
+    }
+  };
+})();

@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Ágora — Reunión</title>
+  <link rel="icon" href="assets/agora.svg">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="meet.css">
+  <style>
+    body{margin:0;font-family:var(--font);color:var(--ink);background:var(--panel);min-height:100vh;display:grid;place-items:start center}
+    main{width:min(920px,100% - 32px);margin:40px 0;display:grid;gap:16px}
+    .card{background:var(--white);border:1px solid var(--line);border-radius:14px;padding:22px;box-shadow:var(--card-shadow)}
+    h1{font-size:20px;margin:0 0 6px}p{margin:0;color:var(--secondary);font-size:14px;line-height:1.5}
+    form{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
+    input{flex:1;min-width:200px;height:38px;border:1px solid var(--line);border-radius:8px;padding:0 12px;font:inherit}
+    button{height:38px;border-radius:8px;border:1px solid var(--line);background:var(--white);padding:0 14px;font:inherit;font-weight:550;cursor:pointer}
+    button.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+    .controls{display:flex;gap:8px;flex-wrap:wrap}
+    .error{color:#a52a2a;margin-top:10px}
+    .note{font-size:12px;color:var(--quiet);margin-top:10px}
+  </style>
+  <script src="vendor/livekit-client.umd.js" defer></script>
+  <script src="meet-call.js" defer></script>
+</head>
+<body>
+  <main>
+    <section class="card" id="intro">
+      <h1>Te invitaron a una reunión de Ágora</h1>
+      <p>Entrás sólo a esta reunión. Puede haber agentes de IA participando y, si la sala lo tiene activado, la conversación se transcribe para dejar una minuta.</p>
+      <form id="join"><label for="name" class="sr-only">Tu nombre</label><input id="name" name="name" required maxlength="80" placeholder="Tu nombre" autocomplete="name"><button class="primary" type="submit">Entrar</button></form>
+      <p class="error" id="error" role="alert" hidden></p>
+    </section>
+    <section class="card" id="call" hidden>
+      <h1 id="room-name">Reunión</h1>
+      <div class="controls"><button type="button" id="mic">Silenciar</button><button type="button" id="cam">Encender cámara</button><button type="button" id="leave">Salir</button></div>
+      <div id="stage"></div>
+      <p class="note">El enlace vence; si se corta, pedile uno nuevo a quien te invitó.</p>
+    </section>
+  </main>
+  <script>
+    document.addEventListener('DOMContentLoaded', () => {
+      const token = decodeURIComponent(location.hash.slice(1));
+      const $ = (id) => document.getElementById(id);
+      const fail = (message) => { $('error').hidden = false; $('error').textContent = message; };
+      if (!token) fail('El enlace está incompleto. Pedile uno nuevo a quien te invitó.');
+      const refresh = (st) => {
+        $('mic').textContent = st.mic ? 'Silenciar' : 'Activar micrófono';
+        $('cam').textContent = st.cam ? 'Apagar cámara' : 'Encender cámara';
+        $('mic').hidden = $('cam').hidden = st.canPublish === false;
+        if (!st.connected && !$('call').hidden) { $('call').hidden = true; $('intro').hidden = false; }
+      };
+      window.AgoraCall.onChange(refresh);
+      $('join').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        $('error').hidden = true;
+        try {
+          const response = await fetch('api/v1/meet/guest/join', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, displayName: $('name').value }) });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error?.message || 'No pudimos abrir la reunión.');
+          const meet = data.meet;
+          if (meet.provider !== 'livekit' || !window.AgoraCall.available()) { location.href = meet.joinUrl; return; }
+          await window.AgoraCall.join({ serverUrl: meet.serverUrl, token: meet.token, roomId: meet.roomName });
+          $('room-name').textContent = 'Reunión de ' + meet.room.name;
+          $('intro').hidden = true; $('call').hidden = false;
+          window.AgoraCall.mount($('stage'), meet.roomName);
+          refresh(window.AgoraCall.state());
+        } catch (error) { fail(error.message); }
+      });
+      $('mic').addEventListener('click', () => window.AgoraCall.toggleMic());
+      $('cam').addEventListener('click', () => window.AgoraCall.toggleCam());
+      $('leave').addEventListener('click', () => window.AgoraCall.leave());
+    });
+  </script>
+</body>
+</html>
