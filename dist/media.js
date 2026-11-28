@@ -106,6 +106,13 @@
     return attachment;
   }
   async function original(attachment) {
+    if (typeof attachment.remote === 'function') {
+      // Archivo del Drive de la sala: se pide una URL firmada de vida corta y se descarga.
+      const response = await fetch(await attachment.remote(), { credentials: 'same-origin' });
+      if (response.status === 410) throw new Error('El enlace venció. Volvé a abrir el archivo.');
+      if (!response.ok) throw new Error('No pudimos descargar el archivo del Drive de la sala.');
+      return response.blob();
+    }
     if (attachment.blobId) {
       if (!keyPattern.test(attachment.blobId)) throw new Error('El identificador de este archivo no es válido.');
       const blob = await access(attachment.blobId);

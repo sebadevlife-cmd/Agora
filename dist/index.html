@@ -10,9 +10,15 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="dialogs.css">
   <link rel="stylesheet" href="media.css">
+  <link rel="stylesheet" href="surface.css">
+  <link rel="stylesheet" href="meet.css">
   <script src="model.js" defer></script>
+  <script src="api.js" defer></script>
   <script src="media.js" defer></script>
   <script src="dialogs.js" defer></script>
+  <script src="vendor/livekit-client.umd.js" defer></script>
+  <script src="meet-call.js" defer></script>
+  <script src="surface.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -30,7 +36,7 @@
     </aside>
     <button class="scrim" data-act="menu" aria-label="Cerrar navegación"></button>
     <main class="main">
-      <div class="topbar"><button class="ib menu-toggle" data-act="menu" aria-label="Abrir navegación" data-icon="panel-left"></button><div class="breadcrumbs"><span data-icon="panels-top-left"></span><span>Espacio de trabajo</span><i>/</i><span id="crumb-kind">Proyectos</span><i>/</i><b id="crumb-name">Lanzamiento Forma</b></div><button class="demo" data-act="about"><span class="demo-dot"></span>Demo local</button></div>
+      <div class="topbar"><button class="ib menu-toggle" data-act="menu" aria-label="Abrir navegación" data-icon="panel-left"></button><div class="breadcrumbs"><span data-icon="panels-top-left"></span><span>Espacio de trabajo</span><i>/</i><span id="crumb-kind">Proyectos</span><i>/</i><b id="crumb-name">Lanzamiento Forma</b></div><nav id="room-menu" class="room-menu" aria-label="Herramientas de la sala"></nav><button class="demo" id="mode-pill" data-act="about"><span class="demo-dot"></span>Demo local</button></div>
       <header class="room-header">
         <div id="room-emblem" class="room-emblem"></div><div class="room-heading"><div class="title-row"><h1 id="room-title">Lanzamiento Forma</h1><span id="room-type" class="kind-label">Proyecto</span></div><p id="room-description"></p></div>
         <div class="team-tools"><button class="avatar-stack" data-act="members" id="team-stack" aria-label="Ver participantes"></button><button class="invite" data-act="members"><span data-icon="user-round-plus"></span><span>Invitar</span></button></div>
@@ -51,7 +57,7 @@
       </div>
     </main>
   </div>
-  <dialog id="dialog"></dialog><input id="file-input" type="file" hidden><div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="dialog"></dialog><dialog id="surface" class="sf-drawer" aria-labelledby="sf-heading"></dialog><input id="file-input" type="file" hidden><div id="toast" class="toast" role="status" aria-live="polite"></div>
   <noscript>Ágora reúne la conversación y las piezas de cada proyecto. Activá JavaScript para abrir las salas y editar sus piezas.</noscript>
 </body>
 </html>
