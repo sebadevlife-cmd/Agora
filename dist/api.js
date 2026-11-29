@@ -330,7 +330,7 @@
       const description = String(options.description || "").trim();
       const content = options.type === "poster"
         ? { name: "Cartel de " + name, headline: name, subtitle: description, color: palette.azul, points: [] }
-        : { name: "Documento de trabajo", headline: name, subtitle: description, points: [], color: palette.azul };
+        : { name: "Documento de trabajo", headline: name, subtitle: description, points: [], color: palette.azul, ...options.brief };
       await api.post(`/rooms/${dto.id}/artifacts`, { type: options.type === "poster" ? "poster" : "document", title: content.name, content, note: "Creación de la pieza" });
       const room = blankRoom(dto);
       state.rooms.push(room);
