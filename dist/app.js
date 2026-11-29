@@ -2,10 +2,35 @@
   "use strict";
   const Api = window.AgoraApi;
   const $ = id => document.getElementById(id);
+  const brandMotionKey = "agora.pauseBrand";
+  let pauseBrand = false;
+  try { pauseBrand = localStorage.getItem(brandMotionKey) === "1"; } catch {}
+  $("app").classList.toggle("pause-brand", pauseBrand);
   const motionPreferenceKey = "agora.reduceMotion";
   let reduceMotion = false;
   try { reduceMotion = localStorage.getItem(motionPreferenceKey) === "1"; } catch {}
   $("app").classList.toggle("reduce-chat-motion", reduceMotion);
+  const sidebarIntroKey = "agora.sidebarIntro";
+  const sidebarRail = window.matchMedia("(min-width: 931px) and (hover: hover) and (pointer: fine)");
+  const sidebar = $("sidebar");
+  function setSidebarRail(collapsed) {
+    if (!sidebarRail.matches) {
+      document.documentElement.classList.remove("sidebar-collapsed");
+      sidebar.setAttribute("aria-expanded", "true");
+      return;
+    }
+    document.documentElement.classList.toggle("sidebar-collapsed", collapsed);
+    sidebar.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    if (collapsed) {
+      try { sessionStorage.setItem(sidebarIntroKey, "1"); } catch {}
+    }
+  }
+  sidebar.setAttribute("aria-expanded", document.documentElement.classList.contains("sidebar-collapsed") ? "false" : "true");
+  sidebarRail.addEventListener("change", () => {
+    let introduced = false;
+    try { introduced = sessionStorage.getItem(sidebarIntroKey) === "1"; } catch {}
+    setSidebarRail(sidebarRail.matches && introduced);
+  });
 
   const roomLooks = new Map([
     ["forma", [218, "drift"]], ["marketing", [25, "ribbons"]],
@@ -80,7 +105,8 @@
     "notebook-pen":'<path d="M13.4 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4M2 7h4m-4 5h4m-4 5h4M18.4 3.6a2 2 0 0 1 2.9 2.9L15 12.8l-3.6.9.9-3.6z"/>',
     "square":'<rect x="5" y="5" width="14" height="14" rx="2"/>',
     "pause":'<path d="M8 5v14M16 5v14"/>',
-    "calendar-clock":'<path d="M21 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h6M3 10h18M8 2v4m8-4v4"/><circle cx="17" cy="17" r="4"/><path d="M17 15.5V17l1 1"/>'
+    "calendar-clock":'<path d="M21 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h6M3 10h18M8 2v4m8-4v4"/><circle cx="17" cy="17" r="4"/><path d="M17 15.5V17l1 1"/>',
+    "volume-2":'<path d="M11 5 6 9H3v6h3l5 4zM16 9a5 5 0 0 1 0 6M19 7a8 8 0 0 1 0 10"/>'
   });
   function icon(name,size=16) {
     return `<svg aria-hidden="true" focusable="false" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${icons[name] || icons.folder}</svg>`;
@@ -104,11 +130,13 @@
     M = window.AgoraModel;
   }
   let state = M.load();
-  let roomId;
-  try { roomId = sessionStorage.getItem("agora.openRoom"); } catch {}
-  roomId = M.getRoom(state, roomId)?.id || (live ? (state.rooms.find(r=>r.slug==="forma")||state.rooms[0])?.id : "forma");
+  let viewingHome = true;
+  let roomId = null;
   let tab = "chat", historyOpen = false;
   const drafts = new Map(), draftFiles = new Map(), jobs = new Map();
+  let speakAloud = false;
+  try { speakAloud = sessionStorage.getItem("agora.speak") === "1"; } catch {}
+  let recognition = null;
   const current = () => M.getRoom(state, roomId) || state.rooms[0];
   const agentStatus = document.createElement("div");
   agentStatus.setAttribute("role", "status");
@@ -192,7 +220,7 @@
     pill.setAttribute("aria-label","Estado de la conexión: "+(labels[status]||"Live"));
   }
   function renderNav() {
-    $("room-nav").innerHTML=[["department","Departamentos"],["project","Proyectos"]].map(([type,title])=>`<div class="nav-group"><div class="nav-label">${title}<button data-act="create-${type}" aria-label="Crear ${type==="project"?"proyecto":"departamento"}">${icon("plus",14)}</button></div>${state.rooms.filter(r=>r.kind===type).map(r=>`<button class="room-link${r.id===roomId?" current":""}" data-act="room" data-id="${esc(r.id)}"${r.id===roomId?' aria-current="page"':""}><span>${icon(r.kind==="project"?"hash":r.icon)}</span><span>${esc(r.name)}</span></button>`).join("")}</div>`).join("");
+    $("room-nav").innerHTML=[["department","Departamentos"],["project","Proyectos"]].map(([type,title])=>`<div class="nav-group"><div class="nav-label"><span class="nav-label-text">${title}</span><button data-act="create-${type}" aria-label="Crear ${type==="project"?"proyecto":"departamento"}">${icon("plus",14)}</button></div>${state.rooms.filter(r=>r.kind===type).map(r=>{const here=!viewingHome&&r.id===roomId;return `<button class="room-link${here?" current":""}" data-act="room" data-id="${esc(r.id)}"${here?' aria-current="page"':""}><span>${icon(r.kind==="project"?"hash":r.icon)}</span><span class="rail-label">${esc(r.name)}</span></button>`;}).join("")}</div>`).join("");
   }
   function renderHeader() {
     const r=current(),kind=r.kind==="project"?"Proyecto":"Departamento";
@@ -219,7 +247,12 @@
     $("tab-chat").classList.toggle("active",tab==="chat");$("tab-files").classList.toggle("active",tab==="files");
     $("tab-work").classList.toggle("active",tab==="work");$("app").classList.toggle("mobile-work-open",tab==="work");
     for(const [id,name] of [["tab-chat","chat"],["tab-files","files"],["tab-work","work"]])$(id).setAttribute("aria-pressed",String(name===tab));
-    if(live&&!r.loaded){board.innerHTML='<p class="empty-area" role="status">Abriendo la sala…</p>';return;}
+    if(live&&!r.loaded){
+      board.innerHTML=r.openError
+        ? `<div class="empty-area"><h3>No pudimos abrir la sala</h3><p>${esc(r.openError)}</p><button type="button" class="muted-btn" data-act="retry-room">Reintentar</button></div>`
+        : '<p class="empty-area" role="status">Abriendo la sala…</p>';
+      return;
+    }
     if(tab==="files"){
       const shared=live
         ? (r.drive.files.slice(0,30).map(driveRow).join("")+(r.drive.files.length?`<button class="muted-btn files-more" data-act="surface" data-panel="drive">${icon("hard-drive",13)}Abrir el Drive de la sala</button>`:""))
@@ -244,11 +277,10 @@
         const status=m.failed?'<span class="msg-status is-failed">No se envió</span>':m.pending?'<span class="msg-status">Enviando…</span>':"";
         const shownVersions = new Set();
         const content = [m, ...rest].map(item => {
-          const text = item.text ? `<p>${esc(item.text)}</p>` : "";
+          const text = item.text ? `<p>${esc(item.text)}</p>${p.type === "agent" ? `<button type="button" class="msg-speak" data-act="speak" data-id="${esc(item.id)}" aria-label="Leer en voz alta">${icon("volume-2", 13)}</button>` : ""}` : "";
           const attachment = item.attachment ? fileRow(item) : "";
-          if (!item.versionId || shownVersions.has(item.versionId)) return text + attachment;
-          shownVersions.add(item.versionId);
-          return text + attachment + pieceLink(r.versions.find(v => v.id === item.versionId));
+          const piece = item.versionId && !shownVersions.has(item.versionId) ? (shownVersions.add(item.versionId), pieceLink(r.versions.find(v => v.id === item.versionId))) : "";
+          return `<div class="msg-part" data-id="${esc(item.id)}">${text}${attachment}${piece}</div>`;
         }).join("");
         return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;
       }).join("") || '<div class="empty-area"><h3>La sala está abierta</h3><p>Escribí el primer mensaje o invitá a alguien a trabajar en la pieza.</p></div>';
@@ -272,12 +304,127 @@
       </div>
     </details>`;
   }
+  const WORK_MODES = [["visual", "Visual"], ["prompt", "Prompt"], ["agent", "Agente"], ["combined", "Combinado"]];
+  let workMode = "combined";
+  try { const saved = sessionStorage.getItem("agora.workMode"); if (WORK_MODES.some(([id]) => id === saved)) workMode = saved; } catch {}
+  let piecePrompt = "", pieceCaret = 0;
+  const fieldLabel = key => ({ name: "Nombre", headline: "Título", subtitle: "Bajada", points: "Puntos", color: "Color", summaryMarkdown: "Resumen", title: "Título" }[key] || key.replace(/[_-]/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (s) => s.toUpperCase()));
+  const pieceTitle = art => art?.name || art?.headline || art?.title || "Pieza";
+  function pieceFields(art) {
+    const fields = [];
+    for (const [key, value] of Object.entries(art || {})) {
+      if (key === "type") continue;
+      if (typeof value === "string") fields.push({ key, kind: value.length > 160 || key === "summaryMarkdown" || key === "subtitle" ? "area" : "text", value });
+      else if (Array.isArray(value) && value.every((item) => typeof item === "string")) fields.push({ key, kind: "lines", value: value.join("\n") });
+    }
+    return fields;
+  }
+  function renderPieceMarkdown(source) {
+    const inline = (raw) => esc(raw).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
+    const out = [];
+    let list = "";
+    const close = () => { if (list) { out.push(`</${list}>`); list = ""; } };
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) { close(); continue; }
+      const heading = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (heading) {
+        close();
+        const level = Math.min(heading[1].length + 1, 4);
+        out.push(`<h${level}>${inline(heading[2])}</h${level}>`);
+        continue;
+      }
+      const bullet = /^[-*•]\s+(.+)$/.exec(trimmed);
+      const numbered = /^\d+[.)]\s+(.+)$/.exec(trimmed);
+      if (bullet || numbered) {
+        const kind = bullet ? "ul" : "ol";
+        if (list !== kind) { close(); out.push(`<${kind}>`); list = kind; }
+        out.push(`<li>${inline((bullet || numbered)[1])}</li>`);
+        continue;
+      }
+      close();
+      out.push(`<p>${inline(trimmed)}</p>`);
+    }
+    close();
+    return out.length ? `<div class="piece-md">${out.join("")}</div>` : "";
+  }
+  function pieceStage(art) {
+    if (art.type === "poster" || art.type === "document" || art.headline) return poster(art);
+    const summary = typeof art.summaryMarkdown === "string" ? art.summaryMarkdown : "";
+    const title = pieceTitle(art);
+    const lines = pieceFields(art).filter((field) => !["name", "summaryMarkdown", "title", "color"].includes(field.key) && field.value.trim()).slice(0, 8);
+    const extra = lines.map((field) => `<section class="piece-field"><h4>${esc(fieldLabel(field.key))}</h4>${field.value.includes("\n") || /^[-*#]/.test(field.value.trim()) ? renderPieceMarkdown(field.value) : `<p>${esc(field.value)}</p>`}</section>`).join("");
+    const repeated = new RegExp("^#{1,4}\\s+" + title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*$", "im").test(summary);
+    return `<article class="document-art piece-any">${repeated ? "" : `<h3>${esc(title)}</h3>`}${summary ? renderPieceMarkdown(summary) : ""}${extra}</article>`;
+  }
+  function roomAgents(room) {
+    return (room.members || []).filter((id) => M.people[id]?.type === "agent");
+  }
+  function paintModes(visible) {
+    const bar = $("work-modes");
+    if (!bar) return;
+    bar.hidden = !visible;
+    if (!visible) return;
+    const hint = window.AgoraHints?.markup("Cómo trabajar la pieza", [
+      ["Visual", "Ves la pieza y editás sus campos. Guardar versión deja una versión nueva. La anterior sigue en el historial"],
+      ["Prompt", "Escribís el cambio y elegís el agente. Enviar lo publica en la conversación, nombrando esta pieza"],
+      ["Agente", "Ves los agentes de la sala. Que la trabaje le pasa la versión vigente para que siga y deje otra versión"],
+      ["Combinado", "Ves la pieza y el pedido juntos. Es el modo de todos los días. El modo que dejes marcado se recuerda en este navegador"]
+    ]) || "";
+    bar.innerHTML = WORK_MODES.map(([id, label]) => `<button type="button" data-act="work-mode" data-mode="${id}" aria-pressed="${workMode === id}">${label}</button>`).join("") + hint;
+  }
+  function promptDock(room) {
+    const agents = roomAgents(room);
+    const options = agents.map((id) => `<option value="${esc(id)}">${esc(M.people[id].name)}</option>`).join("");
+    return `<div class="piece-prompt"><label for="piece-prompt">Pedile un cambio a esta pieza</label><textarea id="piece-prompt" rows="3" placeholder="Qué hay que cambiar, para quién y qué no hay que tocar.">${esc(piecePrompt)}</textarea><div class="piece-prompt-row">${agents.length ? `<select id="piece-agent" aria-label="Agente">${options}</select>` : `<span class="piece-prompt-note">Sin agentes en la sala: el pedido queda en la conversación.</span>`}<button type="button" class="muted-btn" data-act="piece-send">${icon("arrow-up", 12)}Enviar</button></div></div>`;
+  }
+  function agentPane(room) {
+    const agents = roomAgents(room);
+    const active = [...jobs.values()].filter((job) => job.roomId === room.id && job.agentId);
+    const liveLines = active.map((job) => `<p class="piece-agent-live">${esc((M.people[job.agentId]?.name || "Un agente") + " está con esta sala.")}</p>`).join("");
+    if (!agents.length) return `<div class="piece-agent"><p>Esta sala no tiene agentes. Invitá uno y va a poder tomar la pieza.</p></div>`;
+    return `<div class="piece-agent">${liveLines}<ul>${agents.map((id) => `<li><span>${avatar(id, 28)}<span><strong>${esc(M.people[id].name)}</strong><small>${esc(M.people[id].role || "Agente")}</small></span></span><button type="button" class="muted-btn" data-act="piece-hand" data-id="${esc(id)}">Que la trabaje</button></li>`).join("")}</ul><p class="piece-prompt-note">Le deja la pieza vigente en la conversación y espera una versión nueva.</p></div>`;
+  }
+  function visualEditor(art) {
+    const fields = pieceFields(art);
+    if (!fields.length) return `<p class="piece-prompt-note piece-fields-empty">Esta pieza no tiene campos sueltos. Pedile el cambio por prompt o a un agente.</p>`;
+    return `<div class="piece-fields">${fields.map((field) => `<label>${esc(fieldLabel(field.key))}${field.kind === "text" ? `<input name="${esc(field.key)}" data-kind="text" value="${esc(field.value)}">` : `<textarea name="${esc(field.key)}" data-kind="${field.kind}" rows="${field.kind === "lines" ? 4 : 3}">${esc(field.value)}</textarea>`}</label>`).join("")}<button type="button" class="muted-btn" data-act="piece-save">${icon("check", 12)}Guardar versión</button></div>`;
+  }
+  function workbench(room) {
+    const stage = `<div class="art-stage">${pieceStage(room.artifact)}</div>`;
+    if (workMode === "visual") return stage + visualEditor(room.artifact);
+    if (workMode === "prompt") return promptDock(room);
+    if (workMode === "agent") return agentPane(room);
+    return stage + promptDock(room);
+  }
+  function deliverPieceAsk(agentId, instruction) {
+    const text = String(instruction || "").trim();
+    if (!text) { toast("Escribí qué hay que cambiar."); return; }
+    const who = agentId && M.people[agentId] ? "@" + M.people[agentId].name + " " : "";
+    const message = M.post(state, roomId, `${who}En la pieza «${pieceTitle(current().artifact)}»: ${text}`);
+    if (!message) return;
+    piecePrompt = "";
+    if (!live && current().members.some((id) => M.people[id]?.type === "agent")) scheduleResponse(roomId, message.id);
+    render();
+    toast("El pedido quedó en la conversación, sobre esta pieza.");
+  }
   function renderWork() {
     const r=current(),v=r.versions[0],body=$("work-body");
+    const keepPrompt = document.activeElement?.id === "piece-prompt";
     const summary = projectSummary(r, body.querySelector('.project-summary')?.open);
-    if(!v){body.innerHTML=summary+`<div class="artifact-card work-empty"><p class="empty-area">${live&&!r.loaded?"Abriendo la mesa de trabajo…":"Todavía no hay una pieza en la mesa. Pedile a un agente que arranque una o subí material al Drive de la sala."}</p></div>`;return;}
+    if(!v){
+      const waiting=live&&!r.loaded;
+      const copy=waiting?(r.openError?"No pudimos abrir la mesa de trabajo.":"Abriendo la mesa de trabajo…"):"Todavía no hay una pieza en la mesa. Pedile a un agente que arranque una o subí material al Drive de la sala.";
+      paintModes(false);
+      body.innerHTML=summary+`<div class="artifact-card work-empty"><p class="empty-area">${copy}</p></div>`;
+      return;
+    }
     const p=M.people[v.author];
-    body.innerHTML=summary+`<article class="artifact-card"><header class="artifact-head"><span class="art-icon">${icon(r.artifact.type==="poster"?"image":"file-text")}</span><h3>${esc(r.artifact.name)}</h3><span class="version-tag">${esc(v.label)}</span><button class="ib" title="Ampliar pieza" aria-label="Ampliar pieza" data-act="expand">${icon("maximize-2",15)}</button></header><div class="art-stage">${poster(r.artifact)}</div><footer class="artifact-actions"><span class="artifact-owner">${avatar(v.author,18)}<span>Actualizado por ${esc(p.name)}</span></span><button class="muted-btn" data-act="edit">${icon("pencil",12)}Editar</button></footer></article><section class="history-section"><header class="history-head"><h3>${icon("history",15)}${historyOpen?"Historial de versiones":"Actividad reciente"}</h3><button data-act="history" aria-expanded="${historyOpen}">${historyOpen?"Cerrar historial":"Ver historial"}</button></header>${historyOpen?`<div class="history-list">${r.versions.map((x,i)=>`<div class="history-row"><span class="version-tag">${esc(x.label)}</span><div><strong>${esc(x.note)}</strong><small>${esc(M.people[x.author].name)} · ${esc(x.time)}</small></div>${i?`<button class="muted-btn" data-act="restore" data-id="${esc(x.id)}">Restaurar</button>`:'<span class="end version-tag">Actual</span>'}</div>`).join("")}</div>`:`<div class="activity"><span class="activity-marker">${icon("check",13)}</span><div><strong>${esc(p.name)}</strong> guardó la versión ${esc(v.label)}<small>${esc(v.note)} · ${esc(v.time)}</small></div></div>`}</section>`;
+    paintModes(true);
+    body.innerHTML=summary+`<article class="artifact-card"><header class="artifact-head"><span class="art-icon">${icon(r.artifact.type==="poster"?"image":"file-text")}</span><h3>${esc(pieceTitle(r.artifact))}</h3><span class="version-tag">${esc(v.label)}</span><button class="ib" title="Ampliar pieza" aria-label="Ampliar pieza" data-act="expand">${icon("maximize-2",15)}</button></header>${workbench(r)}<footer class="artifact-actions"><span class="artifact-owner">${avatar(v.author,18)}<span>Actualizado por ${esc(p.name)}</span></span><button class="muted-btn" data-act="edit">${icon("pencil",12)}Editar</button></footer></article><section class="history-section"><header class="history-head"><h3>${icon("history",15)}${historyOpen?"Historial de versiones":"Actividad reciente"}</h3><button data-act="history" aria-expanded="${historyOpen}">${historyOpen?"Cerrar historial":"Ver historial"}</button></header>${historyOpen?`<div class="history-list">${r.versions.map((x,i)=>`<div class="history-row"><span class="version-tag">${esc(x.label)}</span><div><strong>${esc(x.note)}</strong><small>${esc(M.people[x.author].name)} · ${esc(x.time)}</small></div>${i?`<button class="muted-btn" data-act="restore" data-id="${esc(x.id)}">Restaurar</button>`:'<span class="end version-tag">Actual</span>'}</div>`).join("")}</div>`:`<div class="activity"><span class="activity-marker">${icon("check",13)}</span><div><strong>${esc(p.name)}</strong> guardó la versión ${esc(v.label)}<small>${esc(v.note)} · ${esc(v.time)}</small></div></div>`}</section>`;
+    const field = document.getElementById("piece-prompt");
+    if (keepPrompt && field) { field.focus(); const pos = pieceCaret ?? field.value.length; field.setSelectionRange(pos, pos); }
   }
   function renderDraftFile() {
     const f=draftFiles.get(roomId);
@@ -287,22 +434,105 @@
     $("room-nav").innerHTML='<p class="nav-empty">Todavía no participás en ninguna sala.</p>';
     $("room-title").textContent="Sin salas";$("room-title").title="";
     $("messages").innerHTML='<div class="empty-area"><h3>Tu espacio está listo</h3><p>Creá una sala para empezar a trabajar con personas y agentes.</p></div>';
+    paintModes(false);
     $("work-body").innerHTML="";$("composer-region").hidden=true;
   }
+  function renderHome() {
+    $("app").classList.add("show-home");
+    $("office-home").hidden = false;
+    document.title = "Agentic Office — Ágora";
+    $("room-title").textContent = "Agentic Office";
+    $("room-title").title = "Agentic Office";
+    renderNav();
+    const host = $("home-room-list");
+    const rooms = state.rooms || [];
+    host.innerHTML = rooms.length ? rooms.map(r => `<button type="button" class="home-room" data-act="room" data-id="${esc(r.id)}"><span class="home-room-icon">${icon(r.kind==="project"?"hash":r.icon,18)}</span><span><strong>${esc(r.name)}</strong><small>${r.kind==="project"?"Proyecto":"Departamento"}${r.description?" · "+esc(r.description):""}</small></span></button>`).join("") : '<p class="home-empty">Todavía no hay salas en este espacio.</p>';
+  }
+  function showHome() {
+    if (roomId) drafts.set(roomId, $("input").value);
+    roomId = null;
+    viewingHome = true;
+    closePopovers();
+    $("app").classList.remove("nav-open");
+    window.AgoraSurface?.closeMenu();
+    render();
+  }
   function render() {
+    if (viewingHome) { renderHome(); window.AgoraSurface?.update(); return; }
+    $("app").classList.remove("show-home");
+    $("office-home").hidden = true;
     if(!current()){renderEmpty();window.AgoraSurface?.update();return;}
     renderHeader();renderNav();renderChat();renderWork();renderDraftFile();window.AgoraSurface?.update();
   }
   function closePopovers(){$("mention-pop").hidden=true;$("workspace-pop").hidden=true;$("sidebar").querySelector(".workspace").setAttribute("aria-expanded","false");window.AgoraSurface?.closeMenu();}
+  let decisionAnchor = null;
+  function foldText(value) {
+    return String(value || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  }
+  function decisionMessage(room, anchor) {
+    const messages = room?.messages || [];
+    if (!messages.length) return null;
+    const quotes = [...String(anchor.message || "").matchAll(/«([^»]{3,160})»/g)].map((match) => foldText(match[1]));
+    const title = foldText(anchor.title);
+    const words = foldText(anchor.message).split(/[^a-z0-9]+/).filter((word) => word.length > 5);
+    let best = null;
+    let bestScore = 0;
+    for (const message of messages) {
+      const text = foldText(message.text);
+      if (!text) continue;
+      let score = 0;
+      if (title.length > 6 && text.includes(title)) score += 6;
+      for (const quote of quotes) {
+        if (text.includes(quote)) score += 8;
+        const head = quote.split("·")[0].trim();
+        if (head.length > 5 && text.includes(head)) score += 4;
+      }
+      const hits = words.filter((word) => text.includes(word)).length;
+      if (hits >= 2) score += hits;
+      if (score > bestScore) { bestScore = score; best = message; }
+    }
+    if (best) return best;
+    const at = anchor.at ? new Date(anchor.at).getTime() : 0;
+    if (at) {
+      const before = messages.filter((message) => new Date(message.createdAt).getTime() <= at + 60_000);
+      if (before.length) return before.at(-1);
+    }
+    return messages.at(-1) || null;
+  }
+  function revealDecision() {
+    const anchor = decisionAnchor;
+    if (!anchor || anchor.roomId !== roomId) return;
+    const message = decisionMessage(current(), anchor);
+    decisionAnchor = null;
+    const board = $("messages");
+    if (!message) { board.scrollTop = board.scrollHeight; return; }
+    const node = board.querySelector(`.msg-part[data-id="${CSS.escape(message.id)}"]`);
+    if (!node) { board.scrollTop = board.scrollHeight; return; }
+    node.classList.add("is-anchor");
+    node.scrollIntoView({ block: "center", inline: "nearest" });
+  }
+  let openSeq = 0;
   async function openRoom(id) {
-    if(!M.getRoom(state,id))return;
+    const room=M.getRoom(state,id);
+    if(!room)return;
+    const seq=++openSeq;
+    viewingHome = false;
+    room.openError="";
     drafts.set(roomId,$("input").value);roomId=id;tab="chat";historyOpen=false;
     try{sessionStorage.setItem("agora.openRoom",id);}catch{}
     $("input").value=drafts.get(id)||"";closePopovers();$("app").classList.remove("nav-open");render();
     if(live){
-      try{await M.openRoom(id);}catch(error){toast(error.message||"No pudimos abrir la sala.");}
-      if(roomId!==id)return;
-      render();$("messages").scrollTop=$("messages").scrollHeight;
+      try{await M.openRoom(id);}catch(error){
+        if(seq!==openSeq||roomId!==id)return;
+        room.openError=error.message||"No pudimos abrir la sala.";
+        toast(room.openError);
+      }
+      if(seq!==openSeq||roomId!==id)return;
+      render();
+      if(room.loaded){
+        if(decisionAnchor?.roomId===id)revealDecision();
+        else $("messages").scrollTop=$("messages").scrollHeight;
+      }
     }else{
       $("messages").scrollTop=current().messages.some(m=>m.replyTo)?$("messages").scrollHeight:0;
     }
@@ -332,11 +562,59 @@
     if(type==="tool.approval_requested")toast("Un agente pide aprobación para usar una herramienta. Abrí Workflows o Tools para revisarlo.");
     if(type.startsWith("workflow.")||type==="room.member_removed")window.AgoraApprovals?.refresh();
     window.AgoraSurface?.notify(id,event);
+    if (viewingHome) { renderHome(); return; }
     if(!current()){render();return;}
     if(!M.getRoom(state,roomId)){roomId=state.rooms[0]?.id;render();return;}
     if(id!==roomId){renderNav();return;}
     const board=$("messages"),nearBottom=board.scrollHeight-board.scrollTop-board.clientHeight<120;
     renderHeader();renderChat(nearBottom&&(type==="message.created"||type==="message.sent"||type==="snapshot"||type.startsWith("agent.job_")));renderWork();
+    if (speakAloud && type === "message.created" && id === roomId) {
+      const message = event?.data?.payload?.message;
+      if (message?.author?.type === "agent" && message.text) speakText(message.text);
+    }
+  }
+  function speakText(text) {
+    if (!window.speechSynthesis) { toast("Este navegador no lee en voz alta."); return; }
+    const utter = new SpeechSynthesisUtterance(String(text).slice(0, 1800));
+    utter.lang = "es-AR";
+    const voice = window.speechSynthesis.getVoices().find((item) => item.lang && item.lang.toLowerCase().startsWith("es"));
+    if (voice) utter.voice = voice;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+  }
+  function markVoice(id, on) {
+    const button = $(id);
+    if (!button) return;
+    button.classList.toggle("is-on", on);
+    button.setAttribute("aria-pressed", String(on));
+  }
+  function dictate() {
+    const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Ctor) { toast("Este navegador no dicta. En Chrome se puede."); return; }
+    if (recognition) { recognition.stop(); return; }
+    const rec = new Ctor();
+    recognition = rec;
+    rec.lang = "es-AR";
+    rec.interimResults = true;
+    rec.continuous = true;
+    const base = $("input").value;
+    let finalText = "";
+    rec.onresult = (event) => {
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const piece = event.results[i][0].transcript;
+        if (event.results[i].isFinal) finalText += piece;
+        else interim += piece;
+      }
+      const spoken = (finalText + interim).trim();
+      const prefix = base && spoken && !/\s$/.test(base) ? `${base} ` : base;
+      $("input").value = prefix + spoken;
+      $("send").disabled = !$("input").value.trim() && !draftFiles.get(roomId);
+    };
+    rec.onend = () => { recognition = null; markVoice("dictate", false); };
+    rec.onerror = () => { recognition = null; markVoice("dictate", false); toast("No pudimos usar el micrófono."); };
+    markVoice("dictate", true);
+    try { rec.start(); } catch { recognition = null; markVoice("dictate", false); toast("No pudimos usar el micrófono."); }
   }
   function scheduleResponse(id,messageId,delay=450) {
     if(jobs.has(messageId))return;
@@ -359,7 +637,11 @@
     renderChat(true);$("input").focus();
   }
   async function attach(event) {
-    const file=event.target.files[0],original=roomId;event.target.value="";if(!file)return;
+    const file=event.target.files[0];event.target.value="";if(!file)return;
+    await attachFile(file);
+  }
+  async function attachFile(file) {
+    const original=roomId;if(!file)return;
     try{
       let attachment;
       if(live){
@@ -383,19 +665,28 @@
     const button=e.target.closest("[data-act]");if(!button){closePopovers();return;}
     const a=button.dataset.act,id=button.dataset.id,r=current();
     if(!["mention","workspace","insert-mention","room-menu"].includes(a))closePopovers();
-    if(!r&&!["menu","create","create-project","create-department","profile","about","workspace","search","admin","motion"].includes(a))return;
+    if(!r&&!["menu","create","create-project","create-department","profile","about","workspace","search","admin","motion","brand-motion","home","home-rooms","room","retry-room"].includes(a))return;
     switch(a){
       case "room":openRoom(id);break;
+      case "retry-room":openRoom(roomId);break;
+      case "home":showHome();break;
+      case "home-rooms":$("home-rooms")?.scrollIntoView({block:"start"});break;
       case "menu":$("app").classList.toggle("nav-open");break;
       case "workspace":{
         const pop=$("workspace-pop");pop.hidden=!pop.hidden;button.setAttribute("aria-expanded",String(!pop.hidden));
-        pop.innerHTML=`<div>${state.rooms.length} salas en este espacio</div><button data-act="create">Crear una sala</button><button data-act="motion" aria-pressed="${reduceMotion}">Reducir movimiento</button>${live && M.me.orgRole==="admin" ? '<button data-act="admin">Administración</button>' : ""}`;break;
+        pop.innerHTML=`<div>${state.rooms.length} salas en este espacio</div><button data-act="create">Crear una sala</button><button data-act="motion" aria-pressed="${reduceMotion}">Reducir movimiento del chat</button><button data-act="brand-motion" aria-pressed="${pauseBrand}">Pausar logo</button>${live && M.me.orgRole==="admin" ? '<button data-act="admin">Administración</button>' : ""}`;break;
       }
+      case "brand-motion":
+        pauseBrand=!pauseBrand;
+        $("app").classList.toggle("pause-brand",pauseBrand);
+        try { localStorage.setItem(brandMotionKey,pauseBrand?"1":"0"); } catch {}
+        toast(pauseBrand?"Logo en pausa":"Logo animado activado");
+        break;
       case "motion":
         reduceMotion=!reduceMotion;
         $("app").classList.toggle("reduce-chat-motion",reduceMotion);
         try { localStorage.setItem(motionPreferenceKey,reduceMotion?"1":"0"); } catch {}
-        toast(reduceMotion ? "Fondo estático activado" : "Movimiento del fondo según tu sistema");
+        toast(reduceMotion ? "Movimiento reducido activado" : "Animaciones según tu sistema");
         break;
       case "admin":if(live && M.me.orgRole==="admin")window.openAgoraAdmin();break;
       case "profile":dialog(live?"account":"members");break;
@@ -403,10 +694,37 @@
       case "create-project":case "create-department":dialog("create");$("dialog").querySelector(`input[name="kind"][value="${a.slice(7)}"]`).checked=true;break;
       case "chat":case "files":case "work":setTab(a);break;
       case "history":historyOpen=!historyOpen;renderWork();if(historyOpen)$("work-body").querySelector(".history-section").scrollIntoView({block:"nearest"});break;
+      case "work-mode":
+        if (!WORK_MODES.some(([id]) => id === button.dataset.mode)) break;
+        workMode = button.dataset.mode;
+        try { sessionStorage.setItem("agora.workMode", workMode); } catch {}
+        renderWork();
+        break;
+      case "piece-send": deliverPieceAsk(document.getElementById("piece-agent")?.value, piecePrompt); break;
+      case "piece-hand": deliverPieceAsk(id, "tomá la versión vigente y seguila. Cuando cambies algo, dejá una versión nueva."); break;
+      case "piece-save": {
+        const patch = {};
+        for (const field of document.querySelectorAll(".piece-fields [name]")) patch[field.name] = field.dataset.kind === "lines" ? field.value.split(/\n/).map((line) => line.trim()).filter(Boolean) : field.value;
+        Promise.resolve(M.edit(state, roomId, patch, "Retoque en la mesa")).then((version) => { render(); toast(version ? "Versión " + version.label + " guardada" : "No había cambios para guardar"); }).catch((error) => { render(); toast(error.message); });
+        break;
+      }
       case "piece":showPiece(r.versions.find(v=>v.id===id));break;
       case "restore":Promise.resolve(M.restore(state,roomId,id)).then(v=>{render();toast(v?"Versión restaurada como "+v.label:"Esta versión ya está activa");}).catch(error=>{render();toast(error.message);});break;
       case "send":send();break;
       case "attach":$("file-input").click();break;
+      case "dictate":dictate();break;
+      case "speak-toggle":
+        speakAloud=!speakAloud;
+        try { sessionStorage.setItem("agora.speak", speakAloud ? "1" : "0"); } catch {}
+        markVoice("speak-toggle", speakAloud);
+        if (!speakAloud && window.speechSynthesis) window.speechSynthesis.cancel();
+        toast(speakAloud ? "Voy a leer las respuestas nuevas." : "Lectura en voz alta desactivada.");
+        break;
+      case "speak":{
+        const spoken=r.messages.find(m=>m.id===id);
+        if(spoken?.text)speakText(spoken.text);
+        break;
+      }
       case "clear-attachment":draftFiles.delete(roomId);renderDraftFile();renderChat();break;
       case "open-file":{const m=r.messages.find(m=>m.id===id);if(m?.attachment)m.attachment.fileId&&live?openRemote(m.attachment):window.AgoraMedia.open(m.attachment,toast);break;}
       case "open-drive":{const f=r.drive.files.find(f=>f.id===id);if(f)openRemote(f);break;}
@@ -423,8 +741,24 @@
     }
   });
   $("input").addEventListener("input",e=>{$("send").disabled=!e.target.value.trim()&&!draftFiles.get(roomId);});
+  $("work-body").addEventListener("input", (event) => {
+    if (event.target.id !== "piece-prompt") return;
+    piecePrompt = event.target.value;
+    pieceCaret = event.target.selectionStart;
+  });
   $("input").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}});
   $("file-input").addEventListener("change",attach);
+  $("input").addEventListener("paste", (event) => {
+    const items = [...(event.clipboardData?.items || [])];
+    const image = items.find((item) => item.type.startsWith("image/"));
+    if (!image) return;
+    const file = image.getAsFile();
+    if (!file) return;
+    event.preventDefault();
+    const named = file.name && file.name !== "image.png" ? file : new File([file], `captura-${Date.now()}.png`, { type: file.type || "image/png" });
+    void attachFile(named);
+  });
+  markVoice("speak-toggle", speakAloud);
   document.addEventListener("keydown",e=>{
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();dialog("search");}
     if(e.key==="Escape"){closePopovers();$("app").classList.remove("nav-open");}
@@ -432,6 +766,42 @@
   window.addEventListener("resize",()=>{if(window.innerWidth>760&&tab==="work")setTab("chat");});
   if(!live)window.addEventListener("storage",e=>{if(e.key!==M.storageKey)return;state=M.load();if(!M.getRoom(state,roomId))roomId=state.rooms[0].id;render();});
   document.querySelectorAll("[data-icon]").forEach(node=>{node.innerHTML=icon(node.dataset.icon,node.dataset.icon==="arrow-up"?18:16);});
+  mountHomeCarousel();
+  function mountHomeCarousel() {
+    const root = document.querySelector(".home-carousel");
+    if (!root) return;
+    const slides = [...root.querySelectorAll(".home-slide")];
+    const dots = [...root.querySelectorAll(".home-dot")];
+    let index = 0;
+    let timer = 0;
+    const show = (next) => {
+      index = (next + slides.length) % slides.length;
+      slides.forEach((slide, i) => {
+        const on = i === index;
+        slide.classList.toggle("is-on", on);
+        slide.hidden = !on;
+      });
+      dots.forEach((dot, i) => {
+        dot.classList.toggle("is-on", i === index);
+        dot.setAttribute("aria-selected", String(i === index));
+      });
+    };
+    const start = () => {
+      window.clearInterval(timer);
+      timer = window.setInterval(() => show(index + 1), 4000);
+    };
+    root.querySelector("[data-car=prev]").addEventListener("click", () => { show(index - 1); start(); });
+    root.querySelector("[data-car=next]").addEventListener("click", () => { show(index + 1); start(); });
+    dots.forEach((dot, i) => dot.addEventListener("click", () => { show(i); start(); }));
+    root.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      event.preventDefault();
+      show(index + (event.key === "ArrowRight" ? 1 : -1));
+      start();
+    });
+    show(0);
+    start();
+  }
   $("profile-avatar").innerHTML=avatar(M.currentUser,32);
   if(live){
     const me=M.me,profile=$("sidebar").querySelector(".profile");
@@ -443,7 +813,36 @@
   $("input").maxLength=12000;
   window.AgoraSurface?.init({live,M,api:Api,current:()=>M.getRoom(state,roomId),icon,avatar,esc,toast,openFile:openRemote,openLocalFile:attachment=>window.AgoraMedia.open(attachment,toast)});
   render();
-  if(live){window.AgoraApprovals?.init(Api.api, toast);if(roomId)openRoom(roomId);return;}
+  let sidebarHoldTimer = 0;
+  function holdSidebar() {
+    window.clearTimeout(sidebarHoldTimer);
+    sidebar.classList.add("sidebar-hold");
+    sidebar.setAttribute("aria-expanded", "true");
+  }
+  function releaseSidebar() {
+    window.clearTimeout(sidebarHoldTimer);
+    sidebarHoldTimer = window.setTimeout(() => {
+      if (sidebar.matches(":hover") || sidebar.contains(document.activeElement)) return;
+      sidebar.classList.remove("sidebar-hold");
+      setSidebarRail(true);
+    }, 5000);
+  }
+  sidebar.addEventListener("mouseenter", holdSidebar);
+  sidebar.addEventListener("mouseleave", releaseSidebar);
+  sidebar.addEventListener("focusin", holdSidebar);
+  sidebar.addEventListener("focusout", (event) => {
+    if (!sidebar.contains(event.relatedTarget)) releaseSidebar();
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!sidebar.contains(event.target)) releaseSidebar();
+  });
+  document.addEventListener("agora-open-decision", (event) => {
+    const detail = event.detail || {};
+    if (!detail.roomId) return;
+    decisionAnchor = detail;
+    openRoom(detail.roomId);
+  });
+  if(live){window.AgoraApprovals?.init(Api.api, toast);return;}
   // Finish locally posted work after a refresh, including work in a different room.
   for(const r of state.rooms){
     if(!r.members.some(id=>M.people[id].type==="agent"))continue;

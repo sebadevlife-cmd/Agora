@@ -87,11 +87,27 @@ dialog.ag-dialog {
 .ag-dialog .ag-guide section p, .ag-dialog .ag-examples p { margin: 3px 0 0; color: var(--quiet); font-size: 13px; }
 .ag-dialog .ag-examples { padding-top: 12px; border-top: 1px solid var(--line); }
 dialog.ag-dialog[data-ag-mode=expand] { width: min(730px, calc(100% - 32px)); }
+dialog.ag-dialog.ag-admin { width: min(1000px, calc(100% - 32px)); }
+.ag-admin .admin-tabs { display: flex; gap: 4px; margin: 0 0 18px; border-bottom: 1px solid var(--line); }
+.ag-admin .admin-tabs button { min-height: 34px; padding: 6px 12px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--quiet); font-size: 13px; font-weight: 600; }
+.ag-admin .admin-tabs button[aria-selected=true] { color: var(--blue-ink); border-bottom-color: var(--blue); }
+.ag-admin .admin-models { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+.ag-admin .admin-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.ag-admin .admin-scroll { max-height: 360px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; }
+.ag-admin table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.ag-admin th, .ag-admin td { padding: 7px 10px; border-bottom: 1px solid var(--line-light); text-align: left; vertical-align: top; }
+.ag-admin th { color: var(--quiet); font-size: 11px; font-weight: 650; }
+.ag-admin .admin-note { margin: 0; color: var(--quiet); font-size: 12.5px; line-height: 1.4; }
+.ag-admin .admin-split { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(240px, .8fr); gap: 22px; align-items: start; }
 .ag-dialog .ag-preview { width: min(100%, 570px); margin: 0 auto; }
 .ag-dialog .ag-preview > .poster { width: min(100%, max(240px, calc(68dvh - 95px))); max-width: none; margin: 0 auto; }
 .ag-dialog .ag-preview > .document-art { width: 100%; }
+@media(max-width: 860px) {
+  .ag-admin .admin-models, .ag-admin .admin-split { grid-template-columns: minmax(0, 1fr); }
+}
 @media(max-width: 520px) {
-  dialog.ag-dialog { width: calc(100% - 20px); max-height: 90dvh; }
+  dialog.ag-dialog, dialog.ag-dialog.ag-admin { width: calc(100% - 20px); max-height: 90dvh; }
   .ag-dialog .ag-shell { padding: 20px 16px; }
   .ag-dialog .ag-head h2 { font-size: 21px; }
+  .ag-admin .admin-tabs { overflow-x: auto; }
 }

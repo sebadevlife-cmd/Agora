@@ -1,7 +1,15 @@
+import type { Queryable } from "../../lib/db.ts";
 import { OUTBOX_CHANNEL } from "../../lib/outbox.ts";
-import type { MessageDto } from "../messages/service.ts";
-import type { Runtime } from "../jobs/runtime.ts";
+import type { Actor } from "../../lib/principal.ts";
+import { armTimer, forgetMemory, peekMemory, remember } from "../always-on/service.ts";
 import { roomReaders } from "../events/presence.ts";
+import type { Runtime } from "../jobs/runtime.ts";
+import type { MessageDto } from "../messages/service.ts";
+import { learnDecisionRule } from "../soul/service.ts";
+import {
+  LEARN_PROPOSE, LEARN_SAVED, OBJECTIVE_STEER, OBJECTIVE_TIMER,
+  followUpMinutes, isAffirmation, isCorrection, objectiveFollowUp, proposedRule, readObjective
+} from "./intent.ts";
 import { routeMessage } from "./router.ts";
 
 export const AGENT_REPLY_JOB = "agent.reply";
@@ -104,11 +112,20 @@ export class MessageTrigger {
           "SELECT type FROM artifact WHERE room_id = $1 AND archived_at IS NULL ORDER BY created_at LIMIT 1",
           [row.room_id]
         );
-        const agent = await routeMessage(q, {
+        const objective = readObjective(message.text);
+        let agent = await routeMessage(q, {
           orgId: row.org_id, roomId: row.room_id, text: message.text, artifactType: artifact?.type ?? null,
           defaultModel: env.defaultModel, group: humanCount > 1
         });
+        if (!agent && objective) {
+          agent = await routeMessage(q, {
+            orgId: row.org_id, roomId: row.room_id, text: message.text, artifactType: artifact?.type ?? null,
+            defaultModel: env.defaultModel, group: false
+          });
+        }
         if (!agent) continue;
+        const actor: Actor = { orgId: row.org_id, principal: message.author };
+        const steer = await steerFor(q, actor, row.room_id, agent.id, message);
         const waitMs = agent.direct || !readers.size ? 0 : humanCount === 1
           ? 1_200 : Math.min(9_000, 2_400 + 800 * humanCount + 350 * agent.agentCount);
         const { created } = await queue.enqueueTx(q, {
@@ -117,7 +134,7 @@ export class MessageTrigger {
           agentId: agent.id,
           kind: AGENT_REPLY_JOB,
           idempotencyKey: `reply:${message.id}`,
-          payload: { messageId: message.id, spontaneous: waitMs > 0, group: humanCount > 1 },
+          payload: { messageId: message.id, spontaneous: waitMs > 0, group: humanCount > 1, ...(steer ? { steer } : {}) },
           ...(waitMs ? { runAt: new Date(new Date(message.createdAt).getTime() + waitMs) } : {}),
           createdBy: message.author
         });
@@ -129,4 +146,47 @@ export class MessageTrigger {
       return enqueued;
     });
   }
+}
+
+async function steerFor(q: Queryable, actor: Actor, roomId: string, agentId: string, message: MessageDto) {
+  const parts: string[] = [];
+  const objective = readObjective(message.text);
+  if (objective) {
+    parts.push(OBJECTIVE_STEER);
+    await remember(q, actor, roomId, agentId, "objetivos/vigente", objective.slice(0, 4000));
+    const [armed] = await q.query(
+      "SELECT 1 FROM agent_timer WHERE room_id = $1 AND agent_id = $2 AND status = 'armed' AND name = $3",
+      [roomId, agentId, OBJECTIVE_TIMER]
+    );
+    if (!armed) {
+      await armTimer(q, actor, roomId, agentId, {
+        name: OBJECTIVE_TIMER,
+        instruction: objectiveFollowUp(objective),
+        fireAt: new Date(Date.now() + followUpMinutes(objective) * 60_000),
+        idempotencyKey: `objective:${message.id}`
+      });
+    }
+  }
+  if (isCorrection(message.text)) {
+    const rule = proposedRule(message.text);
+    await remember(q, actor, roomId, agentId, "aprendizaje/pendiente", rule ? `regla: ${rule}` : "pedir: La persona rechazó lo último y no dejó el criterio.");
+    parts.push(LEARN_PROPOSE);
+  } else if (isAffirmation(message.text)) {
+    const pending = await peekMemory(q, roomId, agentId, "aprendizaje/pendiente");
+    const rule = pending?.startsWith("regla: ") ? pending.slice("regla: ".length).trim() : "";
+    if (rule && await agentAskedToLearn(q, roomId, message.id)) {
+      const saved = await learnDecisionRule(q, actor, roomId, rule);
+      await forgetMemory(q, roomId, agentId, "aprendizaje/pendiente");
+      if (saved) parts.push(LEARN_SAVED);
+    }
+  }
+  return parts.join("\n\n");
+}
+
+async function agentAskedToLearn(q: Queryable, roomId: string, messageId: string) {
+  const [row] = await q.query<{ text: string; author_type: string }>(
+    "SELECT text, author_type FROM message WHERE room_id = $1 AND id <> $2 ORDER BY seq DESC LIMIT 1",
+    [roomId, messageId]
+  );
+  return row?.author_type === "agent" && /soul|regla|criterio de la sala/i.test(row.text);
 }

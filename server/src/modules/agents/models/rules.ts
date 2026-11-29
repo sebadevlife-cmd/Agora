@@ -98,6 +98,9 @@ function defaultReply(hints: RulesHints): string {
   if (/^(gracias|genial|perfecto|listo|excelente)[!.\s]*$/.test(text)) {
     return "Queda registrada la revisión. La última versión está en la mesa de trabajo.";
   }
+  if (/\b(arquitectura|analiz|diagnost|adr|especif|diseno tecnico)\b/.test(text)) {
+    return "Con el modelo local no puedo analizar la arquitectura. Cuando haya un modelo en el ruteo técnico, desarrollo el mapa de límites, las decisiones ya tomadas y un solo ADR candidato. Mientras tanto no invento el análisis ni abro una spec.";
+  }
   return artifact.type === "poster"
     ? "Podemos probar un color o ajustar el texto del cartel. Decime, por ejemplo, «cambiá el color a verde»."
     : "Podemos editar el título o sumar un punto al documento. Probá con «agregá un punto: revisar el borrador con el equipo».";

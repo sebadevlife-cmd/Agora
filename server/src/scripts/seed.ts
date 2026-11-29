@@ -17,7 +17,7 @@ try {
   if (!result.created) {
     console.log("La base ya tiene los datos de demostración. Usá npm run db:reset para empezar de cero.");
   } else {
-    console.log("Datos de demostración cargados: Estudio Norte y Taller Sur.");
+    console.log("Datos de demostración cargados: ÁGORA y Taller Sur.");
     console.log(`Usuarios: ${Object.values(result.emails).join(", ")} (contraseña: ${password})`);
   }
 } finally {

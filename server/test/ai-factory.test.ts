@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -16,6 +16,7 @@ import { AIFACTORY_ARTIFACT_TYPES } from "../src/packs/ai-factory/artifacts.ts";
 import { DEMO_FILES, MockGitHub } from "../src/packs/ai-factory/connectors/github.ts";
 import { LocalProcessSandbox, parseTap } from "../src/packs/ai-factory/sandbox/runner.ts";
 import { builtinScan } from "../src/packs/ai-factory/security/sast.ts";
+import { resolveMode } from "../src/packs/ai-factory/mode.ts";
 import { DEMO_FEATURE_INPUTS, seedAiFactory } from "../src/packs/ai-factory/seed.ts";
 import { diskSpaceMonitor, FACTORY_WORKFLOWS } from "../src/packs/ai-factory/workflows.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
@@ -70,6 +71,7 @@ describe("plantillas de la fábrica", () => {
       expect(template.systemPrompt).toMatch(/aprobación humana/);
       expect(template.systemPrompt).toMatch(/ADR/);
       expect((template.knowledge ?? []).length).toBeGreaterThanOrEqual(1);
+      expect(template.toolIds, agent.key).toEqual(expect.arrayContaining(["local.read_tree", "local.read_file", "github.read_file"]));
       for (const toolId of template.toolIds ?? []) expect(getTool(toolId), `${agent.key} → ${toolId}`).toBeDefined();
     }
   });
@@ -87,6 +89,38 @@ describe("plantillas de la fábrica", () => {
       }
     }
     expect(diskSpaceMonitor.schedule.cron).toBe("0 */6 * * *");
+  });
+
+  it("la lectura local queda presa en la raíz y no abre secretos", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agora-local-"));
+    try {
+      mkdirSync(join(dir, "src"));
+      writeFileSync(join(dir, "src", "app.ts"), "export const ok = 1;\n");
+      writeFileSync(join(dir, ".env"), "TOKEN=secreto\n");
+      mkdirSync(join(dir, "server", ".data"), { recursive: true });
+      writeFileSync(join(dir, "server", ".data", "pglite"), "db");
+      const ctx = { config: { localRoot: dir } } as never;
+      const tree = await getTool("local.read_tree")!.handler({}, ctx);
+      const listed = JSON.stringify((tree.data as { entries: unknown }).entries);
+      expect(listed).toContain("src/app.ts");
+      expect(listed).not.toContain(".env");
+      expect(listed).not.toContain(".data");
+      const file = await getTool("local.read_file")!.handler({ path: "src/app.ts" }, ctx);
+      expect((file.data as { content: string }).content).toContain("ok");
+      await expect(getTool("local.read_file")!.handler({ path: ".env" }, ctx)).rejects.toMatchObject({ code: "forbidden" });
+      await expect(getTool("local.read_file")!.handler({ path: "../package.json" }, ctx)).rejects.toBeTruthy();
+      await expect(getTool("local.read_file")!.handler({ path: "server/.data/pglite" }, ctx)).rejects.toMatchObject({ code: "forbidden" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("un token de GitHub no abre el remoto en una sala que no fijó el repo", async () => {
+    const secret = async () => "token-de-prueba";
+    expect(await resolveMode({ config: {}, secret } as never, "github.token")).toMatchObject({ mode: "mock", secret: null });
+    expect(await resolveMode({ config: { allowedRepos: ["estudio/agora"] }, secret } as never, "github.token")).toMatchObject({ mode: "live" });
+    expect(await resolveMode({ config: { mode: "mock", allowedRepos: ["estudio/agora"] }, secret } as never, "github.token")).toMatchObject({ mode: "mock", secret: null });
+    expect(await resolveMode({ config: {}, secret } as never, "n8n.api_key")).toMatchObject({ mode: "live" });
   });
 
   it("cada tipo de pieza valida su contenido y calcula summaryMarkdown", () => {

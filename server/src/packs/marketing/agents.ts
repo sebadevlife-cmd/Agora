@@ -23,7 +23,7 @@ const SHARED_RULES = [
   "Los contactos se nombran por su referencia (lead_ref); los datos personales no se copian en piezas, prompts ni mensajes públicos.",
   "Nada tiene que «parecer IA»: frases concretas, sin fórmulas genéricas, sin superlativos vacíos, voz de la marca.",
   "Pedí aprobación humana antes de publicar, gastar presupuesto o contactar personas; preparás borradores en pausa y la persona decide.",
-  "Respondé en castellano rioplatense (voseo), breve y accionable."
+  "Respondé en castellano rioplatense (voseo), accionable, con la extensión que el pedido pida."
 ];
 
 const prompt = (intro: string, specifics: string[]) =>

@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="surface.css">
   <link rel="stylesheet" href="meet.css">
   <link rel="stylesheet" href="chat-background.css">
+  <link rel="stylesheet" href="home.css">
   <script src="model.js" defer></script>
   <script src="api.js" defer></script>
   <script src="media.js" defer></script>
@@ -24,37 +25,206 @@
   <script src="admin.js" defer></script>
   <script src="approval-notices.js" defer></script>
   <script src="app.js" defer></script>
+  <script>
+    try {
+      if (sessionStorage.getItem("agora.sidebarIntro") === "1" && matchMedia("(min-width: 931px) and (hover: hover) and (pointer: fine)").matches)
+        document.documentElement.classList.add("sidebar-collapsed");
+    } catch (e) {}
+  </script>
 </head>
 <body>
   <div class="app" id="app">
     <aside class="sidebar" id="sidebar" aria-label="Navegación de salas">
-      <div class="brand"><img src="assets/agora.svg" alt="" width="35" height="35"><span>ágora</span><button class="ib side-close" data-act="menu" aria-label="Cerrar navegación" data-icon="x"></button></div>
-      <div class="sidenav-inner">
-        <button class="workspace" data-act="workspace" aria-expanded="false"><span class="space-mark" data-icon="layers-3"></span><strong>Estudio Norte</strong><span class="end" data-icon="chevrons-up-down"></span></button>
-        <div id="workspace-pop" hidden></div>
-        <button class="search" data-act="search"><span data-icon="search"></span>Buscar en el espacio<kbd>Ctrl K</kbd></button>
-        <nav id="room-nav" aria-label="Salas"></nav>
-        <button class="new-room" data-act="create"><span data-icon="plus"></span>Crear sala</button>
+      <div class="brand">
+        <button type="button" class="brand-home" data-act="home" aria-label="Ir a la oficina de Ágora">
+          <img class="brand-wordmark brand-motion" src="assets/agora-wordmark.gif" alt="" width="150" height="44">
+          <img class="brand-wordmark brand-still" src="assets/agora-wordmark.png" alt="" width="150" height="44">
+        </button>
+        <button class="ib side-close" data-act="menu" aria-label="Cerrar navegación" data-icon="x"></button>
       </div>
-      <div class="side-bottom"><button class="guide" data-act="about"><span data-icon="circle-help"></span>Guía del espacio</button><button class="profile" data-act="profile"><span id="profile-avatar"></span><span><strong>Seba</strong><small>Administrador</small></span><span class="end" data-icon="chevron-down"></span></button></div>
+      <div class="sidenav-inner">
+        <nav id="room-nav" aria-label="Salas"></nav>
+        <button class="new-room" data-act="create"><span data-icon="plus"></span><span class="rail-label">Crear sala</span></button>
+      </div>
+      <div class="side-bottom"><button class="guide" data-act="about"><span data-icon="circle-help"></span><span class="rail-label">Guía del espacio</span></button><button class="search" data-act="search"><span data-icon="search"></span><span class="rail-label">Buscar en el espacio</span><kbd>Ctrl K</kbd></button><div class="workspace-slot"><div id="workspace-pop" hidden></div><button class="workspace" data-act="workspace" aria-expanded="false"><span class="space-mark" data-icon="layers-3"></span><strong>ÁGORA</strong><span class="end" data-icon="chevrons-up-down"></span></button></div><button class="profile" data-act="profile"><span id="profile-avatar"></span><span class="profile-id"><strong>Seba</strong><small>Administrador</small></span><span class="end" data-icon="chevron-down"></span></button></div>
     </aside>
     <button class="scrim" data-act="menu" aria-label="Cerrar navegación"></button>
     <main class="main">
       <header class="topbar compact-room"><button class="ib menu-toggle" data-act="menu" aria-label="Abrir navegación" data-icon="panel-left"></button><h1 id="room-title">Lanzamiento Forma</h1><nav id="room-menu" class="room-menu" aria-label="Herramientas de la sala"></nav><button class="demo" id="mode-pill" data-act="about"><span class="demo-dot"></span>Demo local</button><div class="team-tools"><button class="avatar-stack" data-act="members" id="team-stack" aria-label="Ver participantes"></button><button class="invite" data-act="members"><span data-icon="user-round-plus"></span><span>Invitar</span></button></div></header>
+      <section id="office-home" class="office-home" hidden>
+        <div class="home-scroll">
+          <header class="home-hero">
+            <div class="home-copy">
+              <h2>Personas y agentes especialistas trabajando juntos.</h2>
+              <p>Ágora es el espacio de trabajo agéntico que cubre todas las funciones de tu oficina.</p>
+              <ul class="home-points">
+                <li>Conversa en las Salas por Departamentos y avanza en los Proyectos.</li>
+                <li>Colabora en la Mesa de Trabajo con ayuda de los especialistas para cumplir los objetivos propuestos.</li>
+                <li>Crea campañas, productos, documentos, videos, presentaciones, aplicaciones y otros proyectos con ayuda agéntica.</li>
+              </ul>
+              <div class="home-actions">
+                <button type="button" class="home-primary" data-act="home-rooms">Ver las salas</button>
+                <button type="button" class="home-quiet" data-act="about">Guía breve</button>
+              </div>
+            </div>
+            <section class="home-carousel" aria-roledescription="carrusel" aria-label="Secciones de la oficina" tabindex="0">
+              <div class="home-slides">
+                <article class="home-slide is-on" data-slide="chat">
+                  <div class="home-mock mock-chat" aria-hidden="true"><span class="rail"></span><span class="pane"><i></i><i></i><b></b><b class="alt"></b></span></div>
+                  <h3><span data-icon="message-square"></span>Conversación</h3>
+                  <p>El hilo de la sala. Personas y especialistas escriben juntos, y con @ nombrás a quien tiene que entrar.</p>
+                </article>
+                <article class="home-slide" hidden data-slide="work">
+                  <div class="home-mock mock-work" aria-hidden="true"><span class="pane"><i></i><b></b><b></b></span><span class="piece"><i></i><b></b></span></div>
+                  <h3><span data-icon="panels-top-left"></span>Mesa de trabajo</h3>
+                  <p>La pieza vigente al lado del chat. Visual, prompt, agente o combinado, y cada cambio queda como versión.</p>
+                </article>
+                <article class="home-slide" hidden data-slide="soul">
+                  <div class="home-mock mock-soul" aria-hidden="true"><span class="sheet"><i></i><b></b><b></b><b class="short"></b></span></div>
+                  <h3><span data-icon="heart"></span>Soul</h3>
+                  <p>El manifiesto de la sala: propósito, voz, rituales y las reglas con las que se decide.</p>
+                </article>
+                <article class="home-slide" hidden data-slide="workflows">
+                  <div class="home-mock mock-flow" aria-hidden="true"><span class="step"></span><span class="step"></span><span class="step wait"></span></div>
+                  <h3><span data-icon="workflow"></span>Workflows</h3>
+                  <p>Secuencias de pasos. Cuando hace falta un sí, el flujo espera a una persona.</p>
+                </article>
+                <article class="home-slide" hidden data-slide="agents">
+                  <div class="home-mock mock-agents" aria-hidden="true"><span><i></i><b></b></span><span><i></i><b></b></span><span><i></i><b></b></span></div>
+                  <h3><span data-icon="bot"></span>Agents</h3>
+                  <p>El prompt y el conocimiento de cada especialista. Responden en la sala y no publican ni fusionan solos.</p>
+                </article>
+                <article class="home-slide" hidden data-slide="tools">
+                  <div class="home-mock mock-drive" aria-hidden="true"><span><i></i><b></b></span><span><i></i><b></b></span><span><i></i><b></b></span></div>
+                  <h3><span data-icon="wrench"></span>Tools</h3>
+                  <p>Lo que los agentes pueden hacer en la sala. Lo sensible queda marcado para pedir aprobación.</p>
+                </article>
+                <article class="home-slide" hidden data-slide="drive">
+                  <div class="home-mock mock-drive" aria-hidden="true"><span><i></i><b></b></span><span><i></i><b></b></span><span><i></i><b></b></span></div>
+                  <h3><span data-icon="hard-drive"></span>Drive</h3>
+                  <p>Los archivos de la sala: los del chat, los de la pieza y los que se suben a mano.</p>
+                </article>
+                <article class="home-slide" hidden data-slide="meet">
+                  <div class="home-mock mock-meet" aria-hidden="true"><span></span><span></span><span></span><span class="you"></span></div>
+                  <h3><span data-icon="video"></span>Meet</h3>
+                  <p>La reunión de la sala, sin salir del trabajo. La conversación sigue al lado.</p>
+                </article>
+                <article class="home-slide" hidden data-slide="project">
+                  <div class="home-mock mock-project" aria-hidden="true"><span><i></i><b></b></span><span><i></i><b></b></span><span class="done"><i></i><b></b></span></div>
+                  <h3><span data-icon="folder"></span>Proyecto</h3>
+                  <p>Tareas, acuerdos, especialistas y el entregable de esa sala, leídos de la conversación.</p>
+                </article>
+                <article class="home-slide" hidden data-slide="approvals">
+                  <div class="home-mock mock-approve" aria-hidden="true"><span class="card"><b></b><i></i><em>Revisar</em></span></div>
+                  <h3><span data-icon="shield"></span>Aprobaciones</h3>
+                  <p>Fusionar, publicar o gastar espera un sí. Revisar abre la conversación en esa decisión.</p>
+                </article>
+              </div>
+              <div class="home-carousel-bar">
+                <button type="button" data-car="prev" aria-label="Sección anterior"><span data-icon="chevron-left"></span></button>
+                <div class="home-dots" role="tablist" aria-label="Elegir sección">
+                  <button type="button" class="home-dot is-on" role="tab" aria-selected="true" aria-label="Conversación"></button>
+                  <button type="button" class="home-dot" role="tab" aria-selected="false" aria-label="Mesa de trabajo"></button>
+                  <button type="button" class="home-dot" role="tab" aria-selected="false" aria-label="Soul"></button>
+                  <button type="button" class="home-dot" role="tab" aria-selected="false" aria-label="Workflows"></button>
+                  <button type="button" class="home-dot" role="tab" aria-selected="false" aria-label="Agents"></button>
+                  <button type="button" class="home-dot" role="tab" aria-selected="false" aria-label="Tools"></button>
+                  <button type="button" class="home-dot" role="tab" aria-selected="false" aria-label="Drive"></button>
+                  <button type="button" class="home-dot" role="tab" aria-selected="false" aria-label="Meet"></button>
+                  <button type="button" class="home-dot" role="tab" aria-selected="false" aria-label="Proyecto"></button>
+                  <button type="button" class="home-dot" role="tab" aria-selected="false" aria-label="Aprobaciones"></button>
+                </div>
+                <button type="button" data-car="next" aria-label="Sección siguiente"><span data-icon="chevron-right"></span></button>
+              </div>
+            </section>
+          </header>
+
+          <section class="home-block" aria-labelledby="home-features">
+            <h3 id="home-features">Para qué sirve</h3>
+            <div class="home-grid">
+              <article>
+                <span class="home-mark" data-icon="message-square"></span>
+                <h4>Una sala por tema</h4>
+                <p>La conversación, los archivos y las decisiones de un departamento o un proyecto quedan en el mismo lugar.</p>
+              </article>
+              <article>
+                <span class="home-mark" data-icon="panels-top-left"></span>
+                <h4>Una mesa de trabajo</h4>
+                <p>La pieza vigente se ve al lado del chat. Cada cambio queda como una versión, sin pisar la anterior.</p>
+              </article>
+              <article>
+                <span class="home-mark" data-icon="bot"></span>
+                <h4>Especialistas en la sala</h4>
+                <p>Los agentes leen el Soul, la pieza y lo último que se dijo. Usan herramientas y piden permiso para lo sensible.</p>
+              </article>
+              <article>
+                <span class="home-mark" data-icon="clock"></span>
+                <h4>Trabajo que duerme</h4>
+                <p>Fuera de la conversación, un agente se despierta con un evento o un horario, hace esa tarea y vuelve a cerrar.</p>
+              </article>
+            </div>
+          </section>
+
+          <section class="home-block" aria-labelledby="home-org">
+            <h3 id="home-org">Cómo se organiza</h3>
+            <div class="home-org">
+              <div>
+                <h4>Departamentos</h4>
+                <p>Salas estables del estudio: Marketing, Tecnología, Finanzas. El Soul de cada una dice cómo se trabaja ahí.</p>
+              </div>
+              <div>
+                <h4>Proyectos</h4>
+                <p>Salas con un entregable. La mesa muestra la pieza, las tareas y las decisiones que fueron quedando en la conversación.</p>
+              </div>
+              <div>
+                <h4>Personas y agentes</h4>
+                <p>Entran como miembros. Una persona invita, escribe y aprueba. Un agente responde, propone y no publica ni fusiona solo.</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="home-block" id="home-rooms" aria-labelledby="home-room-title">
+            <h3 id="home-room-title">Salas de este espacio</h3>
+            <div id="home-room-list" class="home-rooms"></div>
+          </section>
+
+          <section class="home-block" aria-labelledby="home-use">
+            <h3 id="home-use">Cómo se usa</h3>
+            <ol class="home-steps">
+              <li><strong>Elegí una sala.</strong> Desde acá o desde la lista de la izquierda.</li>
+              <li><strong>Escribí en la conversación.</strong> Con @ nombrás a una persona o a un agente.</li>
+              <li><strong>Mirá la mesa.</strong> A la derecha está la pieza vigente y su historial.</li>
+              <li><strong>Aprobá lo sensible.</strong> Fusionar, desplegar o publicar espera un sí de una persona.</li>
+            </ol>
+          </section>
+        </div>
+      </section>
       <div class="body-panes">
         <section class="chat" aria-label="Conversación de la sala">
-          <div class="chat-tabs" aria-label="Contenido de la sala"><button id="tab-chat" data-act="chat"><span data-icon="message-square"></span>Conversación</button><button id="tab-files" data-act="files"><span data-icon="paperclip"></span>Archivos</button><button id="tab-work" class="mobile-work" data-act="work"><span data-icon="panels-top-left"></span>Mesa</button></div>
+          <div class="chat-tabs" aria-label="Contenido de la sala"><button id="tab-chat" data-act="chat"><span data-icon="message-square"></span>Conversación</button><button id="tab-files" data-act="files"><span data-icon="paperclip"></span>Archivos</button><button id="tab-meet" type="button" data-meet-dock="show"><span data-icon="video"></span>Reunión</button><button id="tab-work" class="mobile-work" data-act="work"><span data-icon="panels-top-left"></span>Mesa</button></div>
+          <div id="meet-dock" class="meet-dock" role="region" aria-label="Reunión de la sala">
+            <div class="meet-dock-bar">
+              <span class="meet-dock-live" aria-hidden="true"></span>
+              <strong id="meet-dock-title">Reunión</strong>
+              <div class="meet-dock-actions">
+                <button type="button" data-meet-dock="chat">Ver chat</button>
+                <button type="button" data-meet-dock="external">Otra pestaña</button>
+                <button type="button" data-meet-dock="leave">Salir</button>
+              </div>
+            </div>
+            <div id="meet-dock-frame" class="meet-dock-frame"></div>
+          </div>
           <div class="chat-history">
             <div class="chat-glass" aria-hidden="true"><span></span><span></span></div>
             <div id="messages" class="messages"></div>
           </div>
           <div id="composer-region" class="composer-region">
-            <div id="draft-file"></div><div class="composer"><textarea id="input" aria-label="Mensaje a la sala" placeholder="Escribí un mensaje al equipo…" rows="2"></textarea><div class="composer-toolbar"><button class="ib" data-act="attach" title="Adjuntar archivo" aria-label="Adjuntar archivo" data-icon="paperclip"></button><button class="ib mention" data-act="mention" title="Mencionar participante" aria-label="Mencionar participante">@</button><div id="mention-pop" class="mention-pop" hidden></div><button class="send" id="send" data-act="send" title="Enviar mensaje" aria-label="Enviar mensaje"><span data-icon="arrow-up"></span></button></div></div>
+            <div id="draft-file"></div><div class="composer"><textarea id="input" aria-label="Mensaje a la sala" placeholder="Escribí un mensaje al equipo…" rows="2"></textarea><div class="composer-toolbar"><button class="ib" data-act="attach" title="Adjuntar archivo" aria-label="Adjuntar archivo" data-icon="paperclip"></button><button class="ib" id="dictate" data-act="dictate" title="Dictar" aria-label="Dictar el mensaje" aria-pressed="false" data-icon="mic"></button><button class="ib" id="speak-toggle" data-act="speak-toggle" title="Leer las respuestas en voz alta" aria-label="Leer las respuestas en voz alta" aria-pressed="false" data-icon="volume-2"></button><button class="ib mention" data-act="mention" title="Mencionar participante" aria-label="Mencionar participante">@</button><div id="mention-pop" class="mention-pop" hidden></div><button class="send" id="send" data-act="send" title="Enviar mensaje" aria-label="Enviar mensaje"><span data-icon="arrow-up"></span></button></div></div>
             <div class="composer-hint"><span data-icon="corner-down-left"></span> para enviar <span class="hint-divider">/</span> Shift + Enter para una nueva línea</div>
           </div>
         </section>
         <aside class="work" aria-label="Mesa de trabajo" id="work">
-          <div class="work-heading"><span class="work-icon" data-icon="panels-top-left"></span><h2>Mesa de trabajo</h2><span class="live"><span></span>Live</span><button class="ib work-close" data-act="chat" aria-label="Ver conversación" data-icon="x"></button></div>
+          <div class="work-heading"><span class="work-icon" data-icon="panels-top-left"></span><h2>Mesa de trabajo</h2><span class="live"><span></span>Live</span><button class="ib work-close" data-act="chat" aria-label="Ver conversación" data-icon="x"></button></div><div class="work-modes" id="work-modes" role="group" aria-label="Cómo trabajar la pieza" hidden></div>
           <div class="work-scroll" id="work-body"></div>
         </aside>
       </div>

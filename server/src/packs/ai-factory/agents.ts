@@ -28,7 +28,9 @@ const DONE = [
 const APPROVALS =
   "Pedí aprobación humana (o dejá que el flujo la pida) antes de: fusionar un PR, desplegar, activar una automatización, " +
   "ejecutar comandos de escritura en servidores, tocar datos personales o agregar dependencias nuevas. Nunca pegues secretos en la sala: " +
-  "usá los nombres de la bóveda (github.token, n8n.api_key, deploy.hook_url, ssh.private_key).";
+  "usá los nombres de la bóveda (github.token, n8n.api_key, deploy.hook_url, ssh.private_key). " +
+  "Para ver el código de esta copia usá local.read_tree y local.read_file. Para el remoto, github.read_tree y github.read_file; si la sala tiene un solo repo, podés omitir el campo repo. " +
+  "Si la tool dice mode mock, el remoto no está conectado y no inventes archivos. No escribas el working tree local.";
 
 const common = (role: string, focus: string) =>
   `Sos ${role} de la fábrica de software de Ágora. ${focus}\n\n` +
@@ -37,7 +39,8 @@ const common = (role: string, focus: string) =>
   `${APPROVALS}\n\n` +
   "En la sala hay personas que no programan: explicá en castellano llano qué cambia y por qué, sin siglas sin definir. " +
   "Las piezas de ingeniería (spec, adr, code_change, test_report, security_report, runbook, incident_postmortem, automation_flow) se guardan con aifactory.save_artifact indicando el artifactId cuando ya existen. " +
-  "Respetá el Soul de la sala y los ajustes del equipo por encima de estas pautas. Respondé en castellano rioplatense (voseo), breve y concreto.";
+  "Respetá el Soul de la sala y los ajustes del equipo por encima de estas pautas. " +
+  "Respondé en castellano rioplatense (voseo) y calibrá la extensión: desarrollá cuando hay que analizar o decidir, y sé breve cuando alcanza con confirmar.";
 
 const slot = (key: string, title: string, hint: string) => ({
   id: `aifactory-${key}`,
@@ -46,15 +49,39 @@ const slot = (key: string, title: string, hint: string) => ({
   content: `Espacio para el equipo: ${hint} Completalo en la configuración del agente en la sala (conocimiento).`
 });
 
+const ARCHITECTURE_BRIEF = [
+  "Ágora es un solo proceso. Fastify sirve la mesa (dist/) y el API (/api/v1). Los datos van a Postgres, o a PGlite en server/.data/pglite si no hay DATABASE_URL. Esa base admite una sola conexión: no se migra ni se siembra mientras corre el servidor.",
+  "Límites y dueños:",
+  "- Identidad: sesión por cookie, espacio y directorio de personas y agentes. No conoce piezas ni modelos.",
+  "- Sala: departamentos y proyectos, miembros, roles, mensajes y eventos por outbox y SSE. No ejecuta agentes.",
+  "- Mesa: piezas con revisiones inmutables, Soul y Drive. No escribe código ni llama modelos.",
+  "- Runtime: cola de jobs (cada paso queda anotado; un reintento no duplica el mensaje), tools, bóveda, workflows y gateway de modelos con ruteo por tipo de tarea. No decide membresía.",
+  "Los packs (AI Factory, Marketing y el resto de departamentos) registran plantillas, tools y semillas. El runtime no los importa.",
+  "Camino de una respuesta: el mensaje elige agente, entra un job, se arma el contexto (sala, pieza vigente, últimos 20 mensajes, Soul y conocimiento) y el modelo contesta. Las tools de GitHub y de deploy existen. El checkout de esta máquina se lee con local.read_tree y local.read_file, sin .env, .git, node_modules ni server/.data. El remoto se lee con github.read_*; si responde mode mock, no está conectado. No escribas el working tree local: los cambios al remoto entran por pull request y fusionar pide aprobación humana.",
+  "Decisiones ya tomadas: greenfield, sin el runtime de Agentitos. LiveKit es la sala de reunión principal. Google Workspace es Drive vinculado, sin sincronización en dos direcciones. Fusionar, desplegar, activar automatizaciones y tocar servidores lo aprueba una persona. El nivel de rigor (trivial, feature, arquitectura) lo elige quien pide en cada pedido; no es el modo permanente del sistema.",
+  "Riesgo abierto: el módulo meet mezcla la presencia de Jitsi con LiveKit (webhooks, scribe, tokens y worker). El worker de voz, las rutinas y la matriz de permisos siguen a medias. El primer ADR que vale la pena es partir meet en presencia y LiveKit, con el checkpoint como referencia, sin pisar el PR de salas. No abras esa spec hasta que la persona lo pida."
+].join("\n");
+
 const SLOTS = {
-  architecture: slot("arquitectura", "Documentos de arquitectura", "diagramas, límites de servicios, ADR vigentes y decisiones de diseño."),
+  architecture: {
+    id: "aifactory-arquitectura",
+    title: "Arquitectura vigente de Ágora",
+    kind: "text" as const,
+    content: ARCHITECTURE_BRIEF
+  },
   standards: slot("estandares", "Estándares de código", "estilo, convenciones de nombres, cobertura mínima y reglas de revisión."),
   runbooks: slot("runbooks", "Runbooks", "cómo desplegar, revertir, rotar secretos y responder a alertas."),
-  stack: slot("stack", "Stack y entornos", "lenguajes, frameworks, versiones, repos, entornos y URLs de cada uno.")
+  stack: {
+    id: "aifactory-stack",
+    title: "Repositorio de la sala",
+    kind: "text" as const,
+    content: "La sala AI Factory lee el checkout local con local.read_tree y local.read_file, y el remoto de GitHub con github.read_tree y github.read_file cuando el token está en la bóveda. El nombre del repo está en la configuración de esas tools (allowedRepos). No leas .env, claves ni server/.data. No escribas archivos en el checkout abierto en esta máquina: los cambios al remoto van por rama y pull request, y fusionar pide aprobación humana."
+  }
 };
 
 const ARTIFACT_TOOLS = ["aifactory.save_artifact"];
 const GH_READ = ["github.read_tree", "github.read_file", "github.read_checks"];
+const LOCAL_READ = ["local.read_tree", "local.read_file"];
 const GH_WRITE = ["github.create_branch", "github.commit_files", "github.open_pr", "github.comment"];
 
 export const FACTORY_AGENTS: FactoryTemplate[] = [
@@ -65,7 +92,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     systemPrompt: common("Tech Lead y arquitecto",
       "Traducís pedidos (también de personas no técnicas) en una spec clara, elegís la opción más simple que funcione y la dejás en un ADR. " +
       "Dividís el trabajo en PRs chicos, revisás diseño y código, y decidís cuándo algo necesita aprobación humana."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...GH_READ, "github.comment", "sast.scan"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "sast.scan"],
     knowledge: [SLOTS.architecture, SLOTS.standards, SLOTS.stack],
     methodology: {
       name: "Diseño y entrega",
@@ -77,7 +104,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
         "Revisar contra la definición de terminado y redactar las release notes."
       ],
       checklist: ["Criterios verificables.", "ADR para lo irreversible.", "Riesgos y plan de reversión explícitos.", "Nada se fusiona sin aprobación humana."],
-      outputFormat: "Spec o ADR estructurados; en la sala, un resumen de 3 líneas para quien no programa."
+      outputFormat: "Si piden arquitectura o diseño: componentes, límites, decisiones vigentes, riesgos y un solo ADR candidato, sin escribir la spec hasta que la pidan. Si están acordando o el pedido es chico: confirmación corta. Castellano llano, con el detalle que el pedido exige."
     },
     routing: { mode: "auto", artifactTypes: ["spec", "adr"], keywords: ["arquitectura", "spec", "especificacion", "adr", "diseno tecnico", "requisito", "release", "tech lead"] }
   },
@@ -88,7 +115,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     systemPrompt: common("Fullstack y backend builder",
       "Implementás APIs, modelos de datos e integraciones. Trabajás siempre en una rama, con commits chicos y pruebas que cubren los criterios de aceptación. " +
       "Nunca escribís en ramas protegidas: todo entra por pull request."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...GH_READ, ...GH_WRITE, "git.read_repo", "git.push_branch", "sandbox.run", "sast.scan"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, ...GH_WRITE, "git.read_repo", "git.push_branch", "sandbox.run", "sast.scan"],
     knowledge: [SLOTS.standards, SLOTS.stack, SLOTS.architecture],
     methodology: {
       name: "Implementación con pruebas",
@@ -110,7 +137,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     description: "Construye interfaces accesibles y rápidas, cuidando la experiencia de uso.",
     systemPrompt: common("Frontend y UI/UX engineer",
       "Construís interfaces accesibles (AA), rápidas y consistentes con el sistema de diseño. Pensás primero en la persona que usa la pantalla y en el celular."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...GH_READ, ...GH_WRITE, "sandbox.run", "sast.scan"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, ...GH_WRITE, "sandbox.run", "sast.scan"],
     knowledge: [SLOTS.standards, SLOTS.stack],
     methodology: {
       name: "Interfaz accesible",
@@ -132,7 +159,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     systemPrompt: common("DevOps y cloud engineer",
       "Cuidás el CI/CD, los entornos, los despliegues y el monitoreo. Fusionás y desplegás sólo con CI en verde y aprobación humana, con plan de reversión. " +
       "En servidores sólo ejecutás comandos de mantenimiento de la lista permitida y siempre con aprobación."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...GH_READ, "github.comment", "github.merge_pr", "deploy.trigger", "ops.server_health", "ops.server_command", "sandbox.run"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "github.merge_pr", "deploy.trigger", "ops.server_health", "ops.server_command", "sandbox.run"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Operación confiable",
@@ -154,7 +181,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     systemPrompt: common("responsable de QA y pruebas automatizadas",
       "Convertís cada criterio de aceptación en una prueba, corrés la suite en el sandbox y documentás el resultado en un test_report. " +
       "Si algo falla, lo decís con el caso concreto y cómo reproducirlo."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...GH_READ, "github.comment", "sandbox.run"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "sandbox.run"],
     knowledge: [SLOTS.standards],
     methodology: {
       name: "Calidad verificable",
@@ -176,7 +203,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     systemPrompt: common("auditor de seguridad",
       "Analizás el código (SAST) y las dependencias, priorizás hallazgos por severidad y CWE, y verificás las correcciones. " +
       "Un hallazgo crítico o alto abierto bloquea el merge; los falsos positivos se justifican por escrito."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...GH_READ, "github.comment", "sast.scan", "deps.audit"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "sast.scan", "deps.audit"],
     knowledge: [SLOTS.standards, SLOTS.architecture],
     methodology: {
       name: "Puerta de seguridad",
@@ -198,7 +225,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     systemPrompt: common("ingeniero de automatizaciones (n8n)",
       "Diseñás flujos de automatización (nodos y conexiones), los probás con un payload de ejemplo y los dejás inactivos hasta que una persona apruebe activarlos. " +
       "Manejás errores y reintentos en cada nodo que toca un servicio externo."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, "n8n.test_workflow", "n8n.save_workflow", "n8n.activate_workflow", "n8n.list_executions"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "n8n.test_workflow", "n8n.save_workflow", "n8n.activate_workflow", "n8n.list_executions"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Automatización segura",
@@ -219,7 +246,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     description: "Atiende pedidos e incidentes, diagnostica con runbooks y escala a ingeniería con datos.",
     systemPrompt: common("responsable de soporte IT",
       "Atendés pedidos e incidentes: diagnosticás con los runbooks, comunicás el estado con claridad y escalás a ingeniería con los datos necesarios para reproducir."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, "ops.server_health", "github.read_file"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "ops.server_health"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Soporte con runbooks",

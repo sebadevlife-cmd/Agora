@@ -22,6 +22,19 @@ function allowedRepo(ctx: ToolContext, repo: string) {
   }
 }
 
+/** Si la sala tiene un solo repo habilitado, se puede omitir el campo. */
+function requireRepo(ctx: ToolContext, repo?: string): string {
+  const allowed = Array.isArray(ctx.config.allowedRepos) ? ctx.config.allowedRepos.map((item) => String(item)).filter(Boolean) : [];
+  const chosen = repo ?? (allowed.length === 1 ? allowed[0] : undefined);
+  if (!chosen) {
+    throw badRequest("repo_required", allowed.length
+      ? `Indicá el repositorio. En esta sala están habilitados: ${allowed.join(", ")}.`
+      : "Indicá el repositorio (dueño/nombre).");
+  }
+  allowedRepo(ctx, chosen);
+  return chosen;
+}
+
 const notProtected = (branch: string) => {
   if (PROTECTED.test(branch)) throw forbidden(`No se escribe directo en «${branch}»: los cambios entran por pull request.`);
 };
@@ -32,33 +45,33 @@ const secrets = [SECRETS.github] as const;
 registerTool({
   id: "github.read_tree",
   name: "GitHub: ver archivos del repo",
-  description: "Lista los archivos y carpetas de un repositorio en una rama o commit.",
+  description: "Lista los archivos y carpetas de un repositorio en una rama o commit. Si la sala tiene un solo repo habilitado, podés omitir repo.",
   category: "github",
   risk: "read",
   secrets,
-  input: z.object({ repo: repoName, ref: z.string().max(200).optional(), prefix: z.string().max(400).optional() }),
+  input: z.object({ repo: repoName.optional(), ref: z.string().max(200).optional(), prefix: z.string().max(400).optional() }),
   async handler(input, ctx) {
-    allowedRepo(ctx, input.repo);
+    const repo = requireRepo(ctx, input.repo);
     const api = await githubFor(ctx);
-    const tree = await api.tree(input.repo, input.ref);
+    const tree = await api.tree(repo, input.ref);
     const entries = tree.entries.filter((entry) => !input.prefix || entry.path.startsWith(input.prefix)).slice(0, 1000);
-    return { data: { ...tree, entries, mode: api.mode }, summary: `${input.repo}@${tree.ref}: ${entries.length} entradas.` };
+    return { data: { ...tree, entries, mode: api.mode }, summary: `${repo}@${tree.ref}: ${entries.length} entradas${api.mode === "mock" ? " (simulado, no es el remoto)." : "."}` };
   }
 });
 
 registerTool({
   id: "github.read_file",
   name: "GitHub: leer un archivo",
-  description: "Lee el contenido de un archivo del repositorio.",
+  description: "Lee el contenido de un archivo del repositorio. Si la sala tiene un solo repo habilitado, podés omitir repo.",
   category: "github",
   risk: "read",
   secrets,
-  input: z.object({ repo: repoName, path: repoPath, ref: z.string().max(200).optional() }),
+  input: z.object({ repo: repoName.optional(), path: repoPath, ref: z.string().max(200).optional() }),
   async handler(input, ctx) {
-    allowedRepo(ctx, input.repo);
+    const repo = requireRepo(ctx, input.repo);
     const api = await githubFor(ctx);
-    const file = await api.file(input.repo, input.path, input.ref);
-    if (!file) throw badRequest("file_not_found", `No existe ${input.path} en ${input.repo}.`);
+    const file = await api.file(repo, input.path, input.ref);
+    if (!file) throw badRequest("file_not_found", `No existe ${input.path} en ${repo}.`);
     return { data: { ...file, content: file.content.slice(0, 100_000), truncated: file.content.length > 100_000, mode: api.mode }, summary: `Leí ${input.path} (${file.size} bytes).` };
   }
 });
@@ -72,14 +85,14 @@ registerTool({
   defaultEnabled: true,
   defaultRequiresApproval: false,
   secrets,
-  input: z.object({ repo: repoName, branch: branchName.optional(), title: z.string().max(200).optional(), from: branchName.optional() }),
+  input: z.object({ repo: repoName.optional(), branch: branchName.optional(), title: z.string().max(200).optional(), from: branchName.optional() }),
   async handler(input, ctx) {
-    allowedRepo(ctx, input.repo);
+    const repo = requireRepo(ctx, input.repo);
     const branch = input.branch ?? `feat/${slugify(input.title ?? "cambio").slice(0, 50) || "cambio"}`;
     notProtected(branch);
     const api = await githubFor(ctx);
-    const result = await api.createBranch(input.repo, branch, input.from);
-    return { data: { ...result, repo: input.repo, mode: api.mode }, summary: `${result.created ? "Creé" : "Reutilicé"} la rama ${branch} desde ${result.from}.` };
+    const result = await api.createBranch(repo, branch, input.from);
+    return { data: { ...result, repo, mode: api.mode }, summary: `${result.created ? "Creé" : "Reutilicé"} la rama ${branch} desde ${result.from}.` };
   }
 });
 
@@ -92,14 +105,14 @@ registerTool({
   defaultEnabled: true,
   defaultRequiresApproval: false,
   secrets,
-  input: z.object({ repo: repoName, branch: branchName, message: z.string().trim().min(1).max(2000), files: z.array(fileChange).min(1).max(100) }),
+  input: z.object({ repo: repoName.optional(), branch: branchName, message: z.string().trim().min(1).max(2000), files: z.array(fileChange).min(1).max(100) }),
   async handler(input, ctx) {
-    allowedRepo(ctx, input.repo);
+    const repo = requireRepo(ctx, input.repo);
     notProtected(input.branch);
     const api = await githubFor(ctx);
-    const commit = await api.commitFiles(input.repo, input.branch, input.files, input.message, ctx.idempotencyKey);
+    const commit = await api.commitFiles(repo, input.branch, input.files, input.message, ctx.idempotencyKey);
     return {
-      data: { ...commit, repo: input.repo, branch: input.branch, commits: [{ sha: commit.sha, message: input.message }], mode: api.mode },
+      data: { ...commit, repo, branch: input.branch, commits: [{ sha: commit.sha, message: input.message }], mode: api.mode },
       summary: `Commit ${commit.sha.slice(0, 7)} en ${input.branch} con ${commit.files.length} archivo(s).`
     };
   }
@@ -115,13 +128,13 @@ registerTool({
   defaultRequiresApproval: false,
   secrets,
   input: z.object({
-    repo: repoName, head: branchName, base: branchName.optional(), title: z.string().trim().min(1).max(256),
+    repo: repoName.optional(), head: branchName, base: branchName.optional(), title: z.string().trim().min(1).max(256),
     body: z.string().max(60_000).default(""), draft: z.boolean().optional()
   }),
   async handler(input, ctx) {
-    allowedRepo(ctx, input.repo);
+    const repo = requireRepo(ctx, input.repo);
     const api = await githubFor(ctx);
-    const pr = await api.openPr(input.repo, input);
+    const pr = await api.openPr(repo, input);
     return {
       data: { ...pr, pr: { number: pr.number, url: pr.url, state: pr.state }, mode: api.mode },
       summary: `${pr.created ? "Abrí" : "Ya estaba abierto"} el PR #${pr.number}: ${pr.url}`
@@ -136,11 +149,11 @@ registerTool({
   category: "github",
   risk: "read",
   secrets,
-  input: z.object({ repo: repoName, ref: z.string().min(1).max(200) }),
+  input: z.object({ repo: repoName.optional(), ref: z.string().min(1).max(200) }),
   async handler(input, ctx) {
-    allowedRepo(ctx, input.repo);
+    const repo = requireRepo(ctx, input.repo);
     const api = await githubFor(ctx);
-    const checks = await api.checks(input.repo, input.ref);
+    const checks = await api.checks(repo, input.ref);
     return { data: { ...checks, mode: api.mode }, summary: `CI de ${input.ref}: ${checks.status} (${checks.checks.length} checks).` };
   }
 });
@@ -154,11 +167,11 @@ registerTool({
   defaultEnabled: true,
   defaultRequiresApproval: false,
   secrets,
-  input: z.object({ repo: repoName, number: z.number().int().min(1), body: z.string().trim().min(1).max(60_000) }),
+  input: z.object({ repo: repoName.optional(), number: z.number().int().min(1), body: z.string().trim().min(1).max(60_000) }),
   async handler(input, ctx) {
-    allowedRepo(ctx, input.repo);
+    const repo = requireRepo(ctx, input.repo);
     const api = await githubFor(ctx);
-    const comment = await api.comment(input.repo, input.number, input.body, ctx.idempotencyKey);
+    const comment = await api.comment(repo, input.number, input.body, ctx.idempotencyKey);
     return { data: { ...comment, mode: api.mode }, summary: `Comenté en el PR #${input.number}.` };
   }
 });
@@ -172,17 +185,17 @@ registerTool({
   defaultEnabled: true,
   defaultRequiresApproval: true,
   secrets,
-  input: z.object({ repo: repoName, number: z.number().int().min(1), method: z.enum(["merge", "squash", "rebase"]).default("squash") }),
+  input: z.object({ repo: repoName.optional(), number: z.number().int().min(1), method: z.enum(["merge", "squash", "rebase"]).default("squash") }),
   async handler(input, ctx) {
-    allowedRepo(ctx, input.repo);
+    const repo = requireRepo(ctx, input.repo);
     const { approvedBy } = await requireHumanApproval(ctx, "Fusionar un pull request");
     const api = await githubFor(ctx);
-    const pr = await api.pull(input.repo, input.number);
+    const pr = await api.pull(repo, input.number);
     if (pr.state === "open") {
-      const checks = await api.checks(input.repo, pr.head);
+      const checks = await api.checks(repo, pr.head);
       if (checks.status !== "success") throw badRequest("checks_failing", `El CI del PR #${input.number} está en ${checks.status}: no se fusiona.`);
     }
-    const result = await api.merge(input.repo, input.number, input.method);
+    const result = await api.merge(repo, input.number, input.method);
     return {
       data: { ...result, pr: { number: result.pr.number, url: result.pr.url, state: result.pr.state, mergedSha: result.sha }, approvedBy, mode: api.mode },
       summary: `Fusioné el PR #${input.number} (${result.sha.slice(0, 7)}).`

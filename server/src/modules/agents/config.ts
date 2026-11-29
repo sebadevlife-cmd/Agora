@@ -117,7 +117,10 @@ export function templateFor(agent: { role: string }, templateKey: string | null)
 
 // --- Configuración efectiva -------------------------------------------------
 
-export const CORE_TOOL_IDS = ["artifact.read", "artifact.propose_revision", "room.post_message", "knowledge.search"];
+export const CORE_TOOL_IDS = [
+  "artifact.read", "artifact.propose_revision", "room.post_message", "knowledge.search",
+  "memory.list", "memory.read", "memory.write", "timer.arm", "session.deliver"
+];
 
 export const DEFAULT_METHODOLOGY: Methodology = {
   name: "Método Ágora",

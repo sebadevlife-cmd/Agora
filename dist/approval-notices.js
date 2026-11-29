@@ -69,12 +69,22 @@
       await refresh();
     }
   }
+  function review(item) {
+    if (dialog.open) dialog.close();
+    document.dispatchEvent(new CustomEvent('agora-open-decision', { detail: {
+      roomId: item.roomId,
+      title: item.title,
+      message: item.message,
+      at: item.startedAt
+    }}));
+  }
   function actionsFor(parent, item) {
+    const actions = element(parent, 'div', '', 'ag-actions');
+    button(actions, 'Revisar', () => review(item));
     if (!item.canDecide) {
       element(parent, 'small', 'Pendiente de una persona autorizada en esta sala.');
       return;
     }
-    const actions = element(parent, 'div', '', 'ag-actions');
     button(actions, 'Denegar', () => decide(item, 'reject')).disabled = deciding;
     button(actions, 'Aprobar', () => decide(item, 'approve'), true).disabled = deciding;
   }
