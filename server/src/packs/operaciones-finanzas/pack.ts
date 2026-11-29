@@ -97,6 +97,7 @@ Cerramos cada mes con presupuesto contra real y desvíos explicados, proyectamos
       deliverables: ["Pedido de compra (purchase_request)."],
       approvalRules: ["Nadie aprueba su propia compra.", "Sobre el límite del responsable se exigen al menos dos personas distintas.", "Los niveles Finanzas y Dirección los aprueba el owner de la sala."],
       slots: [{ title: "Proveedores homologados", hint: "Lista de proveedores con condiciones y contacto." }],
+      knowledge: [{ title: "Criterios de trabajo", content: "Compará precio total, plazo y alcance sobre la misma base. Documentá diferencias y supuestos antes de recomendar una compra." }],
       toolIds: ["purchasing.register_request", "purchasing.verify_approvals", "purchasing.close_request"],
       routing: { keywords: ["compra", "proveedor", "pedido", "suscripcion", "licencia", "gasto"], artifactTypes: ["purchase_request"] },
       taskHint: "Pedidos de compra, proveedores, suscripciones y gasto pequeño.",

@@ -3,7 +3,8 @@ import type { ModelRequest, RulesHints } from "../agents/models/types.ts";
 import { Pseudonymizer } from "../agents/pii.ts";
 import type { Runtime } from "../jobs/runtime.ts";
 import { adapterFor, streamChat } from "./adapters/index.ts";
-import { costUsd } from "./catalog.ts";
+import { connectionInventory } from "./availability.ts";
+import { costUsd, guessModel } from "./catalog.ts";
 import { connectionReady, listProviderRows, orgConnections } from "./connections.ts";
 import { LlmError } from "./errors.ts";
 import { getKind } from "./kinds.ts";
@@ -18,6 +19,9 @@ import {
 export type Candidate =
   | { type: "conn"; ref: string; conn: Connection; model: string; info: OrgModel; free: boolean }
   | { type: "legacy"; ref: string; provider: ModelProvider; model: string; free: boolean };
+
+type ConnectedCandidate = Extract<Candidate, { type: "conn" }>;
+type ModelNeeds = { tools: boolean; vision: boolean; json: boolean; localOnly: boolean; budget: BudgetState | null };
 
 export interface Skipped {
   ref: string;
@@ -65,6 +69,8 @@ export interface CallScope {
 export interface CompleteInput extends CallScope {
   /** Cadena ya expandida (primaria + fallbacks); ver routing.selectChain. */
   refs: string[];
+  /** Conserva el modelo que respondió en el turno previo del mismo trabajo. */
+  preferredRef?: string;
   request: Omit<ChatRequest, "model">;
   /** Datos estructurados para el proveedor "rules". */
   hints?: RulesHints;
@@ -137,9 +143,14 @@ export function resolveRef(ref: string, res: Resolution): Candidate | Skipped {
 
 const isSkipped = (value: Candidate | Skipped): value is Skipped => "reason" in value;
 
+function connectionRestriction(conn: Connection, needs: ModelNeeds): Skipped["reason"] | undefined {
+  if (!conn.enabled) return "disabled";
+  if (!connectionReady(conn)) return "no_credentials";
+  if (needs.localOnly && conn.locality === "cloud") return "residency";
+}
+
 export function filterCandidates(
-  refs: string[], res: Resolution,
-  needs: { tools: boolean; vision: boolean; json: boolean; localOnly: boolean; budget: BudgetState | null }
+  refs: string[], res: Resolution, needs: ModelNeeds
 ): { candidates: Candidate[]; skipped: Skipped[] } {
   const candidates: Candidate[] = [];
   const skipped: Skipped[] = [];
@@ -152,9 +163,9 @@ export function filterCandidates(
     const skip = (reason: Skipped["reason"]) => skipped.push({ ref, reason });
     if (resolved.type === "conn") {
       const { conn, info } = resolved;
-      if (!conn.enabled || !info.enabled) { skip("disabled"); continue; }
-      if (!connectionReady(conn)) { skip("no_credentials"); continue; }
-      if (needs.localOnly && conn.locality === "cloud") { skip("residency"); continue; }
+      const restriction = connectionRestriction(conn, needs);
+      if (restriction) { skip(restriction); continue; }
+      if (!info.enabled) { skip("disabled"); continue; }
       if ((needs.tools && !info.capabilities.tools) || (needs.vision && !info.capabilities.vision) || info.type === "embedding") { skip("capability"); continue; }
     } else {
       if (!resolved.provider.available(res.env)) { skip("unavailable"); continue; }
@@ -164,6 +175,46 @@ export function filterCandidates(
     candidates.push(resolved);
   }
   return { candidates, skipped };
+}
+
+function modelFit(info: OrgModel, task: TaskType, preferred: boolean): number {
+  const context = Math.log2(Math.max(4_096, info.contextWindow ?? 4_096) / 4_096);
+  const reasoning = info.capabilities.reasoning ? 4 : 0;
+  const fast = /(^|[ /.-])(flash|mini|lite|turbo|haiku|instant|nano)([ /.-]|$)/i.test(info.id) ? 4 : 0;
+  const base = (preferred ? 2 : 0) + (info.verified || info.source === "override" ? 2 : 0);
+  switch (task) {
+    case "technical": return base + reasoning + context / 2 + (/codex|coder|codestral|(^|[-/])code([-.]|$)/i.test(info.id) ? 8 : 0);
+    case "analysis": return base + reasoning * 2 + context;
+    case "summarization": return base + context * 2 + fast / 2;
+    case "creative": return base + (info.capabilities.vision ? 4 : 0) + context / 2;
+    case "voice": return base + fast + (info.capabilities.streaming ? 2 : 0);
+    default: return base + fast / 2 + context / 2;
+  }
+}
+
+async function automaticCandidates(runtime: Runtime, res: Resolution, needs: ModelNeeds, task: TaskType) {
+  const groups = await Promise.all(res.conns.filter(conn => !connectionRestriction(conn, needs)).map(async conn => {
+    const inventory = await connectionInventory(runtime, conn);
+    return inventory.models.flatMap(found => {
+      const known = findModel(res.catalog, conn.kind, found.id);
+      const isCustom = known.source === "override" || known.source === "custom" && res.catalog.includes(known);
+      const embedding = found.capabilities?.embeddings || guessModel(conn.kind, found.id).type === "embedding";
+      const info = {
+        ...known,
+        type: !isCustom && embedding ? "embedding" as const : known.type,
+        contextWindow: isCustom ? known.contextWindow : found.contextWindow ?? known.contextWindow,
+        capabilities: isCustom ? known.capabilities : { ...known.capabilities, ...found.capabilities }
+      };
+      const free = conn.locality !== "cloud" || (info.pricing.input === 0 && info.pricing.output === 0);
+      if (!info.enabled || info.deprecated || info.type !== "chat" ||
+          /(^|[ /._-])(rerank|tts|whisper|moderation|transcribe|image-generation)([ /._-]|$)/i.test(found.id) ||
+          (needs.tools && !info.capabilities.tools) || (needs.vision && !info.capabilities.vision) ||
+          (needs.json && !info.capabilities.json) || (needs.budget?.hard && !free)) return [];
+      const candidate: ConnectedCandidate = { type: "conn", ref: `${conn.id}/${found.id}`, conn, model: found.id, info, free };
+      return [{ candidate, score: modelFit(info, task, found.id === (conn.defaults.model ?? getKind(conn.kind)?.defaultModel)) }];
+    }).sort((a, b) => b.score - a.score || a.candidate.model.localeCompare(b.candidate.model)).slice(0, 3);
+  }));
+  return groups.flat().sort((a, b) => b.score - a.score).map(({ candidate }) => candidate);
 }
 
 // --- Seudonimización selectiva -----------------------------------------------------
@@ -306,21 +357,41 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
     localOnly,
     budget
   };
-  const { candidates, skipped } = filterCandidates(input.refs, res, needs);
-  const requested = input.refs[0] ?? "rules";
-  if (!candidates.length) {
-    if (budget.block) {
+  const refs = input.refs.map(ref => ref.trim());
+  const automatic = refs.includes("auto")
+    ? await automaticCandidates(runtime, res, needs, input.taskType ?? "general") : [];
+  const { candidates, skipped } = filterCandidates(refs.filter(ref => ref !== "auto"), res, needs);
+  const byRef = new Map(candidates.map(candidate => [candidate.ref, candidate]));
+  const ordered = refs.flatMap(ref => ref === "auto" ? automatic : byRef.has(ref) ? [byRef.get(ref)!] : []);
+  const seen = new Set<string>();
+  const unique = ordered.filter(candidate => {
+    const key = candidate.type === "conn" ? `${candidate.conn.id}/${candidate.model}` : candidate.ref;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const requested = refs[0] === "auto" ? automatic[0]?.ref ?? "auto" : refs[0] ?? "rules";
+  if (!unique.length) {
+    if (budget.block || (budget.hard && refs.includes("auto"))) {
       throw new LlmError("budget");
     }
-    candidates.push({ type: "legacy", ref: "rules", provider: rulesProvider, model: "rules", free: true });
+    if (refs.includes("auto")) throw new LlmError("no_model");
+    unique.push({ type: "legacy", ref: "rules", provider: rulesProvider, model: "rules", free: true });
   }
+  const preferredIndex = unique.findIndex(candidate => candidate.ref === input.preferredRef);
+  if (preferredIndex > 0) unique.unshift(unique.splice(preferredIndex, 1)[0]!);
   const pseudonymizer = input.pseudonymizer ?? new Pseudonymizer();
   const attempts: Attempt[] = [];
   let lastError: LlmError | null = null;
   let lastRetryable: LlmError | null = null;
 
-  for (const [index, candidate] of candidates.entries()) {
+  const failedConnections = new Set<string>();
+  for (const [index, candidate] of unique.entries()) {
     const info = providerInfo(candidate);
+    if (failedConnections.has(info.id)) {
+      skipped.push({ ref: candidate.ref, reason: "unavailable" });
+      continue;
+    }
     const usePii = needsPseudonymization(candidate, res.routing, Boolean(input.forcePseudonymization), runtime.env);
     const pii = usePii ? pseudonymizer : null;
     const request: ChatRequest = { ...input.request, model: candidate.model };
@@ -358,6 +429,7 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
       });
       runtime.log.warn({ provider: info.id, model: candidate.model, kind: error.kind }, "El proveedor de modelos falló; probamos el siguiente.");
       lastError = error;
+      if (candidate.type === "conn" && ["auth", "provider_quota"].includes(error.kind)) failedConnections.add(info.id);
       if (error.retryable) lastRetryable = error;
     }
   }

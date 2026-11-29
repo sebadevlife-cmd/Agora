@@ -22,6 +22,8 @@ Handoff del 2026-11-28. El snapshot recuperable de todo el árbol (incluido lo i
 
 ## Falta del plan
 
+- Internacionalizar la interfaz con inglés (`en`), español neutro (`es`) y español argentino (`es-AR`). Extraer las cadenas a catálogos y localizar fechas y números. Mantener en inglés las etiquetas de producto del menú de sala, como Soul, Meet, Workflows, Tools, Agents y Drive, y el estado Live.
+
 - Renderers de packs en la mesa (`dist/`).
 - Terminar de verdad el worker de voz LiveKit, si sigue en WIP: STT/TTS contra un servidor real, scribe, entrada del especialista, consentimiento y webhooks.
 - Semilla del scheduler con los crons legados, si quedó incompleta (`server/src/modules/schedules`).

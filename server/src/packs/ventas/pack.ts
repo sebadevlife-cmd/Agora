@@ -104,6 +104,7 @@ Calificamos con un marco explícito (BANT o MEDDIC, según el tipo de venta), ma
       deliverables: ["Secuencia de prospección (outreach_sequence)."],
       approvalRules: ["El copy de la secuencia lo aprueba una persona.", "El lanzamiento de envíos es una publicación externa y requiere aprobación propia."],
       slots: [{ title: "Mensajes que funcionaron", hint: "Pegá ejemplos con su tasa de respuesta." }],
+      knowledge: [{ title: "Criterios de trabajo", content: "Separá señales verificables de hipótesis. Antes de preparar un contacto, revisá la duplicación en CRM y registrá la fuente de cada señal." }],
       toolIds: ["crm.search_leads", "crm.get_lead", "sales.draft_sequence", "outreach.send_sequence"],
       routing: { keywords: ["prospeccion", "outbound", "secuencia", "cadencia", "linkedin", "sdr", "reunion"], artifactTypes: ["outreach_sequence"] },
       taskHint: "Prospección outbound, listas de cuentas, secuencias de contacto y mensajes de primer contacto.",
@@ -224,7 +225,7 @@ Calificamos con un marco explícito (BANT o MEDDIC, según el tipo de venta), ma
       definition: {
         key: "lead_quality_daily",
         name: "Calidad País de leads (diaria)",
-        description: "Mide la calidad de los leads del CRM por país, guarda el informe y avisa si algún país queda bajo el mínimo.",
+        description: "Mide la calidad de los leads del CRM por país, guarda el informe y pide revisar las alertas antes de comunicarlas.",
         category: "ventas",
         version: 1,
         inputs: {
@@ -242,6 +243,10 @@ Calificamos con un marco explícito (BANT o MEDDIC, según el tipo de venta), ma
             args: { date: "{{ run.inputs.date }}", quality: "{{ steps.medir.output.data.quality }}", alerts: "{{ steps.medir.output.data.alerts }}", minQuality: "{{ run.inputs.minQuality }}" }
           },
           { id: "hay_alertas", type: "condition", name: "¿Hay alertas?", when: { path: "vars.alertas", op: "gt", value: 0 }, then: "next", else: "aviso_ok" },
+          {
+            id: "revisar_alertas", type: "human_approval", name: "Revisar alertas de calidad",
+            approverRoles: ["owner", "editor"]
+          },
           {
             id: "aviso_alerta", type: "tool_call", name: "Avisar alertas", role: GESTOR, tool: "room.post_message",
             args: { text: "{{ steps.informe.output.data.markdown }}" }

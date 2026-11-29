@@ -6,6 +6,7 @@ import type { ModuleContext } from "../../lib/module.ts";
 import type { StoredEvent } from "../../lib/outbox.ts";
 import { samePrincipal, type Principal } from "../../lib/principal.ts";
 import { RoomEvents } from "../rooms/events.ts";
+import { trackRoomReader } from "./presence.ts";
 import { buildSnapshot, planResume, type RoomSnapshot } from "./service.ts";
 
 const roomParams = z.object({ roomId: z.string() });
@@ -59,11 +60,13 @@ export async function eventRoutes(api: FastifyInstance, { db, config, dispatcher
     res.write("retry: 3000\n\n");
     if (snapshot) res.write(frame(snapshot.cursor, "snapshot", snapshot));
 
+    const untrack = actor.principal.type === "human" ? trackRoomReader(db, roomId, actor.principal.id) : undefined;
     let closed = false;
     const close = () => {
       if (closed) return;
       closed = true;
       clearInterval(heartbeat);
+      untrack?.();
       unsubscribe();
       openStreams.delete(close);
       res.end();

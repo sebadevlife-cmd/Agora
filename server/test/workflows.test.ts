@@ -104,6 +104,9 @@ describe("ejecución de flujos", () => {
     expect(run.status).toBe("waiting");
     expect(run.vars).toEqual({ version: "v1.3", resumen: "Actualicé el color. Ya podés ver la versión v1.3 en la mesa de trabajo." });
     expect(run.steps[1]).toMatchObject({ id: "aprobacion", status: "waiting", input: { message: "Revisá la propuesta (v1.3) y aprobala para cerrar el ciclo." } });
+    expect((await seba.get("/workflow-decisions")).json().decisions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ runId, roomId: forma, stepId: "aprobacion", canDecide: true, message: run.steps[1].input.message })
+    ]));
     const agentId = run.steps[0].agentId as string;
 
     // Reinicio con el paso esperando: la aprobación se toma en la instancia nueva.
@@ -114,6 +117,7 @@ describe("ejecución de flujos", () => {
     expect(approved.statusCode).toBe(200);
     expect(approved.json().run.steps[1]).toMatchObject({ status: "succeeded", output: { approved: true, comment: "Va" }, decidedBy: { type: "human" } });
     expect(approved.json().run.steps[2]).toMatchObject({ id: "aviso", status: "running" });
+    expect((await julia.get("/workflow-decisions")).json().decisions.some((item: { runId: string }) => item.runId === runId)).toBe(false);
     expect((await julia.post(`/rooms/${forma}/runs/${runId}/steps/aprobacion/approve`)).statusCode).toBe(409);
 
     // Otro reinicio antes de que el worker tome el aviso: el trabajo encolado sobrevive.

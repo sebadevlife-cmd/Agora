@@ -30,6 +30,24 @@ registerJobHandler(AGENT_REPLY_JOB, {
     const [row] = await runtime.db.query<MessageRow>("SELECT * FROM message WHERE id = $1 AND room_id = $2", [messageId, job.room_id]);
     if (!row) return { skipped: "message_not_found" };
     const message = toMessageDto(row);
+    if (job.payload.spontaneous === true) {
+      const turn = await ctx.memo("conversation-turn", async () => {
+        const [state] = await runtime.db.query<{ continued: boolean; busy: boolean; recent: boolean }>(
+          `SELECT
+             EXISTS (SELECT 1 FROM message
+                       WHERE room_id = $1 AND author_type = 'human' AND seq > $2::bigint) AS continued,
+             EXISTS (SELECT 1 FROM job
+                       WHERE room_id = $1 AND kind = 'agent.reply' AND status = 'running'
+                         AND (created_at, id) < ($3::timestamptz, $4::uuid)) AS busy,
+             EXISTS (SELECT 1 FROM job
+                       WHERE room_id = $1 AND agent_id = $5 AND kind = 'agent.reply' AND status = 'succeeded'
+                         AND result->>'skipped' IS NULL AND finished_at > now() - interval '15 seconds') AS recent`,
+          [job.room_id, message.seq, job.created_at, job.id, job.agent_id]
+        );
+        return { giveWay: !message.attachments.length && Boolean(state?.continued || state?.busy || (job.payload.group === true && state?.recent)) };
+      });
+      if (turn.giveWay) return { skipped: "conversation_turn" };
+    }
     return runAgent(runtime, ctx, {
       orgId: job.org_id, roomId: job.room_id!, agentId: job.agent_id!, instruction: message.text, sourceMessage: message
     });

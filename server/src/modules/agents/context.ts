@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { RoomRole, RoomRow } from "../../lib/access.ts";
 import type { Db } from "../../lib/db.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
@@ -60,6 +61,45 @@ export async function buildContext(input: ContextInput): Promise<ContextSection[
 const fold = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 const words = (text: string) => new Set(fold(text).split(/[^a-z0-9ñ]+/).filter((word) => word.length > 2));
 
+function revisionDiff(before: Record<string, unknown>, after: Record<string, unknown>): string {
+  const lines: string[] = [];
+  const maxLines = 24;
+  const format = (value: unknown) => {
+    const json = JSON.stringify(value);
+    return json.length > 700 ? json.slice(0, 700) + "…" : json;
+  };
+  const object = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  function diff(previous: unknown, current: unknown, path: string, depth: number): void {
+    if (lines.length >= maxLines || isDeepStrictEqual(previous, current)) return;
+    if (object(previous) && object(current) && depth < 8) {
+      for (const key of new Set([...Object.keys(previous), ...Object.keys(current)])) {
+        diff(Object.hasOwn(previous, key) ? previous[key] : undefined,
+          Object.hasOwn(current, key) ? current[key] : undefined, `${path}[${format(key)}]`, depth + 1);
+        if (lines.length >= maxLines) break;
+      }
+    } else if (Array.isArray(previous) && Array.isArray(current)) {
+      // Acotar el delta a su tramo editado evita que una inserción desplace todo el listado.
+      let start = 0;
+      let endBefore = previous.length;
+      let endAfter = current.length;
+      while (start < Math.min(endBefore, endAfter) && isDeepStrictEqual(previous[start], current[start])) start++;
+      while (endBefore > start && endAfter > start && isDeepStrictEqual(previous[endBefore - 1], current[endAfter - 1])) {
+        endBefore--;
+        endAfter--;
+      }
+      for (let i = start; i < endBefore && lines.length < maxLines; i++) lines.push(`- ${path}[${i}] ${format(previous[i])}`);
+      for (let i = start; i < endAfter && lines.length < maxLines; i++) lines.push(`+ ${path}[${i}] ${format(current[i])}`);
+    } else {
+      if (previous !== undefined) lines.push(`- ${path} ${format(previous)}`);
+      if (current !== undefined && lines.length < maxLines) lines.push(`+ ${path} ${format(current)}`);
+    }
+  }
+  diff(before, after, "$", 0);
+  if (lines.length >= maxLines) lines.push("Mostramos los primeros 24 cambios. Consultá el contenido vigente para ver el resto.");
+  return lines.join("\n") || "No hay cambios en el contenido.";
+}
+
 /** Búsqueda simple por palabras clave sobre el conocimiento del agente. */
 export function searchKnowledge(items: readonly KnowledgeItem[], query: string, limit = 5) {
   const terms = words(query);
@@ -102,11 +142,17 @@ registerContextProvider({
     const [artifact] = await artifacts.listArtifacts(db, actor, room.id);
     if (!artifact) return { key: "artifact", title: "Mesa de trabajo", content: "La sala todavía no tiene una pieza.", data: null };
     const revision = artifact.currentRevision;
+    const parent = revision?.parentRevisionId
+      ? await artifacts.getRevision(db, actor, room.id, artifact.id, revision.parentRevisionId)
+      : null;
+    const changes = parent && revision
+      ? `\nCambios de ${parent.label} a ${revision.label} (− antes, + ahora):\n${revisionDiff(parent.content, revision.content)}`
+      : "";
     return {
       key: "artifact",
       title: "Pieza en la mesa de trabajo",
       content: `«${artifact.title}» (${artifact.type}), versión vigente ${revision?.label ?? "—"} (id ${revision?.id ?? "—"}).\n` +
-        `Contenido: ${JSON.stringify(revision?.content ?? {})}`,
+        changes + `\nContenido vigente: ${JSON.stringify(revision?.content ?? {})}`,
       data: {
         id: artifact.id,
         type: artifact.type,

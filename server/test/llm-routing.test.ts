@@ -2,6 +2,7 @@ import type { ServerResponse } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { triggerOf } from "../src/modules/agents/module.ts";
 import { runtimeOf, type Runtime } from "../src/modules/jobs/runtime.ts";
+import { complete } from "../src/modules/llm/gateway.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
 import { json, mockServer, sse, type MockRequest, type MockServer } from "./llm-mock.ts";
 import { client, type RuntimeClient } from "./runtime-support.ts";
@@ -240,6 +241,16 @@ describe("gateway en el runtime de agentes", () => {
     expect(ok!.fallback_index).toBe(1);
   });
 
+  it("conserva el respaldo durante el turno posterior a una herramienta", async () => {
+    const before = chatRequests(limited).length;
+    await say("Teo, avisá en la sala que la reunión es a las 10");
+    expect(await lastJob()).toMatchObject({
+      status: "succeeded",
+      result: { model: "nube-1", text: "Listo, avisé en la sala.", fallbackFrom: "Nube Limitada/m1" }
+    });
+    expect(chatRequests(limited)).toHaveLength(before + 1);
+  });
+
   it("si toda la cadena falla con 429, el trabajo se reintenta respetando retry-after", async () => {
     await routing({ agents: { [teo]: { default: "Nube Limitada/m1" } } });
     await t.db.query("UPDATE job SET status = 'succeeded' WHERE status IN ('queued', 'running')");
@@ -325,4 +336,45 @@ describe("presupuestos y uso", () => {
     expect(secrets).not.toContain("llm-nube-limitada");
     expect(secrets).toContain("llm-nube-mock");
   });
+  it("elige según la especialidad sin configurar al agente y usa otra conexión cuando falla la primera", async () => {
+    let limitedNow = false;
+    const coding = await mockServer((req, res) => {
+      if (req.path === "/v1/models") return json(res, 200, { data: [{ id: "especialista-coder" }] });
+      if (limitedNow) return json(res, 429, { error: { message: "Rate limit" } });
+      return answer(req, res, "Respuesta del modelo técnico.");
+    });
+    try {
+      const created = await seba.post("/model-providers", { kind: "openai_compatible", name: "Modelo técnico", baseUrl: `${coding.url}/v1` });
+      expect(created.statusCode).toBe(201);
+      const id = created.json().provider.id;
+      try {
+        expect((await seba.put(`/rooms/${web}/agents/${teo}/config`, { model: null })).statusCode).toBe(200);
+        await routing({ defaultModel: "auto" });
+        await say("Teo, ¿cómo organizarías el código?");
+        expect((await lastJob()).result).toMatchObject({ model: "especialista-coder", fallbackFrom: null });
+
+        const summary = await complete(rt, {
+          orgId: t.seed.orgId, taskType: "summarization", refs: ["auto"],
+          request: { messages: [{ role: "user", content: "Resumí esta nota." }] }
+        });
+        expect(summary.model).not.toBe("especialista-coder");
+
+        limitedNow = true;
+        await say("Teo, ¿cómo organizarías las pruebas?");
+        expect(await lastJob()).toMatchObject({
+          status: "succeeded",
+          result: { fallbackFrom: `${id}/especialista-coder` }
+        });
+        expect(coding.requests.filter(req => req.path === "/v1/models")).toHaveLength(1);
+        expect(chatRequests(coding)).toHaveLength(2);
+      } finally {
+        await seba.delete(`/model-providers/${id}`);
+        await routing({ defaultModel: "rules" });
+      }
+    } finally {
+      await coding.close();
+    }
+  });
+
+
 });

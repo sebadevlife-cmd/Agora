@@ -12,13 +12,17 @@
   <link rel="stylesheet" href="media.css">
   <link rel="stylesheet" href="surface.css">
   <link rel="stylesheet" href="meet.css">
+  <link rel="stylesheet" href="chat-background.css">
   <script src="model.js" defer></script>
   <script src="api.js" defer></script>
   <script src="media.js" defer></script>
   <script src="dialogs.js" defer></script>
   <script src="vendor/livekit-client.umd.js" defer></script>
   <script src="meet-call.js" defer></script>
+  <script src="workspace.js" defer></script>
   <script src="surface.js" defer></script>
+  <script src="admin.js" defer></script>
+  <script src="approval-notices.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -36,22 +40,21 @@
     </aside>
     <button class="scrim" data-act="menu" aria-label="Cerrar navegación"></button>
     <main class="main">
-      <div class="topbar"><button class="ib menu-toggle" data-act="menu" aria-label="Abrir navegación" data-icon="panel-left"></button><div class="breadcrumbs"><span data-icon="panels-top-left"></span><span>Espacio de trabajo</span><i>/</i><span id="crumb-kind">Proyectos</span><i>/</i><b id="crumb-name">Lanzamiento Forma</b></div><nav id="room-menu" class="room-menu" aria-label="Herramientas de la sala"></nav><button class="demo" id="mode-pill" data-act="about"><span class="demo-dot"></span>Demo local</button></div>
-      <header class="room-header">
-        <div id="room-emblem" class="room-emblem"></div><div class="room-heading"><div class="title-row"><h1 id="room-title">Lanzamiento Forma</h1><span id="room-type" class="kind-label">Proyecto</span></div><p id="room-description"></p></div>
-        <div class="team-tools"><button class="avatar-stack" data-act="members" id="team-stack" aria-label="Ver participantes"></button><button class="invite" data-act="members"><span data-icon="user-round-plus"></span><span>Invitar</span></button></div>
-      </header>
+      <header class="topbar compact-room"><button class="ib menu-toggle" data-act="menu" aria-label="Abrir navegación" data-icon="panel-left"></button><h1 id="room-title">Lanzamiento Forma</h1><nav id="room-menu" class="room-menu" aria-label="Herramientas de la sala"></nav><button class="demo" id="mode-pill" data-act="about"><span class="demo-dot"></span>Demo local</button><div class="team-tools"><button class="avatar-stack" data-act="members" id="team-stack" aria-label="Ver participantes"></button><button class="invite" data-act="members"><span data-icon="user-round-plus"></span><span>Invitar</span></button></div></header>
       <div class="body-panes">
         <section class="chat" aria-label="Conversación de la sala">
           <div class="chat-tabs" aria-label="Contenido de la sala"><button id="tab-chat" data-act="chat"><span data-icon="message-square"></span>Conversación</button><button id="tab-files" data-act="files"><span data-icon="paperclip"></span>Archivos</button><button id="tab-work" class="mobile-work" data-act="work"><span data-icon="panels-top-left"></span>Mesa</button></div>
-          <div id="messages" class="messages"></div>
+          <div class="chat-history">
+            <div class="chat-glass" aria-hidden="true"><span></span><span></span></div>
+            <div id="messages" class="messages"></div>
+          </div>
           <div id="composer-region" class="composer-region">
             <div id="draft-file"></div><div class="composer"><textarea id="input" aria-label="Mensaje a la sala" placeholder="Escribí un mensaje al equipo…" rows="2"></textarea><div class="composer-toolbar"><button class="ib" data-act="attach" title="Adjuntar archivo" aria-label="Adjuntar archivo" data-icon="paperclip"></button><button class="ib mention" data-act="mention" title="Mencionar participante" aria-label="Mencionar participante">@</button><div id="mention-pop" class="mention-pop" hidden></div><button class="send" id="send" data-act="send" title="Enviar mensaje" aria-label="Enviar mensaje"><span data-icon="arrow-up"></span></button></div></div>
             <div class="composer-hint"><span data-icon="corner-down-left"></span> para enviar <span class="hint-divider">/</span> Shift + Enter para una nueva línea</div>
           </div>
         </section>
         <aside class="work" aria-label="Mesa de trabajo" id="work">
-          <div class="work-heading"><span class="work-icon" data-icon="panels-top-left"></span><h2>Mesa de trabajo</h2><span class="live"><span></span>En vivo</span><button class="ib work-close" data-act="chat" aria-label="Ver conversación" data-icon="x"></button></div>
+          <div class="work-heading"><span class="work-icon" data-icon="panels-top-left"></span><h2>Mesa de trabajo</h2><span class="live"><span></span>Live</span><button class="ib work-close" data-act="chat" aria-label="Ver conversación" data-icon="x"></button></div>
           <div class="work-scroll" id="work-body"></div>
         </aside>
       </div>

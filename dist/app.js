@@ -2,6 +2,28 @@
   "use strict";
   const Api = window.AgoraApi;
   const $ = id => document.getElementById(id);
+  const motionPreferenceKey = "agora.reduceMotion";
+  let reduceMotion = false;
+  try { reduceMotion = localStorage.getItem(motionPreferenceKey) === "1"; } catch {}
+  $("app").classList.toggle("reduce-chat-motion", reduceMotion);
+
+  const roomLooks = new Map([
+    ["forma", [218, "drift"]], ["marketing", [25, "ribbons"]],
+    ["producto", [166, "pebbles"]], ["finanzas", [45, "canopy"]],
+    ["tecnologia", [191, "crossing"]], ["marca", [310, "petals"]],
+    ["web", [261, "rings"]]
+  ]);
+  const roomPatterns = ["drift", "ribbons", "pebbles", "canopy", "crossing", "petals", "rings"];
+  function applyRoomLook(room) {
+    const key = room.slug || room.id;
+    let hash = 2166136261;
+    for (const char of key) hash = Math.imul(hash ^ char.codePointAt(0), 16777619);
+    const seed = hash >>> 0;
+    const [hue, pattern] = roomLooks.get(key) ?? [seed % 360, roomPatterns[(seed >>> 9) % roomPatterns.length]];
+    const history = $("messages").parentElement;
+    history.style.setProperty("--chat-hue", hue);
+    history.dataset.pattern = pattern;
+  }
   const esc = value => String(value ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const icons = {
     "layers-3":'<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
@@ -65,6 +87,7 @@
   }
   let toastTimer;
   function toast(message) {
+    if (/余额不足|可用资源包|insufficient_quota/i.test(message)) message="La cuenta del proveedor agotó su saldo o cuota. Revisá la facturación o elegí otra conexión.";
     clearTimeout(toastTimer);$("toast").textContent=M?.lastSaveSucceeded===false?message+" · Cambios solo en esta sesión":message;
     toastTimer=setTimeout(()=>$("toast").textContent="",3700);
   }
@@ -87,6 +110,42 @@
   let tab = "chat", historyOpen = false;
   const drafts = new Map(), draftFiles = new Map(), jobs = new Map();
   const current = () => M.getRoom(state, roomId) || state.rooms[0];
+  const agentStatus = document.createElement("div");
+  agentStatus.setAttribute("role", "status");
+  let statusMarkup = "";
+  const absenceLines = ["se fue a tomar un café…", "se fue a tomar aire, ya vuelve…"];
+  const inferenceFailures = new Set(["llm_no_model", "llm_unavailable", "llm_auth", "llm_provider_quota", "llm_rate_limit", "llm_timeout", "llm_budget"]);
+
+  function renderAgentStatus() {
+    const byAgent = new Map();
+    const priority = job => job.writing ? 2 : job.absence ? 0 : 1;
+    for (const job of jobs.values()) {
+      if (job.roomId !== roomId) continue;
+      const prior = byAgent.get(job.agentId);
+      if (!prior || priority(job) > priority(prior)) byAgent.set(job.agentId, job);
+    }
+    const lines = [...byAgent.values()].map(job => {
+      const name = job.agentId ? M.people[job.agentId].name : "";
+      const action = job.absence || (job.writing ? "está escribiendo…" : "está pensando…");
+      return `<div class="feedback-line"${job.absence ? ' title="Inferencia no disponible"' : ""}>${icon("sparkles",14)}${esc((name || "El agente") + " " + action)}</div>`;
+    }).join("");
+    if (statusMarkup !== lines) {
+      statusMarkup = lines;
+      agentStatus.innerHTML = lines;
+    }
+    agentStatus.hidden = !lines;
+  }
+
+  function trackAgentJob(key, room, agentId, absence, expires = false) {
+    const job = { roomId: room, agentId, absence, writing: false };
+    jobs.set(key, job);
+    if (!expires) return;
+    setTimeout(() => {
+      if (jobs.get(key) !== job) return;
+      jobs.delete(key);
+      if (roomId === room) renderAgentStatus();
+    }, 45_000);
+  }
 
   function loginFlow() {
     return new Promise(resolve => {
@@ -128,18 +187,17 @@
   function renderPill(status=M.connection) {
     const pill=$("mode-pill");
     if(!live){pill.innerHTML='<span class="demo-dot"></span>Demo local';pill.setAttribute("aria-label","Demo local: los cambios se guardan en este navegador");return;}
-    const labels={live:"En vivo",connecting:"Conectando…",reconnecting:"Reconectando…",closed:"Sin conexión"};
-    pill.innerHTML=`<span class="demo-dot ${status==="live"?"":"is-"+esc(status)}"></span>${labels[status]||"En vivo"}`;
-    pill.setAttribute("aria-label","Estado de la conexión: "+(labels[status]||"En vivo"));
+    const labels={live:"Live",connecting:"Conectando…",reconnecting:"Reconectando…",closed:"Sin conexión"};
+    pill.innerHTML=`<span class="demo-dot ${status==="live"?"":"is-"+esc(status)}"></span>${labels[status]||"Live"}`;
+    pill.setAttribute("aria-label","Estado de la conexión: "+(labels[status]||"Live"));
   }
   function renderNav() {
     $("room-nav").innerHTML=[["department","Departamentos"],["project","Proyectos"]].map(([type,title])=>`<div class="nav-group"><div class="nav-label">${title}<button data-act="create-${type}" aria-label="Crear ${type==="project"?"proyecto":"departamento"}">${icon("plus",14)}</button></div>${state.rooms.filter(r=>r.kind===type).map(r=>`<button class="room-link${r.id===roomId?" current":""}" data-act="room" data-id="${esc(r.id)}"${r.id===roomId?' aria-current="page"':""}><span>${icon(r.kind==="project"?"hash":r.icon)}</span><span>${esc(r.name)}</span></button>`).join("")}</div>`).join("");
   }
   function renderHeader() {
     const r=current(),kind=r.kind==="project"?"Proyecto":"Departamento";
-    $("crumb-name").textContent=r.name;$("crumb-kind").textContent=kind+"s";$("room-type").textContent=kind;
-    $("room-title").textContent=r.name;$("room-description").textContent=r.description;
-    $("room-emblem").innerHTML=(r.slug||r.id)==="forma"?glyph("clara"):icon(r.icon,30);
+    applyRoomLook(r);
+    $("room-title").textContent=r.name;$("room-title").title=r.description || r.name;
     document.title=r.name+" — Ágora";
     $("team-stack").innerHTML=r.members.slice(0,3).map(id=>avatar(id,32)).join("")+(r.members.length>3?`<span class="avatar" style="width:32px;height:32px"><span class="more-count">+${r.members.length-3}</span></span>`:"");
   }
@@ -169,23 +227,57 @@
       board.innerHTML=`<h3 class="files-header">Pieza de la sala</h3>${pieceLink(r.versions[0])||'<p class="empty-area">Todavía no hay una pieza en la mesa.</p>'}<h3 class="files-header attachment-title">Archivos compartidos</h3>${shared||'<p class="empty-area">Los archivos que adjuntes al chat aparecerán acá.</p>'}`;
     }else{
       let lastDate="";
-      board.innerHTML=r.messages.map(m=>{
+      const groups = [];
+      for (const message of r.messages) {
+        const previous = groups.at(-1)?.at(-1);
+        if (previous?.author === message.author && M.people[message.author].type === "agent" &&
+            new Date(previous.createdAt).toDateString() === new Date(message.createdAt).toDateString()) {
+          groups.at(-1).push(message);
+        } else {
+          groups.push([message]);
+        }
+      }
+      board.innerHTML=groups.map(([m, ...rest])=>{
         const p=M.people[m.author],d=new Date(m.createdAt),today=new Date();
         const date=d.toLocaleDateString("es-AR",{day:"numeric",month:"long"}),separator=date!==lastDate?`<div class="day">${d.toDateString()===today.toDateString()?"Hoy":esc(date)}</div>`:"";lastDate=date;
         const role=p.type==="agent"?`<span class="role-badge">${icon("sparkles",10)}${esc(p.role)}</span>`:m.author===M.currentUser?'<span class="you-badge">Vos</span>':"";
         const status=m.failed?'<span class="msg-status is-failed">No se envió</span>':m.pending?'<span class="msg-status">Enviando…</span>':"";
-        return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}<time>${esc(m.time)}</time>${status}</div>${m.text?`<p>${esc(m.text)}</p>`:""}${m.attachment?fileRow(m):""}${pieceLink(r.versions.find(v=>v.id===m.versionId))}</div></article>`;
+        const shownVersions = new Set();
+        const content = [m, ...rest].map(item => {
+          const text = item.text ? `<p>${esc(item.text)}</p>` : "";
+          const attachment = item.attachment ? fileRow(item) : "";
+          if (!item.versionId || shownVersions.has(item.versionId)) return text + attachment;
+          shownVersions.add(item.versionId);
+          return text + attachment + pieceLink(r.versions.find(v => v.id === item.versionId));
+        }).join("");
+        return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;
       }).join("") || '<div class="empty-area"><h3>La sala está abierta</h3><p>Escribí el primer mensaje o invitá a alguien a trabajar en la pieza.</p></div>';
-      if([...jobs.values()].some(id=>id===r.id))board.insertAdjacentHTML("beforeend",`<div class="feedback-line" role="status">${icon("sparkles",14)}Un agente está preparando una respuesta…</div>`);
+      renderAgentStatus();
+      board.append(agentStatus);
     }
     board.scrollTop=scroll?board.scrollHeight:previous;
     $("send").disabled=!$("input").value.trim()&&!draftFiles.get(roomId);
   }
+  function projectSummary(room, expanded) {
+    const { tasks, decisions } = window.AgoraWorkspace.extractMinutes(room.messages || []);
+    const count = (items, singular, plural) => `${items.length} ${items.length === 1 ? singular : plural}`;
+    const list = (label, items) => `<section><h3>${label}</h3>${items.length ? '<ul>' + items.map(item => `<li>${esc(item.text)}</li>`).join('') + '</ul>' : '<p>Sin registrar</p>'}</section>`;
+    return `<details class="artifact-card project-summary"${expanded ? ' open' : ''}>
+      <summary><strong>Proyecto vivo</strong><span>${count(tasks, 'tarea', 'tareas')} · ${count(decisions, 'decisión', 'decisiones')}</span></summary>
+      <div class="project-summary-content">
+        ${room.description ? `<p>${esc(room.description)}</p>` : ''}
+        ${list('Tareas', tasks)}${list('Decisiones', decisions)}
+        ${room.artifact ? `<section><h3>Entregable principal</h3><p>${esc(room.artifact.name)}</p></section>` : ''}
+        <button class="muted-btn" data-act="surface" data-panel="workspace">Abrir proyecto</button>
+      </div>
+    </details>`;
+  }
   function renderWork() {
     const r=current(),v=r.versions[0],body=$("work-body");
-    if(!v){body.innerHTML=`<div class="artifact-card work-empty"><p class="empty-area">${live&&!r.loaded?"Abriendo la mesa de trabajo…":"Todavía no hay una pieza en la mesa. Pedile a un agente que arranque una o subí material al Drive de la sala."}</p></div>`;return;}
+    const summary = projectSummary(r, body.querySelector('.project-summary')?.open);
+    if(!v){body.innerHTML=summary+`<div class="artifact-card work-empty"><p class="empty-area">${live&&!r.loaded?"Abriendo la mesa de trabajo…":"Todavía no hay una pieza en la mesa. Pedile a un agente que arranque una o subí material al Drive de la sala."}</p></div>`;return;}
     const p=M.people[v.author];
-    body.innerHTML=`<article class="artifact-card"><header class="artifact-head"><span class="art-icon">${icon(r.artifact.type==="poster"?"image":"file-text")}</span><h3>${esc(r.artifact.name)}</h3><span class="version-tag">${esc(v.label)}</span><button class="ib" title="Ampliar pieza" aria-label="Ampliar pieza" data-act="expand">${icon("maximize-2",15)}</button></header><div class="art-stage">${poster(r.artifact)}</div><footer class="artifact-actions"><span class="artifact-owner">${avatar(v.author,18)}<span>Actualizado por ${esc(p.name)}</span></span><button class="muted-btn" data-act="edit">${icon("pencil",12)}Editar</button></footer></article><section class="history-section"><header class="history-head"><h3>${icon("history",15)}${historyOpen?"Historial de versiones":"Actividad reciente"}</h3><button data-act="history" aria-expanded="${historyOpen}">${historyOpen?"Cerrar historial":"Ver historial"}</button></header>${historyOpen?`<div class="history-list">${r.versions.map((x,i)=>`<div class="history-row"><span class="version-tag">${esc(x.label)}</span><div><strong>${esc(x.note)}</strong><small>${esc(M.people[x.author].name)} · ${esc(x.time)}</small></div>${i?`<button class="muted-btn" data-act="restore" data-id="${esc(x.id)}">Restaurar</button>`:'<span class="end version-tag">Actual</span>'}</div>`).join("")}</div>`:`<div class="activity"><span class="activity-marker">${icon("check",13)}</span><div><strong>${esc(p.name)}</strong> guardó la versión ${esc(v.label)}<small>${esc(v.note)} · ${esc(v.time)}</small></div></div>`}</section>`;
+    body.innerHTML=summary+`<article class="artifact-card"><header class="artifact-head"><span class="art-icon">${icon(r.artifact.type==="poster"?"image":"file-text")}</span><h3>${esc(r.artifact.name)}</h3><span class="version-tag">${esc(v.label)}</span><button class="ib" title="Ampliar pieza" aria-label="Ampliar pieza" data-act="expand">${icon("maximize-2",15)}</button></header><div class="art-stage">${poster(r.artifact)}</div><footer class="artifact-actions"><span class="artifact-owner">${avatar(v.author,18)}<span>Actualizado por ${esc(p.name)}</span></span><button class="muted-btn" data-act="edit">${icon("pencil",12)}Editar</button></footer></article><section class="history-section"><header class="history-head"><h3>${icon("history",15)}${historyOpen?"Historial de versiones":"Actividad reciente"}</h3><button data-act="history" aria-expanded="${historyOpen}">${historyOpen?"Cerrar historial":"Ver historial"}</button></header>${historyOpen?`<div class="history-list">${r.versions.map((x,i)=>`<div class="history-row"><span class="version-tag">${esc(x.label)}</span><div><strong>${esc(x.note)}</strong><small>${esc(M.people[x.author].name)} · ${esc(x.time)}</small></div>${i?`<button class="muted-btn" data-act="restore" data-id="${esc(x.id)}">Restaurar</button>`:'<span class="end version-tag">Actual</span>'}</div>`).join("")}</div>`:`<div class="activity"><span class="activity-marker">${icon("check",13)}</span><div><strong>${esc(p.name)}</strong> guardó la versión ${esc(v.label)}<small>${esc(v.note)} · ${esc(v.time)}</small></div></div>`}</section>`;
   }
   function renderDraftFile() {
     const f=draftFiles.get(roomId);
@@ -193,8 +285,8 @@
   }
   function renderEmpty() {
     $("room-nav").innerHTML='<p class="nav-empty">Todavía no participás en ninguna sala.</p>';
-    $("room-title").textContent="Sin salas";$("room-description").textContent="Creá un proyecto o pedile a alguien del equipo que te convoque.";
-    $("crumb-name").textContent="Sin salas";$("messages").innerHTML='<div class="empty-area"><h3>Tu espacio está listo</h3><p>Creá una sala para empezar a trabajar con personas y agentes.</p></div>';
+    $("room-title").textContent="Sin salas";$("room-title").title="";
+    $("messages").innerHTML='<div class="empty-area"><h3>Tu espacio está listo</h3><p>Creá una sala para empezar a trabajar con personas y agentes.</p></div>';
     $("work-body").innerHTML="";$("composer-region").hidden=true;
   }
   function render() {
@@ -219,22 +311,38 @@
   function onLiveChange(id,event) {
     const type=event?.type||"";
     if(type.startsWith("agent.job_")){
-      const payload=event.data?.payload||{},key=payload.jobId||payload.job?.id||payload.id||id;
-      if(type==="agent.job_started")jobs.set(key,id);
-      if(type==="agent.job_finished"||type==="agent.job_failed")jobs.delete(key);
-      if(type==="agent.job_failed")toast(payload.error?.message||payload.message||"Un agente no pudo terminar su tarea.");
+      const payload=event.data?.payload||{},job=payload.job,key=job?.id;
+      const inferenceUnavailable=inferenceFailures.has((payload.error||job?.error)?.code);
+      if(key){
+        const absence=absenceLines[key.charCodeAt(key.length-1)%absenceLines.length];
+        if(type==="agent.job_started")trackAgentJob(key,id,job.agentId);
+        if(type==="agent.job_progress"){
+          if(payload.retrying && inferenceUnavailable)trackAgentJob(key,id,job.agentId,absence);
+          else if(!payload.retrying){
+            if(!jobs.has(key))trackAgentJob(key,id,job.agentId);
+            const tracked=jobs.get(key);
+            tracked.writing=job.progress?.message==="Escribiendo";
+          }
+        }
+        if(type==="agent.job_finished"||type==="agent.job_failed")jobs.delete(key);
+        if(type==="agent.job_failed"&&inferenceUnavailable)trackAgentJob(key,id,job.agentId,absence,true);
+      }
+      if(type==="agent.job_failed"&&!inferenceUnavailable)toast(payload.error?.message||"Un agente no pudo terminar su tarea.");
     }
     if(type==="tool.approval_requested")toast("Un agente pide aprobación para usar una herramienta. Abrí Workflows o Tools para revisarlo.");
+    if(type.startsWith("workflow.")||type==="room.member_removed")window.AgoraApprovals?.refresh();
     window.AgoraSurface?.notify(id,event);
     if(!current()){render();return;}
     if(!M.getRoom(state,roomId)){roomId=state.rooms[0]?.id;render();return;}
     if(id!==roomId){renderNav();return;}
     const board=$("messages"),nearBottom=board.scrollHeight-board.scrollTop-board.clientHeight<120;
-    renderHeader();renderChat(nearBottom&&(type==="message.created"||type==="message.sent"||type==="snapshot"));renderWork();
+    renderHeader();renderChat(nearBottom&&(type==="message.created"||type==="message.sent"||type==="snapshot"||type.startsWith("agent.job_")));renderWork();
   }
   function scheduleResponse(id,messageId,delay=450) {
     if(jobs.has(messageId))return;
-    jobs.set(messageId,id);
+    const room=M.getRoom(state,id), message=room?.messages.find(m=>m.id===messageId);
+    if(!message)return;
+    trackAgentJob(messageId,id,M.respondingMember(room,message.text));
     setTimeout(()=>{
       try {M.respond(state,id,messageId);} finally {jobs.delete(messageId);}
       if(roomId===id){renderChat(true);renderWork();if(M.lastSaveSucceeded===false)toast("Almacenamiento lleno");}
@@ -275,14 +383,21 @@
     const button=e.target.closest("[data-act]");if(!button){closePopovers();return;}
     const a=button.dataset.act,id=button.dataset.id,r=current();
     if(!["mention","workspace","insert-mention","room-menu"].includes(a))closePopovers();
-    if(!r&&!["menu","create","create-project","create-department","profile","about","workspace","search"].includes(a))return;
+    if(!r&&!["menu","create","create-project","create-department","profile","about","workspace","search","admin","motion"].includes(a))return;
     switch(a){
       case "room":openRoom(id);break;
       case "menu":$("app").classList.toggle("nav-open");break;
       case "workspace":{
         const pop=$("workspace-pop");pop.hidden=!pop.hidden;button.setAttribute("aria-expanded",String(!pop.hidden));
-        pop.innerHTML=`<div>${state.rooms.length} salas en este espacio</div><button data-act="create">Crear una sala</button>`;break;
+        pop.innerHTML=`<div>${state.rooms.length} salas en este espacio</div><button data-act="create">Crear una sala</button><button data-act="motion" aria-pressed="${reduceMotion}">Reducir movimiento</button>${live && M.me.orgRole==="admin" ? '<button data-act="admin">Administración</button>' : ""}`;break;
       }
+      case "motion":
+        reduceMotion=!reduceMotion;
+        $("app").classList.toggle("reduce-chat-motion",reduceMotion);
+        try { localStorage.setItem(motionPreferenceKey,reduceMotion?"1":"0"); } catch {}
+        toast(reduceMotion ? "Fondo estático activado" : "Movimiento del fondo según tu sistema");
+        break;
+      case "admin":if(live && M.me.orgRole==="admin")window.openAgoraAdmin();break;
       case "profile":dialog(live?"account":"members");break;
       case "search":case "members":case "about":case "expand":case "edit":case "create":dialog(a);break;
       case "create-project":case "create-department":dialog("create");$("dialog").querySelector(`input[name="kind"][value="${a.slice(7)}"]`).checked=true;break;
@@ -328,7 +443,7 @@
   $("input").maxLength=12000;
   window.AgoraSurface?.init({live,M,api:Api,current:()=>M.getRoom(state,roomId),icon,avatar,esc,toast,openFile:openRemote,openLocalFile:attachment=>window.AgoraMedia.open(attachment,toast)});
   render();
-  if(live){if(roomId)openRoom(roomId);return;}
+  if(live){window.AgoraApprovals?.init(Api.api, toast);if(roomId)openRoom(roomId);return;}
   // Finish locally posted work after a refresh, including work in a different room.
   for(const r of state.rooms){
     if(!r.members.some(id=>M.people[id].type==="agent"))continue;

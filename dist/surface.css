@@ -1,5 +1,33 @@
 /* Menú por sala de la barra superior (Soul, Meet, Workflows, Tools, Agentes, Drive) y su cajón lateral. */
 .breadcrumbs{flex:0 1 auto}
+.approval-trigger{white-space:nowrap}
+.approval-trigger.has-decisions{color:var(--blue-ink);background:var(--blue-wash)}
+.approval-dialog .approval-list{display:grid;gap:12px}
+.approval-dialog .approval-card{display:grid;gap:8px;overflow-wrap:anywhere}
+.approval-dialog .approval-card small{color:var(--quiet)}
+.approval-dialog .approval-card pre{margin:8px 0 0;white-space:pre-wrap}
+.approval-settings:not(:empty){margin-top:16px}
+.approval-banner{position:fixed;right:16px;top:60px;z-index:6;width:min(340px,calc(100% - 32px));display:grid;gap:8px;padding:12px;background:var(--white);border:1px solid var(--blue-border);border-radius:10px;box-shadow:var(--dialog-shadow);overflow-wrap:anywhere}
+.approval-banner small{color:var(--quiet)}
+.approval-banner h3{font-size:14px}
+.approval-banner p{font-size:13px}
+.approval-banner pre{max-height:140px;overflow:auto;white-space:pre-wrap}
+.approval-banner [hidden],.approval-banner[hidden]{display:none}
+.approval-banner>.muted-btn{justify-self:start}
+@media(max-width:520px){.approval-trigger{font-size:11px;padding-inline:5px}.compact-room{gap:4px}}
+.project-summary{margin-bottom:12px}
+.project-summary summary{cursor:pointer;padding:10px 12px;font-size:13px}
+.project-summary summary span{margin-left:8px;color:var(--quiet);font-size:12px}
+.project-summary summary:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+.project-summary-content{display:grid;gap:10px;padding:0 12px 12px;overflow-wrap:anywhere}
+.project-summary-content h3{font-size:13px}
+.project-summary-content p,.project-summary-content li{font-size:12px;color:var(--secondary)}
+.project-summary-content ul{margin:5px 0 0;padding-left:20px}
+.project-summary-content button{justify-self:start}
+.sf-project-draft,.sf-section input[type=search]{width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--white);font:inherit}
+.sf-project-draft{resize:vertical;min-height:90px}
+.sf-project-person{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px}
+.sf-project-content{white-space:pre-wrap;overflow-wrap:anywhere}
 .room-menu{margin-left:auto;display:flex;align-items:center;position:relative;min-width:0}
 .room-menu.is-disabled{opacity:.45;pointer-events:none}
 .rm-list{display:flex;align-items:center;gap:2px}
@@ -210,3 +238,5 @@ button.sf-row:hover{border-color:var(--blue-border);background:var(--panel)}
   .sf-tool-toggles{grid-auto-flow:column;gap:14px}
 }
 @media(prefers-reduced-motion:reduce){dialog.sf-drawer[open]{animation:none}}
+.compact-room{height:52px;gap:10px;padding-inline:16px;justify-content:flex-start}.compact-room h1{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:18px;letter-spacing:-.5px}.compact-room .team-tools{gap:6px}.compact-room .room-menu{margin-left:0}
+@media(max-width:760px){.compact-room{height:44px;gap:5px;padding-inline:6px}.compact-room h1{font-size:15px}.compact-room .team-tools{margin-left:0}}

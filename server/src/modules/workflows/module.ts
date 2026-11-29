@@ -37,6 +37,9 @@ export default defineModule({
   routes(api, ctx) {
     const runtime = runtimeOf(ctx);
     const { db } = ctx;
+    api.get("/workflow-decisions", async request => ({
+      decisions: await service.pendingDecisions(db, actorOf(request))
+    }));
     runtime.onStart(async (rt) => {
       const resumed = await service.resumeActiveRuns(rt);
       if (resumed) rt.log.info({ resumed }, "Ejecuciones de flujos reanudadas");

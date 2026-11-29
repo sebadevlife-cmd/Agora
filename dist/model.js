@@ -348,7 +348,7 @@
   }
 
   root.AgoraModel = Object.freeze({
-    storageKey, currentUser, palette: Object.freeze(palette), people, load, save, getRoom, createRoom, invite, post, respond, edit, restore,
+    storageKey, currentUser, palette: Object.freeze(palette), people, load, save, getRoom, createRoom, invite, post, respond, respondingMember, edit, restore,
     get lastSaveSucceeded() { return lastSaveSucceeded; }
   });
 })(typeof window !== "undefined" ? window : globalThis);
