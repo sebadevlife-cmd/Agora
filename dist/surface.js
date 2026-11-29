@@ -54,7 +54,15 @@
     const nav = document.getElementById('room-menu');
     nav.innerHTML = `<div class="rm-list">${items.map(([id, label, glyph, detail]) => `<button type="button" class="rm-item" data-act="surface" data-panel="${id}" aria-haspopup="dialog" aria-expanded="false" title="${esc(detail)}"><span class="rm-icon">${icon(glyph, 15)}</span><span class="rm-label">${esc(label)}</span></button>`).join('')}</div>
       <button type="button" class="rm-toggle" data-act="room-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="room-menu-pop">${icon('menu', 15)}<span>Sala</span></button>
-      <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(label)}</strong><small>${esc(detail)}</small></span></button>`).join('')}</div>`;
+      <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(label)}</strong><small>${esc(detail)}</small></span></button>`).join('')}</div>${hintMarkup('Herramientas de la sala', [
+        ['Soul', 'El criterio de esta sala. Lo leen las personas y los agentes antes de trabajar'],
+        ['Meet', 'La reunión permanente. En escritorio queda en la columna del chat y la mesa sigue a la derecha'],
+        ['Workflows', 'Secuencias de tareas. Si un paso publica o manda algo afuera, espera un sí'],
+        ['Tools', 'Qué puede usar un agente en esta sala, y con qué riesgo'],
+        ['Agents', 'El prompt y el conocimiento de cada agente. Ahí se ajusta cómo trabaja'],
+        ['Drive', 'Los archivos de la sala. No es el archivo de la empresa entera'],
+        ['Proyecto', 'Tareas, acuerdos y el entregable. Abrilo cuando la sala es un proyecto']
+      ])}`;
     nav.addEventListener('click', (event) => {
       if (event.target.closest('.rm-toggle')) toggleMenu();
     });
@@ -345,11 +353,89 @@
       <p class="sf-muted sf-small">El enlace vence (24 h por defecto) y sólo deja entrar a esta reunión, sin acceso a la sala.</p></section>`;
   }
 
+  const dockMedia = window.matchMedia('(min-width: 761px)');
+  const canDockMeet = () => dockMedia.matches;
+  let dockState = { provider: null, roomId: null, url: '' };
+
+  function jitsiEmbedUrl(joinUrl) {
+    const [base, hash = ''] = String(joinUrl).split('#');
+    const keep = hash.split('&').filter((part) => part.startsWith('userInfo.'));
+    const config = ['config.prejoinPageEnabled=false', 'config.prejoinConfig.enabled=false', 'config.disableDeepLinking=true', 'interfaceConfig.MOBILE_APP_PROMO=false'];
+    return `${base}#${[...config, ...keep].join('&')}`;
+  }
+
+  function showDock(title) {
+    const name = document.getElementById('meet-dock-title');
+    if (name) name.textContent = title || 'Reunión';
+    document.getElementById('app')?.classList.add('meet-live', 'meet-docked');
+  }
+
+  function holdDock() {
+    document.getElementById('app')?.classList.remove('meet-docked');
+  }
+
+  function resumeDock() {
+    if (!dockState.roomId) return;
+    showDock(room()?.name);
+    if (dockState.provider === 'livekit') window.AgoraCall?.mount(document.getElementById('meet-dock-frame'), dockState.roomId);
+  }
+
+  function openJitsiDock(url) {
+    const r = room();
+    const frame = document.getElementById('meet-dock-frame');
+    if (!r || !frame || !url || !canDockMeet()) return false;
+    const src = jitsiEmbedUrl(url);
+    let iframe = frame.querySelector('iframe');
+    if (!iframe || iframe.dataset.src !== src) {
+      iframe = document.createElement('iframe');
+      iframe.dataset.src = src;
+      iframe.title = `Reunión de ${r.name}`;
+      iframe.allow = 'camera; microphone; fullscreen; display-capture; autoplay; clipboard-write';
+      iframe.allowFullscreen = true;
+      iframe.src = src;
+      frame.replaceChildren(iframe);
+    }
+    dockState = { provider: 'jitsi', roomId: r.id, url };
+    showDock(r.name);
+    if (ctx.live) ctx.api.api.post(`/rooms/${r.id}/meet/join`, {}).catch(() => undefined);
+    close();
+    return true;
+  }
+
+  async function leaveDock(options = {}) {
+    const roomId = dockState.roomId || window.AgoraCall?.roomId || null;
+    const provider = dockState.provider || (window.AgoraCall?.state().connected ? 'livekit' : null);
+    dockState = { provider: null, roomId: null, url: '' };
+    document.getElementById('meet-dock-frame')?.replaceChildren();
+    document.getElementById('app')?.classList.remove('meet-docked', 'meet-live');
+    if (provider === 'livekit') await window.AgoraCall?.leave();
+    if (ctx?.live && roomId) ctx.api.api.post(`/rooms/${roomId}/meet/leave`, {}).catch(() => undefined);
+    if (!options.silent) ctx?.toast?.('Saliste de la reunión');
+  }
+
+  function wireMeetDock() {
+    document.getElementById('app')?.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-meet-dock]');
+      if (!button) return;
+      const action = button.dataset.meetDock;
+      if (action === 'chat') holdDock();
+      if (action === 'show') resumeDock();
+      if (action === 'external' && dockState.url) window.open(dockState.url.split('#')[0], '_blank', 'noopener');
+      if (action === 'leave') leaveDock();
+    });
+    for (const id of ['tab-chat', 'tab-files']) {
+      document.getElementById(id)?.addEventListener('click', () => {
+        if (document.getElementById('app')?.classList.contains('meet-docked')) holdDock();
+      });
+    }
+  }
+
   async function renderMeet(body, alive) {
     const r = room();
     if (!ctx.live) {
       const url = `https://meet.jit.si/agora-estudio-norte-${encodeURIComponent(r.slug || r.id)}`;
-      body.innerHTML = `${meetCard(r, 'jitsi', url.split('/').pop())}<div class="sf-actions"><a class="sf-btn sf-primary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('video', 15)}Unirse a la reunión</a></div>${notice('Presencia sin servidor', 'En la demo local abrís la sala de Jitsi, pero Ágora no sabe quién está adentro. ' + offlineText, 'circle-help')}`;
+      const here = canDockMeet();
+      body.innerHTML = `${meetCard(r, 'jitsi', url.split('/').pop())}<div class="sf-actions">${here ? `<button type="button" class="sf-btn sf-primary" data-sf="meet-join" data-url="${esc(url)}">${icon('video', 15)}Abrir la reunión acá</button>` : ''}<a class="sf-btn ${here ? 'sf-quiet' : 'sf-primary'}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('video', 15)}${here ? 'Abrir en otra pestaña' : 'Unirse a la reunión'}</a></div>${notice('Presencia sin servidor', 'En la demo local abrís la sala de Jitsi, pero Ágora no sabe quién está adentro. ' + offlineText, 'circle-help')}`;
       return;
     }
     const { meet } = await ctx.api.api.get(`/rooms/${r.id}/meet`);
@@ -357,8 +443,9 @@
     view.meet = meet;
     if (meet.provider !== 'livekit') {
       const joined = meet.participants.some((p) => p.person?.id === ctx.M.currentUser);
+      const here = canDockMeet();
       body.innerHTML = `${meetCard(r, meet.provider, meet.roomName)}
-        <div class="sf-actions"><a class="sf-btn sf-primary" href="${esc(meet.joinUrl)}" target="_blank" rel="noopener noreferrer" data-sf="meet-join">${icon('video', 15)}${joined ? 'Volver a la reunión' : 'Unirse a la reunión'}</a><button type="button" class="sf-btn" data-sf="meet-copy">${icon('link', 14)}Copiar enlace</button>${joined ? `<button type="button" class="sf-btn sf-quiet" data-sf="meet-leave">Salir</button>` : ''}</div>
+        <div class="sf-actions">${here ? `<button type="button" class="sf-btn sf-primary" data-sf="meet-join" data-url="${esc(meet.joinUrl)}">${icon('video', 15)}${joined ? 'Volver a la reunión acá' : 'Abrir la reunión acá'}</button>` : ''}<a class="sf-btn ${here ? 'sf-quiet' : 'sf-primary'}" href="${esc(meet.joinUrl)}" target="_blank" rel="noopener noreferrer">${icon('video', 15)}${here ? 'Abrir en otra pestaña' : (joined ? 'Volver a la reunión' : 'Unirse a la reunión')}</a><button type="button" class="sf-btn" data-sf="meet-copy">${icon('link', 14)}Copiar enlace</button>${joined ? `<button type="button" class="sf-btn sf-quiet" data-sf="meet-leave">Salir</button>` : ''}</div>
         <section class="sf-section" aria-live="polite"><h3>En la reunión <span class="sf-count">${meet.participants.length}</span></h3>${participantsList(meet.participants, meet.participantsSource)}</section>
         <p class="sf-muted sf-small">La reunión es permanente: el mismo enlace sirve siempre para esta sala. Para sumar agentes con voz, transcripción y minuta, configurá LiveKit en el servidor.</p>`;
       return;
@@ -382,7 +469,10 @@
       ${transcriptSection(meet)}
       ${guestSection(meet)}
       ${privacySection(meet)}`;
-    window.AgoraCall?.mount(body.querySelector('[data-mc="stage"]'), r.id);
+    const stageHost = document.getElementById('app')?.classList.contains('meet-docked')
+      ? document.getElementById('meet-dock-frame')
+      : body.querySelector('[data-mc="stage"]');
+    window.AgoraCall?.mount(stageHost, r.id);
     const list = body.querySelector('[data-mc="transcript"]');
     if (list) list.scrollTop = list.scrollHeight;
   }
@@ -409,12 +499,22 @@
       case 'mc-join': {
         const joined = await guarded(button, async () => {
           const { meet } = await ctx.api.api.post(`${base}/join`, {});
-          return call.join({ serverUrl: meet.serverUrl, token: meet.token, roomId: r.id });
+          const state = await call.join({ serverUrl: meet.serverUrl, token: meet.token, roomId: r.id });
+          return { state, joinUrl: meet.joinUrl };
         });
-        if (joined) { ctx.toast('Entraste a la reunión'); load(); }
+        if (joined) {
+          ctx.toast('Entraste a la reunión');
+          if (canDockMeet()) {
+            document.getElementById('meet-dock-frame')?.replaceChildren();
+            dockState = { provider: 'livekit', roomId: r.id, url: joined.joinUrl || view.meet?.joinUrl || '' };
+            showDock(r.name);
+            window.AgoraCall?.mount(document.getElementById('meet-dock-frame'), r.id);
+            close();
+          } else load();
+        }
         break;
       }
-      case 'mc-leave': await call.leave(); ctx.api.api.post(`${base}/leave`, {}).catch(() => undefined); load(); break;
+      case 'mc-leave': await leaveDock(); if (drawer.open) load(); break;
       case 'mc-mic': await guarded(button, () => call.toggleMic()); load(); break;
       case 'mc-cam': await guarded(button, () => call.toggleCam()); load(); break;
       case 'mc-scribe':
@@ -1009,6 +1109,7 @@
   function wire() {
     drawer = document.getElementById('surface');
     drawer.addEventListener('close', onClosed);
+    wireMeetDock();
     drawer.addEventListener('click', async (event) => {
       if (event.target === drawer) { close(); return; }
       const button = event.target.closest('[data-sf]');
@@ -1030,11 +1131,20 @@
           break;
         case 'ritual-add': button.previousElementSibling.insertAdjacentHTML('beforeend', ritualRow()); button.previousElementSibling.lastElementChild.querySelector('input').focus(); break;
         case 'ritual-remove': button.closest('.sf-ritual-row').remove(); break;
-        case 'meet-join': ctx.api.api.post(`/rooms/${r.id}/meet/join`, {}).then(() => load()).catch(() => undefined); break;
+        case 'meet-join': {
+          const url = button.dataset.url || view.meet?.joinUrl;
+          if (url && openJitsiDock(url)) break;
+          if (url) window.open(url, '_blank', 'noopener');
+          if (ctx.live) ctx.api.api.post(`/rooms/${r.id}/meet/join`, {}).then(() => load()).catch(() => undefined);
+          break;
+        }
         case 'meet-copy':
           try { await navigator.clipboard.writeText(view.meet.joinUrl.split('#')[0]); ctx.toast('Enlace copiado'); } catch { ctx.toast(view.meet.joinUrl.split('#')[0]); }
           break;
-        case 'meet-leave': if (await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/meet/leave`, {})) !== undefined) load(); break;
+        case 'meet-leave':
+          if (dockState.provider === 'jitsi' && dockState.roomId === r.id) { await leaveDock(); break; }
+          if (await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/meet/leave`, {})) !== undefined) load();
+          break;
         case 'wf-open': view.workflowId = button.dataset.id; view.runId = null; await load(); focusView(); break;
         case 'wf-back-list': view.workflowId = null; view.runId = null; await load(); focusView(); break;
         case 'wf-back-detail': view.runId = null; await load(); focusView(); break;
@@ -1130,10 +1240,191 @@
     refreshTimer = setTimeout(() => { if (drawer.open) load(); }, 250);
   }
 
+  function hintEscape(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+  }
+
+  function hintMarkup(title, steps) {
+    const items = steps.map(([name, text]) => `<li><strong>${hintEscape(name)}.</strong> ${hintEscape(text)}</li>`).join('');
+    return `<span class="section-hint"><button type="button" class="hint-i" aria-label="Instructivo: ${hintEscape(title)}" aria-expanded="false"><span aria-hidden="true">i</span></button><template class="hint-source"><strong>${hintEscape(title)}</strong><ol>${items}</ol></template></span>`;
+  }
+
+  let hintFloat = null;
+  let hintPinned = null;
+  let hintHover = null;
+  let hintHideTimer = 0;
+
+  function ensureHintFloat() {
+    if (hintFloat) return hintFloat;
+    hintFloat = document.createElement('div');
+    hintFloat.id = 'hint-float';
+    hintFloat.className = 'hint-float';
+    hintFloat.hidden = true;
+    document.body.append(hintFloat);
+    hintFloat.addEventListener('pointerenter', () => clearTimeout(hintHideTimer));
+    hintFloat.addEventListener('pointerleave', () => scheduleHintHide());
+    return hintFloat;
+  }
+
+  function placeHint(anchor) {
+    const card = ensureHintFloat();
+    const rect = anchor.getBoundingClientRect();
+    card.hidden = false;
+    const width = card.offsetWidth;
+    const height = card.offsetHeight;
+    let left = rect.left;
+    if (left + width > window.innerWidth - 12) left = window.innerWidth - 12 - width;
+    if (left < 12) left = 12;
+    let top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 12) top = Math.max(12, rect.top - height - 8);
+    card.style.left = `${Math.round(left)}px`;
+    card.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeHint(hint) {
+    if (!hint) return;
+    hint.classList.remove('is-open');
+    hint.querySelector('.hint-i')?.setAttribute('aria-expanded', 'false');
+    if (hintPinned === hint) hintPinned = null;
+    if (hintHover === hint) hintHover = null;
+  }
+
+  function openHint(hint, pin) {
+    const source = hint.querySelector('.hint-source');
+    if (!source) return;
+    const card = ensureHintFloat();
+    const same = hintHover === hint && !card.hidden;
+    if (pin && hintPinned && hintPinned !== hint) closeHint(hintPinned);
+    hintHover = hint;
+    if (pin) hintPinned = hint;
+    if (!same) card.innerHTML = source.innerHTML;
+    hint.classList.add('is-open');
+    hint.querySelector('.hint-i')?.setAttribute('aria-expanded', 'true');
+    placeHint(hint.querySelector('.hint-i') || hint);
+  }
+
+  function hideHintCard() {
+    if (hintHover) closeHint(hintHover);
+    if (!hintPinned && hintFloat) hintFloat.hidden = true;
+  }
+
+  function scheduleHintHide() {
+    clearTimeout(hintHideTimer);
+    hintHideTimer = setTimeout(() => { if (!hintPinned) hideHintCard(); }, 140);
+  }
+
+  function mountStaticHints() {
+    const place = (host, position, title, steps) => {
+      if (!host || host.querySelector('.section-hint')) return;
+      host.insertAdjacentHTML(position, hintMarkup(title, steps));
+    };
+    place(document.querySelector('.chat-tabs'), 'beforeend', 'Qué hay en esta columna', [
+      ['Conversación', 'El hilo de la sala. Con @ nombrás a una persona o a un agente'],
+      ['Archivos', 'La pieza vigente y los archivos compartidos'],
+      ['Reunión', 'La llamada de la sala. En escritorio queda acá y la mesa sigue a la derecha'],
+      ['Mesa', 'En el teléfono abre la mesa de trabajo. En escritorio la mesa ya está a la derecha']
+    ]);
+    place(document.getElementById('send')?.parentElement, 'beforeend', 'Cómo escribir en la sala', [
+      ['Adjuntar', 'Sumás un archivo a este mensaje. Si pegás una imagen, se adjunta sola'],
+      ['Micrófono', 'Dictás el mensaje. Tocá de nuevo para cortar'],
+      ['Altavoz', 'Lee en voz alta las respuestas nuevas de los agentes'],
+      ['@', 'Nombrás a alguien de la sala. Si es un agente, el pedido le llega a esa persona'],
+      ['Enviar', 'Publica el mensaje en la conversación. Enter también envía. Shift + Enter baja de línea']
+    ]);
+    const send = document.getElementById('send');
+    const composerHint = send?.parentElement?.querySelector('.section-hint');
+    if (send && composerHint) send.before(composerHint);
+    place(document.querySelector('.meet-dock-actions'), 'beforeend', 'Durante la reunión', [
+      ['Ver chat', 'Volvés a la conversación sin cortar la llamada'],
+      ['Otra pestaña', 'Abrís la reunión afuera de Ágora'],
+      ['Salir', 'Dejás la llamada']
+    ]);
+    const search = document.querySelector('.sidebar .search');
+    if (search && !document.getElementById('side-hint')) {
+      search.insertAdjacentHTML('afterend', `<div class="side-hint" id="side-hint">${hintMarkup('Cómo está armado el espacio', [
+        ['Departamentos', 'Salas estables. El Soul dice cómo se trabaja ahí'],
+        ['Proyectos', 'Salas con un entregable en la mesa'],
+        ['El +', 'Crea una sala de ese tipo'],
+        ['Entrar', 'Elegí una sala. El logo de Ágora vuelve a Agentic Office']
+      ])}</div>`);
+    }
+    place(document.querySelector('.home-actions'), 'beforeend', 'Por dónde empezar', [
+      ['Ver las salas', 'Baja a la lista. Cada sala es un tema de trabajo'],
+      ['Guía breve', 'Qué es Ágora y cómo se usa, en corto'],
+      ['La barra de la izquierda', 'Ahí elegís la sala. El logo vuelve a esta oficina']
+    ]);
+  }
+
+  const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)');
+  document.addEventListener('pointerover', (event) => {
+    if (!finePointer.matches || hintPinned) return;
+    const hint = event.target.closest?.('.section-hint');
+    if (!hint || hintHover === hint) return;
+    clearTimeout(hintHideTimer);
+    openHint(hint, false);
+  });
+  document.addEventListener('pointerout', (event) => {
+    const hint = event.target.closest?.('.section-hint');
+    if (!hint || hintPinned) return;
+    const next = event.relatedTarget;
+    if (hint.contains(next) || hintFloat?.contains(next)) return;
+    scheduleHintHide();
+  });
+  document.addEventListener('focusin', (event) => {
+    const hint = event.target.closest?.('.section-hint');
+    if (!hint) return;
+    clearTimeout(hintHideTimer);
+    openHint(hint, false);
+  });
+  document.addEventListener('focusout', (event) => {
+    const hint = event.target.closest?.('.section-hint');
+    if (!hint || hintPinned) return;
+    const next = event.relatedTarget;
+    if (hint.contains(next) || hintFloat?.contains(next)) return;
+    scheduleHintHide();
+  });
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest?.('.hint-i');
+    if (button) {
+      event.preventDefault();
+      event.stopPropagation();
+      const hint = button.closest('.section-hint');
+      if (hintPinned === hint) {
+        closeHint(hint);
+        if (hintFloat) hintFloat.hidden = true;
+        return;
+      }
+      openHint(hint, true);
+      return;
+    }
+    if (hintPinned && !hintFloat?.contains(event.target)) {
+      closeHint(hintPinned);
+      if (hintFloat) hintFloat.hidden = true;
+    }
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || (!hintPinned && !hintHover)) return;
+    closeHint(hintPinned || hintHover);
+    if (hintFloat) hintFloat.hidden = true;
+  });
+  window.addEventListener('scroll', () => {
+    const current = hintPinned || hintHover;
+    if (!current || hintFloat?.hidden) return;
+    placeHint(current.querySelector('.hint-i') || current);
+  }, true);
+  window.addEventListener('resize', () => {
+    const current = hintPinned || hintHover;
+    if (!current || hintFloat?.hidden) return;
+    placeHint(current.querySelector('.hint-i') || current);
+  });
+
+  window.AgoraHints = { markup: hintMarkup };
+
   window.AgoraSurface = {
     init(context) {
       ctx = context;
       renderMenu();
+      mountStaticHints();
       wire();
     },
     open,
@@ -1143,6 +1434,7 @@
       if (!ctx) return;
       const r = room();
       document.getElementById('room-menu').classList.toggle('is-disabled', !r);
+      if (dockState.roomId && (!r || r.id !== dockState.roomId)) leaveDock({ silent: true });
       if (!drawer.open || !r) return;
       if (r.id !== panelRoom) {
         panelRoom = r.id;

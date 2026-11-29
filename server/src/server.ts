@@ -8,10 +8,22 @@ const config = loadConfig();
 const db = await createDb(config);
 
 // En desarrollo migramos al arrancar; en producción se corre npm run migrate antes del deploy.
-if (config.env !== "production") await migrate(db);
+let factorySpecialists = 0;
+if (config.env !== "production") {
+  await migrate(db);
+  const { ensureFactorySpecialists } = await import("./packs/ai-factory/seed.ts");
+  const placed = await ensureFactorySpecialists(db);
+  factorySpecialists = placed.reduce((sum, item) => sum + item.agents, 0);
+}
 
 const app = await buildApp({ config, db });
 if (!config.databaseUrl) app.log.info(`Sin DATABASE_URL: usando PGlite en ${config.pgliteDir}`);
+if (factorySpecialists) app.log.info(`Especialistas de AI Factory listos: ${factorySpecialists}.`);
+if (config.env !== "production") {
+  const { ensureFactoryRepoAccess } = await import("./packs/ai-factory/repo.ts");
+  const repoAccess = await ensureFactoryRepoAccess(db);
+  if (repoAccess) app.log.info(repoAccess.summary);
+}
 
 let stopping = false;
 async function shutdown(signal: string) {

@@ -188,12 +188,11 @@
   function applyEdit(room, patch, note, author) {
     if (!patch || typeof patch !== "object") return null;
     const next = { ...room.artifact };
-    for (const field of ["name", "headline", "subtitle"]) {
-      if (typeof patch[field] === "string") {
-        const limits = { name: 140, headline: 240, subtitle: 1000 };
-        const value = patch[field].trim().slice(0, limits[field]);
-        if (value || field === "subtitle") next[field] = value;
-      }
+    const limits = { name: 140, headline: 240, subtitle: 1000 };
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === "type" || key === "points" || key === "color" || typeof value !== "string") continue;
+      const trimmed = value.trim().slice(0, limits[key] || 4000);
+      if (trimmed || key === "subtitle") next[key] = trimmed;
     }
     if (validColor(patch.color)) next.color = patch.color;
     if (Array.isArray(patch.points)) {

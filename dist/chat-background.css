@@ -36,7 +36,7 @@
       var(--chat-metal-deep) 72%, var(--chat-metal-silver) 92%);
   opacity: .55;
   filter: blur(12px);
-  animation: chat-metal-drift 36s ease-in-out infinite alternate;
+  animation: chat-metal-drift 9s ease-in-out -2.5s infinite alternate;
 }
 
 .chat-glass span:first-child {
@@ -48,8 +48,8 @@
   bottom: -51%;
   left: -28%;
   width: 86%;
-  animation-delay: -19s;
-  animation-duration: 44s;
+  animation-delay: -7s;
+  animation-duration: 12s;
 }
 
 [data-pattern="ribbons"] .chat-glass span {
@@ -110,9 +110,9 @@
 }
 
 @keyframes chat-metal-drift {
-  0% { transform: translate(-5%, -5%) rotate(-21deg) scale(.94, 1.04); }
-  48% { transform: translate(5%, 3%) rotate(8deg) scale(1.11, .86); }
-  100% { transform: translate(-2%, 13%) rotate(38deg) scale(.92, 1.15); }
+  0% { transform: translate(-17%, -8%) rotate(-23deg) scale(.92, 1.08); }
+  48% { transform: translate(10%, 8%) rotate(9deg) scale(1.14, .85); }
+  100% { transform: translate(-6%, 19%) rotate(38deg) scale(.94, 1.16); }
 }
 
 @media (max-width: 760px) {
@@ -124,6 +124,20 @@
 }
 
 .reduce-chat-motion .chat-glass span { animation: none; }
+
+.brand .brand-wordmark,
+.brand .brand-wordmark img {
+  display: block;
+  width: 150px;
+  max-width: 100%;
+  height: auto;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.brand .brand-still,
+.pause-brand .brand-motion { display: none; }
+.pause-brand .brand .brand-still { display: block; }
 
 @media (forced-colors: active) {
   .chat-glass { display: none; }

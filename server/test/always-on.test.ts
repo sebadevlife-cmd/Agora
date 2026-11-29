@@ -1,0 +1,93 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { executeTool } from "../src/modules/tools/service.ts";
+import { drainInbox, inferOutcome } from "../src/modules/always-on/service.ts";
+import { runtimeOf } from "../src/modules/jobs/runtime.ts";
+import { createTestContext, type TestContext } from "./helpers.ts";
+
+let t: TestContext;
+
+beforeAll(async () => {
+  t = await createTestContext();
+}, 60_000);
+afterAll(async () => {
+  await t.close();
+});
+
+describe("always-on", () => {
+  it("un cierre vacío no entra a la sala", () => {
+    expect(inferOutcome("")).toBe("silent");
+    expect(inferOutcome("Listo.")).toBe("silent");
+    expect(inferOutcome("Hay un PR para revisar.")).toBe("message");
+  });
+
+  it("guarda memoria, encola un evento una sola vez y despierta de a una sesión", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.tecnologia!;
+    const agentId = t.seed.agents.teo!;
+    const seba = t.as(await t.login("seba"));
+
+    const note = await executeTool(runtime, {
+      toolId: "memory.write",
+      args: { path: "notas/piloto", content: "La API todavía no tiene el corte de meet." },
+      actor: t.actor("teo"),
+      roomId
+    });
+    expect(note).toMatchObject({ ok: true });
+    const listed = await executeTool(runtime, { toolId: "memory.list", args: {}, actor: t.actor("teo"), roomId });
+    expect(listed.ok && listed.data).toMatchObject({ notes: [{ path: "notas/piloto" }] });
+
+    const first = await seba.post(`/rooms/${roomId}/agents/${agentId}/inbox`, {
+      summary: "Revisar el plan técnico",
+      idempotencyKey: "wake-1"
+    });
+    const again = await seba.post(`/rooms/${roomId}/agents/${agentId}/inbox`, {
+      summary: "Revisar el plan técnico",
+      idempotencyKey: "wake-1"
+    });
+    expect(first.statusCode).toBe(201);
+    expect(again.statusCode).toBe(200);
+    expect(again.json().event.id).toBe(first.json().event.id);
+
+    await seba.post(`/rooms/${roomId}/agents/${agentId}/inbox`, {
+      summary: "Segundo evento",
+      idempotencyKey: "wake-2"
+    });
+
+    const firstDrain = await drainInbox(runtime);
+    expect(firstDrain.claimed).toBe(1);
+    const pending = await t.db.query<{ status: string }>(
+      "SELECT status FROM agent_inbox WHERE room_id = $1 AND agent_id = $2 ORDER BY created_at",
+      [roomId, agentId]
+    );
+    expect(pending.map((row) => row.status)).toEqual(["claimed", "pending"]);
+
+    await runtime.queue.drain();
+    const after = await t.db.query<{ status: string }>("SELECT status FROM agent_inbox WHERE idempotency_key = 'wake-1'");
+    expect(after[0]?.status).toBe("done");
+    const messages = await t.db.query<{ text: string }>(
+      "SELECT text FROM message WHERE room_id = $1 AND author_id = $2 ORDER BY seq DESC LIMIT 1",
+      [roomId, agentId]
+    );
+    expect(messages[0]?.text.length).toBeGreaterThan(0);
+
+    const timer = await seba.post(`/rooms/${roomId}/agents/${agentId}/timers`, {
+      name: "Seguimiento",
+      instruction: "Preguntar si el plan técnico quedó cerrado.",
+      fireAt: new Date(Date.now() - 1000).toISOString(),
+      idempotencyKey: "timer-1"
+    });
+    expect(timer.statusCode).toBe(201);
+
+    for (let i = 0; i < 4; i += 1) {
+      await drainInbox(runtime);
+      await runtime.queue.drain();
+    }
+    const left = await t.db.query<{ status: string }>(
+      "SELECT status FROM agent_inbox WHERE room_id = $1 AND status <> 'done'",
+      [roomId]
+    );
+    expect(left).toEqual([]);
+    const fired = await t.db.query<{ status: string }>("SELECT status FROM agent_timer WHERE idempotency_key = 'timer-1'");
+    expect(fired[0]?.status).toBe("fired");
+  });
+});

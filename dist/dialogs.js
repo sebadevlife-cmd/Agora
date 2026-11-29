@@ -17,8 +17,8 @@
     account: ['Tu cuenta', '']
   };
   const demoUsers = [
-    ['seba@estudionorte.test', 'Seba', 'Estudio Norte · administración'],
-    ['julia@estudionorte.test', 'Julia', 'Estudio Norte · diseño de producto'],
+    ['seba@estudionorte.test', 'Seba', 'ÁGORA · administración'],
+    ['julia@estudionorte.test', 'Julia', 'ÁGORA · diseño de producto'],
     ['ana@tallersur.test', 'Ana', 'Taller Sur · otra organización']
   ];
   let activeController;
@@ -106,14 +106,11 @@
 
   function aboutPanel(ctx) {
     const steps = [
-      ['layout-panel-left', 'Elige una sala', 'Los departamentos permanecen abiertos. Crea un proyecto para reunir a personas y especialistas en torno a una entrega.'],
-      ['messages-square', 'Trabaja en la conversación', 'Escribe al equipo o menciona a un agente con @. Puedes pedirle un cambio en el entregable de la sala.'],
-      ['history', 'Revisa la pieza y sus versiones', 'Abre la vista ampliada para ver el resultado o usa el editor para ajustar el contenido y guardar una versión.']
+      ['layout-panel-left', 'Entra a una sala o crea un proyecto', 'Los departamentos ya están abiertos. Si vas a trabajar una entrega puntual, crea una sala de proyecto para reunir al equipo y a los agentes especialistas en un mismo lugar.'],
+      ['messages-square', 'Pide y colabora en el chat', 'Escribe al equipo o menciona a un agente con @ para pedirle cambios directos sobre el entregable de la sala.'],
+      ['history', 'Revisa y versiona la pieza', 'Abre la vista ampliada para inspeccionar el resultado o usa el editor para hacer ajustes manuales y guardar una nueva versión.']
     ];
-    const footnote = ctx.live
-      ? 'Estás conectado al servidor de Ágora: los mensajes, las piezas y los archivos se guardan para todo el equipo y se actualizan en vivo. Desde la barra superior abrís el Soul, Meet, Workflows, Tools, Agentes y el Drive de cada sala.'
-      : 'Esta demo guarda los cambios en este navegador y simula las respuestas de los agentes. Las invitaciones añaden miembros al equipo local. Para trabajar en equipo, iniciá el servidor (npm run dev en server/) y abrí http://127.0.0.1:4300.';
-    return `<div class="ag-guide">${steps.map(([glyph, title, detail]) => `<section>${ctx.icon(glyph, 19)}<div><h3>${title}</h3><p>${detail}</p></div></section>`).join('')}<div class="ag-examples"><h3>Prueba en el chat</h3><p>En un cartel, «Cambiá el color a verde» o «Cambiá el titular a “Forma estudio”».</p><p>En un documento, «Agregá un punto: revisar el presupuesto».</p></div><p class="ag-footnote">${escape(footnote)}</p></div>`;
+    return `<div class="ag-guide">${steps.map(([glyph, title, detail]) => `<section>${ctx.icon(glyph, 19)}<div><h3>${title}</h3><p>${detail}</p></div></section>`).join('')}</div>`;
   }
 
   function loginPanel() {
@@ -175,8 +172,9 @@
       form.elements.type.value = 'document';
       for (const box of form.querySelectorAll('[name="members"]:enabled')) {
         const person = ctx.M.people[box.value];
+        const factorySlug = /^(tech-lead|fullstack|frontend|devops|qa|seguridad|automatizaciones|soporte-it)$/;
         box.checked = template?.[3] === 'ai-factory'
-          ? person.type === 'agent' && /tech lead|fullstack|frontend|devops|^QA|seguridad|n8n|soporte IT|^tecnología$/i.test(person.role)
+          ? person.type === 'agent' && (factorySlug.test(person.key || '') || /tech lead|fullstack|frontend|devops|^QA|seguridad|n8n|soporte IT|^tecnología$/i.test(person.role))
           : (person.key ?? person.id) === 'nico';
       }
     }, events);

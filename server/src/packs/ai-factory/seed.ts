@@ -74,6 +74,34 @@ async function ensureAgent(db: Db, orgId: string, agent: (typeof FACTORY_AGENTS)
   throw new Error(`No hay un slug libre para el agente ${agent.key}.`);
 }
 
+const asMembers = (agents: Record<string, string>) =>
+  Object.values(agents).map((id) => ({ type: "agent" as const, id, role: "agent" as const }));
+
+/** Crea los ocho especialistas y les guarda la plantilla. Idempotente. */
+async function constituteFactoryAgents(db: Db, orgId: string, actor: Actor): Promise<Record<string, string>> {
+  const agents: Record<string, string> = {};
+  for (const template of FACTORY_AGENTS) {
+    const id = await ensureAgent(db, orgId, template);
+    agents[template.key] = id;
+    await saveProfile(db, orgId, id, template.key, {}, actor.principal);
+  }
+  return agents;
+}
+
+/** Suma los especialistas a cada sala llamada AI Factory, sin duplicar miembros. */
+async function attachFactoryRooms(db: Db, actor: Actor, orgId: string, agents: Record<string, string>, exceptRoomId?: string) {
+  const factories = await db.query<{ id: string }>(
+    "SELECT id FROM room WHERE org_id = $1 AND archived_at IS NULL AND name = 'AI Factory'",
+    [orgId]
+  );
+  const members = asMembers(agents);
+  for (const factory of factories) {
+    if (factory.id === exceptRoomId) continue;
+    await rooms.addMembers(db, actor, factory.id, members);
+  }
+  return factories.length;
+}
+
 /** Agentes de la fábrica en la sala de Tecnología, con su plantilla. Devuelve ids por clave de plantilla. */
 export async function seedFactoryAgents(db: Db, seed: DemoSeed): Promise<{ roomId: string; agents: Record<string, string> } | null> {
   const sebaId = seed.users.seba;
@@ -82,15 +110,42 @@ export async function seedFactoryAgents(db: Db, seed: DemoSeed): Promise<{ roomI
   const [room] = await db.query<{ id: string }>("SELECT id FROM room WHERE org_id = $1 AND slug = 'tecnologia'", [seed.orgId]);
   const roomId = room?.id ?? seed.rooms.tecnologia;
   if (!roomId) return null;
-  const agents: Record<string, string> = {};
-  for (const template of FACTORY_AGENTS) {
-    const id = await ensureAgent(db, seed.orgId, template);
-    agents[template.key] = id;
-    seed.agents[template.slug] = id;
-    await saveProfile(db, seed.orgId, id, template.key, {}, seba.principal);
-  }
-  await rooms.addMembers(db, seba, roomId, Object.values(agents).map((id) => ({ type: "agent" as const, id, role: "agent" as const })));
+  const agents = await constituteFactoryAgents(db, seed.orgId, seba);
+  for (const template of FACTORY_AGENTS) seed.agents[template.slug] = agents[template.key]!;
+  await rooms.addMembers(db, seba, roomId, asMembers(agents));
+  await attachFactoryRooms(db, seba, seed.orgId, agents, roomId);
   return { roomId, agents };
+}
+
+/**
+ * En una base que ya estaba sembrada, constituye los ocho especialistas y los suma
+ * a Tecnología y a la sala AI Factory. No corre el flujo de ejemplo.
+ */
+export async function ensureFactorySpecialists(db: Db): Promise<Array<{ orgId: string; agents: number }>> {
+  const orgs = await db.query<{ org_id: string; user_id: string }>(`
+    SELECT DISTINCT ON (r.org_id) r.org_id, r.created_by_id AS user_id
+      FROM room r
+     WHERE r.archived_at IS NULL
+       AND r.created_by_type = 'human'
+       AND (r.slug = 'tecnologia' OR r.name = 'AI Factory')
+     ORDER BY r.org_id, CASE WHEN r.slug = 'tecnologia' THEN 0 ELSE 1 END
+  `);
+  const placed: Array<{ orgId: string; agents: number }> = [];
+  for (const org of orgs) {
+    const actor: Actor = { orgId: org.org_id, principal: { type: "human", id: org.user_id } };
+    const seed: DemoSeed = {
+      orgId: org.org_id, otherOrgId: "", users: { seba: org.user_id }, agents: {}, rooms: {}, artifacts: {}
+    };
+    const existing = await seedFactoryAgents(db, seed);
+    if (existing) {
+      placed.push({ orgId: org.org_id, agents: Object.keys(existing.agents).length });
+      continue;
+    }
+    const agents = await constituteFactoryAgents(db, org.org_id, actor);
+    await attachFactoryRooms(db, actor, org.org_id, agents);
+    placed.push({ orgId: org.org_id, agents: Object.keys(agents).length });
+  }
+  return placed;
 }
 
 /** Suma al Soul de Tecnología la forma de trabajo de la fábrica (sin duplicar ni pisar lo que había). */

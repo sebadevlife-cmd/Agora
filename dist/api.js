@@ -17,7 +17,10 @@
 
   async function request(method, path, body, options = {}) {
     const headers = { accept: "application/json", ...(options.headers || {}) };
+    const timeoutMs = Number(options.timeoutMs) || 0;
     const init = { method, headers, credentials: "same-origin" };
+    if (timeoutMs > 0 && root.AbortSignal?.timeout) init.signal = root.AbortSignal.timeout(timeoutMs);
+    if (options.signal) init.signal = options.signal;
     if (body instanceof FormData) init.body = body;
     else if (body !== undefined || method === "POST" || method === "PUT") {
       headers["content-type"] = "application/json";
@@ -26,8 +29,9 @@
     let res;
     try {
       res = await fetch(path.startsWith("/") ? path : BASE + "/" + path, init);
-    } catch {
-      throw new ApiError(0, "network_error", "No pudimos conectar con el servidor de Ágora.");
+    } catch (error) {
+      const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+      throw new ApiError(0, timedOut ? "timeout" : "network_error", timedOut ? "La sala tardó demasiado en abrir." : "No pudimos conectar con el servidor de Ágora.");
     }
     if (res.status === 204) return null;
     const text = await res.text();
@@ -40,7 +44,7 @@
     return data;
   }
   const api = {
-    get: (path) => request("GET", BASE + path),
+    get: (path, options) => request("GET", BASE + path, undefined, options),
     post: (path, body, options) => request("POST", BASE + path, body, options),
     put: (path, body) => request("PUT", BASE + path, body),
     del: (path) => request("DELETE", BASE + path)
@@ -107,8 +111,10 @@
     });
     const state = { schemaVersion: 1, revision: 0, rooms: [] };
     const streams = new Map();
+    const opening = new Map();
     let space = null;
     let connection = "connecting";
+    let visibleId = null;
 
     function addPerson(p) {
       if (!p || !p.id) return;
@@ -165,14 +171,20 @@
       const artifacts = snapshot.artifacts || [];
       const main = artifacts.find((a) => a.id === room.artifactMeta?.id) || artifacts[0];
       if (main) {
-        let revisions = [];
-        try { revisions = (await api.get(`/rooms/${room.id}/artifacts/${main.id}/revisions?limit=50`)).revisions; } catch {}
-        setArtifact(room, main, revisions);
+        const current = main.currentRevision ? [main.currentRevision] : [];
+        if (current.length) setArtifact(room, main, current);
+        const artifactId = main.id;
+        void api.get(`/rooms/${room.id}/artifacts/${artifactId}/revisions?limit=50`, { timeoutMs: 12000 }).then((page) => {
+          if (room.artifactMeta?.id !== artifactId) return;
+          setArtifact(room, main, page.revisions || current);
+          changed(room.id, { type: "revisions" });
+        }).catch(() => {});
       } else {
         room.artifact = null; room.artifactMeta = null; room.versions = [];
       }
       room.cursor = snapshot.cursor;
       room.loaded = true;
+      room.openError = "";
     }
 
     function changed(roomId, event) {
@@ -285,15 +297,36 @@
       return state;
     }
 
+    async function fetchSnapshot(roomId) {
+      const path = `/rooms/${roomId}/snapshot`;
+      try {
+        return await api.get(path, { timeoutMs: 12000 });
+      } catch (error) {
+        if (error.code !== "network_error" && error.code !== "timeout") throw error;
+        return await api.get(path, { timeoutMs: 12000 });
+      }
+    }
+
+    function ensureLoaded(room) {
+      const pending = opening.get(room.id);
+      if (pending) return pending;
+      const next = (async () => {
+        const { snapshot } = await fetchSnapshot(room.id);
+        await applySnapshot(room, snapshot);
+      })();
+      opening.set(room.id, next);
+      next.finally(() => { if (opening.get(room.id) === next) opening.delete(room.id); });
+      return next;
+    }
+
     /** Carga la instantánea de la sala y deja un solo stream SSE abierto (el de la sala visible). */
     async function openRoom(roomId) {
       const room = getRoom(state, roomId);
       if (!room) return null;
+      visibleId = roomId;
       for (const id of [...streams.keys()]) if (id !== roomId) disconnect(id);
-      if (!room.loaded) {
-        const { snapshot } = await api.get(`/rooms/${roomId}/snapshot`);
-        await applySnapshot(room, snapshot);
-      }
+      if (!room.loaded) await ensureLoaded(room);
+      if (visibleId !== roomId) return room;
       connect(room);
       return room;
     }
@@ -355,8 +388,11 @@
       if (!room?.artifactMeta) throw new Error("La sala todavía no tiene una pieza para editar.");
       const next = { ...room.artifact };
       delete next.type;
-      for (const field of ["name", "headline", "subtitle", "color"]) if (typeof patch[field] === "string") next[field] = patch[field];
-      if (Array.isArray(patch.points)) next.points = patch.points;
+      for (const [key, value] of Object.entries(patch || {})) {
+        if (key === "type") continue;
+        if (typeof value === "string") next[key] = value;
+        else if (Array.isArray(value) && value.every((item) => typeof item === "string")) next[key] = value;
+      }
       const before = { ...room.artifact }; delete before.type;
       if (JSON.stringify(next) === JSON.stringify(before)) return null;
       try {

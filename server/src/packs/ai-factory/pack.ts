@@ -2,6 +2,7 @@ import { defineModule } from "../../lib/module.ts";
 import "./artifacts.ts";
 import "./tools/artifact.ts";
 import "./tools/github.ts";
+import "./tools/local.ts";
 import "./tools/runners.ts";
 import "./tools/integrations.ts";
 import "./agents.ts";

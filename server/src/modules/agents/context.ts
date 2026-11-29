@@ -116,7 +116,7 @@ export function searchKnowledge(items: readonly KnowledgeItem[], query: string, 
     .slice(0, limit)
     .map(({ item, score }) => ({
       id: item.id, title: item.title, kind: item.kind, score,
-      snippet: (item.content ?? item.url ?? "").slice(0, 1200)
+      snippet: (item.content ?? item.url ?? "").slice(0, 4000)
     }));
 }
 
