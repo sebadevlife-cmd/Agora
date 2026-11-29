@@ -181,6 +181,10 @@
 .home-dot.is-on { width: 18px; background: var(--blue); }
 
 .home-block { max-width: 1080px; margin-top: 36px; }
+.home-story p { margin: 0 0 12px; max-width: 78ch; color: var(--secondary); font-size: 15px; line-height: 1.55; }
+.home-story ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; max-width: 78ch; }
+.home-story li { position: relative; padding-left: 16px; color: var(--ink); font-size: 15px; line-height: 1.45; }
+.home-story li::before { content: ""; position: absolute; left: 0; top: 0.55em; width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }
 .home-block h3 { margin: 0 0 14px; font-size: 18px; letter-spacing: -0.02em; }
 .home-grid, .home-org, .home-rooms {
   display: grid;

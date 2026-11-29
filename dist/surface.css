@@ -277,6 +277,18 @@ button.sf-row:hover{border-color:var(--blue-border);background:var(--panel)}
 .piece-field{margin-top:10px}
 .piece-field>h4{margin:0 0 4px;font-size:11.5px;font-weight:620;color:var(--quiet)}
 .piece-any ul{margin:8px 0 0;padding-left:18px}
+.factory-board{display:grid;gap:12px}
+.factory-head h3{margin:0;font-size:13px;font-weight:650}
+.factory-head p{margin:2px 0 0;color:var(--quiet);font-size:12.5px}
+.factory-steps{display:flex;gap:6px;overflow-x:auto}
+.factory-steps button{display:grid;gap:1px;min-width:72px;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--white);text-align:left}
+.factory-steps button[aria-pressed=true]{background:var(--blue-wash);border-color:var(--blue-border);color:var(--blue-ink)}
+.factory-steps strong{font-size:12px;font-weight:640}
+.factory-steps small{color:var(--quiet);font-size:10.5px;font-weight:550}
+.factory-steps button[aria-pressed=true] small{color:var(--blue-ink)}
+.factory-file{margin-top:12px}
+.factory-file h4{margin:0 0 6px;font-size:12px}
+.factory-file pre{margin:0;max-height:220px;overflow:auto;padding:10px 12px;border-radius:8px;background:var(--soft);font-size:11.5px;line-height:1.45;white-space:pre}
 @media(max-width:760px){.work-modes{flex-wrap:wrap}.work-modes button:not(.hint-i){flex:1 1 40%}}
 
 .section-hint{position:relative;display:inline-flex;flex:none;align-items:center}
