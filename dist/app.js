@@ -320,7 +320,7 @@
     return fields;
   }
   function renderPieceMarkdown(source) {
-    const inline = (raw) => esc(raw).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    const inline = (raw) => esc(raw).replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>').replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
     const out = [];
     let list = "";
@@ -349,12 +349,46 @@
     close();
     return out.length ? `<div class="piece-md">${out.join("")}</div>` : "";
   }
+  const FACTORY_ORDER = ["spec", "adr", "code_change", "test_report", "security_report", "runbook", "incident_postmortem", "automation_flow"];
+  const FACTORY_NAME = { spec: "Spec", adr: "ADR", code_change: "Cambio", test_report: "Pruebas", security_report: "Seguridad", runbook: "Runbook", incident_postmortem: "Incidente", automation_flow: "Flujo" };
+  const factoryFocus = new Map();
+  function factoryPieces(room) {
+    return FACTORY_ORDER.flatMap((type) => (room.pieces || []).filter((piece) => piece.type === type));
+  }
+  function factoryMark(piece) {
+    const content = piece.artifact || {};
+    if (piece.type === "adr") return content.status === "accepted" ? "Aceptado" : content.status === "proposed" ? "Propuesto" : "";
+    if (piece.type === "code_change") return content.review?.status === "approved" ? "Revisado" : content.pr ? "PR abierto" : "";
+    if (piece.type === "test_report") return content.status === "passed" ? "En verde" : content.status === "failed" ? "Falló" : "";
+    if (piece.type === "security_report") return content.status === "clean" ? "Sin hallazgos" : content.status === "findings" ? "Con hallazgos" : "";
+    if (piece.type === "automation_flow") return content.status === "active" ? "Activo" : content.status === "tested" ? "Probado" : "";
+    return "";
+  }
+  function factoryDiffs(art) {
+    return (Array.isArray(art.files) ? art.files : []).map((file) => {
+      const body = String(file.diff || file.content || "").split("\n").slice(0, 40).join("\n");
+      if (!body) return "";
+      return `<section class="factory-file"><h4><code>${esc(file.path || "archivo")}</code></h4><pre>${esc(body)}</pre></section>`;
+    }).join("");
+  }
+  function factoryStage(room) {
+    const pieces = factoryPieces(room);
+    if (pieces.length < 2) return "";
+    const selected = pieces.find((piece) => piece.id === factoryFocus.get(room.id)) || pieces[pieces.length - 1];
+    factoryFocus.set(room.id, selected.id);
+    const steps = pieces.map((piece) => {
+      const mark = factoryMark(piece);
+      return `<button type="button" data-act="factory-piece" data-id="${esc(piece.id)}" aria-pressed="${piece.id === selected.id}"><strong>${FACTORY_NAME[piece.type] || esc(piece.type)}</strong>${mark ? `<small>${esc(mark)}</small>` : ""}</button>`;
+    }).join("");
+    const art = selected.artifact || {};
+    return `<section class="factory-board"><header class="factory-head"><h3>Fábrica de software</h3><p>${esc(art.title || selected.title || "Entrega en curso")}</p></header><div class="factory-steps" role="tablist">${steps}</div><div class="factory-piece">${pieceStage(art)}${selected.type === "code_change" ? factoryDiffs(art) : ""}</div></section>`;
+  }
   function pieceStage(art) {
     if (art.type === "poster" || art.type === "document" || art.headline) return poster(art);
     const summary = typeof art.summaryMarkdown === "string" ? art.summaryMarkdown : "";
     const title = pieceTitle(art);
     const lines = pieceFields(art).filter((field) => !["name", "summaryMarkdown", "title", "color"].includes(field.key) && field.value.trim()).slice(0, 8);
-    const extra = lines.map((field) => `<section class="piece-field"><h4>${esc(fieldLabel(field.key))}</h4>${field.value.includes("\n") || /^[-*#]/.test(field.value.trim()) ? renderPieceMarkdown(field.value) : `<p>${esc(field.value)}</p>`}</section>`).join("");
+    const extra = summary ? "" : lines.map((field) => `<section class="piece-field"><h4>${esc(fieldLabel(field.key))}</h4>${field.value.includes("\n") || /^[-*#]/.test(field.value.trim()) ? renderPieceMarkdown(field.value) : `<p>${esc(field.value)}</p>`}</section>`).join("");
     const repeated = new RegExp("^#{1,4}\\s+" + title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*$", "im").test(summary);
     return `<article class="document-art piece-any">${repeated ? "" : `<h3>${esc(title)}</h3>`}${summary ? renderPieceMarkdown(summary) : ""}${extra}</article>`;
   }
@@ -392,7 +426,7 @@
     return `<div class="piece-fields">${fields.map((field) => `<label>${esc(fieldLabel(field.key))}${field.kind === "text" ? `<input name="${esc(field.key)}" data-kind="text" value="${esc(field.value)}">` : `<textarea name="${esc(field.key)}" data-kind="${field.kind}" rows="${field.kind === "lines" ? 4 : 3}">${esc(field.value)}</textarea>`}</label>`).join("")}<button type="button" class="muted-btn" data-act="piece-save">${icon("check", 12)}Guardar versión</button></div>`;
   }
   function workbench(room) {
-    const stage = `<div class="art-stage">${pieceStage(room.artifact)}</div>`;
+    const stage = `<div class="art-stage">${factoryStage(room) || pieceStage(room.artifact)}</div>`;
     if (workMode === "visual") return stage + visualEditor(room.artifact);
     if (workMode === "prompt") return promptDock(room);
     if (workMode === "agent") return agentPane(room);
@@ -700,6 +734,7 @@
         try { sessionStorage.setItem("agora.workMode", workMode); } catch {}
         renderWork();
         break;
+      case "factory-piece": factoryFocus.set(roomId, id); renderWork(); break;
       case "piece-send": deliverPieceAsk(document.getElementById("piece-agent")?.value, piecePrompt); break;
       case "piece-hand": deliverPieceAsk(id, "tomá la versión vigente y seguila. Cuando cambies algo, dejá una versión nueva."); break;
       case "piece-save": {

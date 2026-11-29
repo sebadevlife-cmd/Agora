@@ -148,6 +148,20 @@
       return { id: revision.id, label: revision.label, time: clock(new Date(revision.createdAt)), createdAt: revision.createdAt, author: revision.author.id, note: revision.note, artifact: artifactView(meta, revision.content) };
     }
 
+    function rememberPiece(meta, revision) {
+      return {
+        id: meta.id, type: meta.type, title: meta.title,
+        label: revision?.label || "", note: revision?.note || "",
+        artifact: artifactView(meta, revision?.content)
+      };
+    }
+    function upsertPiece(room, meta, revision) {
+      const piece = rememberPiece(meta, revision);
+      room.pieces = room.pieces || [];
+      const index = room.pieces.findIndex((item) => item.id === piece.id);
+      if (index >= 0) room.pieces[index] = piece;
+      else room.pieces.push(piece);
+    }
     function setArtifact(room, meta, revisions) {
       room.artifactMeta = meta;
       const current = meta.currentRevision || revisions[0];
@@ -168,6 +182,7 @@
       room.meet = snapshot.meet || { participants: [] };
       const known = new Set(["cursor", "room", "members", "messages", "messagesCursor", "artifacts", "soul", "drive", "meet", "reason"]);
       room.extra = Object.fromEntries(Object.entries(snapshot).filter(([key]) => !known.has(key)));
+      room.pieces = (snapshot.artifacts || []).map((meta) => rememberPiece(meta, meta.currentRevision));
       const artifacts = snapshot.artifacts || [];
       const main = artifacts.find((a) => a.id === room.artifactMeta?.id) || artifacts[0];
       if (main) {
@@ -204,11 +219,13 @@
           break;
         }
         case "artifact.created":
+          upsertPiece(room, payload.artifact, payload.artifact.currentRevision);
           if (!room.artifactMeta) setArtifact(room, payload.artifact, []);
           break;
         case "artifact.revision_created": {
-          if (room.artifactMeta && payload.artifact.id !== room.artifactMeta.id) return;
           const meta = { ...payload.artifact, currentRevision: payload.revision };
+          upsertPiece(room, meta, payload.revision);
+          if (room.artifactMeta && payload.artifact.id !== room.artifactMeta.id) break;
           room.artifactMeta = meta;
           room.artifact = artifactView(meta, payload.revision.content);
           if (!room.versions.some((v) => v.id === payload.revision.id)) room.versions.unshift(toVersion(meta, payload.revision));
