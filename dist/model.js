@@ -161,7 +161,7 @@
     const description = normalizeText(options.description).slice(0, 500);
     const artifact = options.type === "poster" ? {
       ...posterPiece(), name: "Cartel de " + name, headline: name, subtitle: description
-    } : documentPiece("Documento de trabajo", name, description, []);
+    } : { ...documentPiece("Documento de trabajo", name, description, []), ...structuredClone(options.brief) };
     const room = {
       id: uid(), name, kind: options.kind === "department" ? "department" : "project", icon: "folder",
       description, members, artifact, messages: [],

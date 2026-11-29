@@ -53,7 +53,7 @@
 
   function createPanel(ctx) {
     const people = Object.values(ctx.M.people);
-    return `<form data-form="create" class="ag-form">${field('name', 'Nombre de la sala', '', { required: true, focus: true, max: 80, placeholder: 'Ej. Campaña de primavera' })}
+    return `<form data-form="create" class="ag-form"><label class="ag-field"><span>Plantilla</span><select name="workspaceTemplate"><option value="">Personalizada</option>${window.AgoraWorkspace.templates.map((t,i)=>`<option value="${i}">${escape(t[0])}</option>`).join('')}</select></label>${field('name', 'Nombre de la sala', '', { required: false, focus: true, max: 80, placeholder: 'Ej. Campaña de primavera' })}
       ${field('description', 'Descripción (opcional)', '', { multi: true, max: 320, placeholder: '¿Qué van a trabajar en esta sala?' })}
       <fieldset><legend>Tipo de sala</legend>${options('kind', [['project', 'Proyecto', ctx.icon('layers', 16)], ['department', 'Departamento', ctx.icon('building-2', 16)]], 'project')}</fieldset>
       <fieldset><legend>Pieza inicial</legend>${options('type', [['document', 'Documento', ctx.icon('file-text', 16)], ['poster', 'Cartel', ctx.icon('image', 16)]], 'document')}</fieldset>
@@ -165,6 +165,21 @@
       const targetRoom = event.target.closest('[data-room]');
       if (targetRoom) { dialog.close(); ctx.onRoom(targetRoom.dataset.room); }
     }, events);
+    dialog.addEventListener('change', (event) => {
+      if (event.target.name !== 'workspaceTemplate') return;
+      const form = event.target.form;
+      const template = window.AgoraWorkspace.templates[event.target.value];
+      form.elements.namedItem('name').value = template?.[0] || '';
+      form.elements.description.value = template?.[2] || '';
+      form.elements.kind.value = template?.[1] || 'project';
+      form.elements.type.value = 'document';
+      for (const box of form.querySelectorAll('[name="members"]:enabled')) {
+        const person = ctx.M.people[box.value];
+        box.checked = template?.[3] === 'ai-factory'
+          ? person.type === 'agent' && /tech lead|fullstack|frontend|devops|^QA|seguridad|n8n|soporte IT|^tecnología$/i.test(person.role)
+          : (person.key ?? person.id) === 'nico';
+      }
+    }, events);
     dialog.addEventListener('input', (event) => {
       if (event.target.id === 'ag-find') showResults(dialog, ctx, event.target.value);
       if (event.target.id === 'ag-color') dialog.querySelector('.ag-color output').textContent = event.target.value;
@@ -186,9 +201,10 @@
           if (!str('email')) throw Error('Escribí tu correo.');
           await ctx.onLogin(str('email'), String(data.get('password') ?? ''));
         } else if (mode === 'create') {
-          if (!str('name')) throw Error('Escribí un nombre para la sala.');
+          const template = str('workspaceTemplate') === '' ? null : window.AgoraWorkspace.templates[Number(str('workspaceTemplate'))];
+          if (!str('name') && !template) throw Error('Escribí un nombre para la sala.');
           const roster = [...new Set([ctx.M.currentUser, ...selected])];
-          const room = await ctx.M.createRoom(ctx.state, { name: str('name'), description: str('description'), kind: str('kind'), members: roster, type: str('type') });
+          const room = await ctx.M.createRoom(ctx.state, { name: str('name') || template?.[0], description: str('description'), kind: str('kind'), members: roster, type: str('type'), brief: template?.[3] === 'ai-factory' ? window.AgoraWorkspace.factoryBrief : null });
           if (!room) throw Error('No se pudo crear la sala. Revisá el nombre.');
           dialog.close(); ctx.onRoom(room.id); ctx.toast('Sala creada');
         } else if (mode === 'members') {
