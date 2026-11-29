@@ -4,9 +4,10 @@ import { notFound } from "../../lib/errors.ts";
 import { defineModule } from "../../lib/module.ts";
 import { runtimeOf } from "../jobs/runtime.ts";
 import { requireOrgAdmin } from "./admin.ts";
+import { connectionInventory } from "./availability.ts";
 import {
   connectionFromRow, connectionReady, createProvider, deleteProvider, envConnections, envDto, findProviderRow, listProviderRows,
-  saveProbe, toProviderDto, updateProvider
+  orgConnections, saveProbe, toProviderDto, updateProvider
 } from "./connections.ts";
 import { discoverLocal } from "./discovery.ts";
 import { testConnection } from "./gateway.ts";
@@ -87,6 +88,17 @@ export default defineModule({
       const actor = actorOf(request);
       const rows = await listProviderRows(db, actor.orgId);
       return { providers: [...rows.map(toProviderDto), ...envConnections(runtime.env).map(envDto)] };
+    });
+
+    api.get("/model-providers/available", async (request) => {
+      const actor = actorOf(request);
+      await requireOrgAdmin(db, actor);
+      const { refresh } = z.object({ refresh: z.enum(["true", "false"]).optional() }).parse(request.query);
+      const connections = await orgConnections(runtime, actor.orgId);
+      const inventory = await Promise.all(connections.map(async conn => ({
+        id: conn.id, ...await connectionInventory(runtime, conn, refresh === "true")
+      })));
+      return { inventory };
     });
 
     api.post("/model-providers", async (request, reply) => {
@@ -175,7 +187,7 @@ export default defineModule({
     // --- Ruteo ---------------------------------------------------------------
     api.get("/model-routing", async (request) => {
       const actor = actorOf(request);
-      return loadRouting(db, actor.orgId);
+      return { ...await loadRouting(db, actor.orgId), serverDefault: runtime.env.defaultModel };
     });
 
     api.put("/model-routing", async (request) => {

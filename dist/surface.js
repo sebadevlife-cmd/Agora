@@ -8,8 +8,9 @@
     ['meet', 'Meet', 'video', 'Reunión permanente de la sala'],
     ['workflows', 'Workflows', 'workflow', 'Secuencias de tareas de la sala'],
     ['tools', 'Tools', 'wrench', 'Capacidades integradas de los agentes'],
-    ['agents', 'Agentes', 'bot', 'Prompt y conocimiento de los agentes'],
-    ['drive', 'Drive', 'hard-drive', 'Archivos de la sala']
+    ['agents', 'Agents', 'bot', 'Prompt y conocimiento de los agentes'],
+    ['drive', 'Drive', 'hard-drive', 'Archivos de la sala'],
+    ['workspace', 'Proyecto', 'folder', 'Tareas, acuerdos, especialistas y entregables']
   ];
   const titles = Object.fromEntries(items.map(([id, label, glyph, detail]) => [id, { label, glyph, detail }]));
   const riskLabels = { read: 'Lectura', write: 'Escritura', external: 'Externa', publish: 'Publicación' };
@@ -94,14 +95,14 @@
 
   // --- Cajón ----------------------------------------------------------------------
 
-  function open(name, source) {
+  function open(name, source, initialView = {}) {
     if (!titles[name] || !room()) return;
     const isMobileItem = source?.getAttribute('role') === 'menuitem';
     trigger = isMobileItem ? document.querySelector('.rm-toggle') : source || document.querySelector(`.rm-item[data-panel="${name}"]`);
     document.querySelectorAll('.rm-item').forEach((button) => button.setAttribute('aria-expanded', String(button.dataset.panel === name)));
     panel = name;
     panelRoom = room().id;
-    view = {};
+    view = initialView;
     const { label, glyph } = titles[name];
     drawer.dataset.panel = name;
     drawer.innerHTML = `<div class="sf-shell"><header class="sf-head"><span class="sf-head-icon">${icon(glyph, 18)}</span><div><h2 id="sf-heading" tabindex="-1">${esc(label)}</h2><p>${esc(room().name)}</p></div><button type="button" class="sf-close" data-sf="close" aria-label="Cerrar ${esc(label)}">${icon('x', 18)}</button></header><div class="sf-body" aria-busy="true"></div></div>`;
@@ -758,10 +759,11 @@
       const agent = person(view.agentId);
       const toolIds = new Set(config.toolIds || []);
       const editable = canEditRoom();
+      const roomModel = configRes.sources?.model === 'room' ? config.model : '';
       body.innerHTML = `<button type="button" class="sf-back" data-sf="ag-back">${icon('chevron-left', 14)}Agentes de la sala</button>
         <form class="sf-form" data-sf-form="agent"><div class="sf-card sf-agent-card">${ctx.avatar(view.agentId, 40)}<div><h3 data-focus>${esc(agent.name)}</h3><p>${esc(agent.role || '')}</p></div></div>
         <label class="sf-field"><span>Prompt de sistema</span><textarea name="systemPrompt" rows="10" ${editable ? '' : 'readonly'}>${esc(config.systemPrompt || '')}</textarea></label>
-        <div class="sf-grid-2"><label class="sf-field"><span>Modelo</span><input type="text" name="model" maxlength="120" value="${esc(config.model || '')}" ${editable ? '' : 'readonly'}></label>
+        <div class="sf-grid-2"><label class="sf-field"><span>Modelo preferido de la sala <small>opcional</small></span><input type="text" name="model" maxlength="120" value="${esc(roomModel)}" placeholder="Heredar el ruteo del agente" ${editable ? '' : 'readonly'}></label>
         <label class="sf-field"><span>Temperatura <output>${esc(config.temperature ?? 0.7)}</output></span><input type="range" name="temperature" min="0" max="2" step="0.1" value="${esc(config.temperature ?? 0.7)}" ${editable ? '' : 'disabled'}></label></div>
         <fieldset class="sf-field"><legend>Conocimiento especializado</legend><div class="sf-knowledge-list">${(config.knowledge || []).map((item) => knowledgeRow(item, view.files)).join('') || ''}</div>${editable ? `<button type="button" class="sf-btn sf-quiet" data-sf="k-add">${icon('plus', 14)}Agregar conocimiento</button>` : ''}</fieldset>
         <fieldset class="sf-field"><legend>Herramientas</legend>${tools.length ? `<div class="sf-checks">${tools.map((tool) => `<label class="sf-check"><input type="checkbox" name="toolIds" value="${esc(tool.id)}" ${toolIds.has(tool.id) ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>${esc(tool.name)} <span class="sf-risk is-${esc(tool.risk)}">${esc(riskLabels[tool.risk] || tool.risk)}</span></span></label>`).join('')}</div>` : `<p class="sf-muted">${[...toolIds].length ? esc([...toolIds].join(', ')) : 'Sin herramientas asignadas.'}</p>`}</fieldset>
@@ -770,6 +772,7 @@
         ${editable ? `<div class="sf-actions sf-sticky"><button type="submit" class="sf-btn sf-primary">${icon('check', 14)}Guardar configuración</button></div>` : ''}</form>`;
       view.toolsAvailable = Boolean(toolsRes);
       view.config = config;
+      view.roomModel = roomModel;
       return;
     }
     let agents;
@@ -801,13 +804,14 @@
     }).filter((item) => item.title);
     const next = {
       systemPrompt: String(data.get('systemPrompt') || ''),
-      model: String(data.get('model') || '').trim(),
       temperature: Number(data.get('temperature')),
       knowledge,
       memory: { ...(view.config.memory || {}), preferences: lines(data.get('preferences')) },
       toolIds: view.toolsAvailable ? data.getAll('toolIds').map(String) : (view.config.toolIds || [])
     };
     const payload = Object.fromEntries(Object.entries(next).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(view.config[key])));
+    const roomModel = String(data.get('model') || '').trim();
+    if (roomModel !== view.roomModel) payload.model = roomModel || null;
     const error = form.querySelector('.sf-error');
     if (!Object.keys(payload).length) { error.hidden = true; ctx.toast('No hay cambios para guardar'); return; }
     const submit = form.querySelector('[type=submit]');
@@ -815,6 +819,7 @@
     try {
       const res = await ctx.api.api.put(`/rooms/${room().id}/agents/${view.agentId}/config`, payload);
       view.config = res?.config || res || { ...view.config, ...next };
+      view.roomModel = roomModel;
       error.hidden = true;
       ctx.toast('Configuración guardada');
     } catch (issue) {
@@ -885,7 +890,119 @@
     }
   }
 
-  const renderers = { soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive };
+  async function renderWorkspace(body, alive) {
+    const r = room();
+    const workspace = window.AgoraWorkspace;
+    const base = '/rooms/' + encodeURIComponent(r.id);
+    const { tasks, decisions } = workspace.extractMinutes(r.messages || []);
+    const [directory, artifacts, workflows] = ctx.live ? await Promise.all([
+      ctx.api.api.get('/spaces/current/directory'),
+      ctx.api.api.get(base + '/artifacts'),
+      ctx.api.api.get(base + '/workflows')
+    ]) : [{ people: [] }, { artifacts: [] }, { workflows: [] }];
+    if (!alive()) return;
+    body.replaceChildren();
+    const append = (parent, tag, text) => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      parent.append(el);
+      return el;
+    };
+    const section = title => {
+      const el = append(body, 'section', '');
+      el.className = 'sf-section';
+      append(el, 'h3', title);
+      return el;
+    };
+    const button = (parent, label, action, disabled = false) => {
+      const el = append(parent, 'button', label);
+      el.type = 'button';
+      el.className = 'sf-btn';
+      el.disabled = disabled;
+      el.onclick = () => guarded(el, action);
+      return el;
+    };
+
+    const minutes = section('Acta de la conversación');
+    append(minutes, 'p', 'Ágora toma las líneas del chat que empiezan con «Tarea:», «Acción:», «Acuerdo:» o «Decisión:». Revisá el borrador antes de guardar.');
+    const draft = [
+      ...decisions.map(item => ({ ...item, label: 'Decisión' })),
+      ...tasks.map(item => ({ ...item, label: 'Tarea' }))
+    ];
+    const draftKey = draft.map(item => item.messageId + ' ' + item.text).join('\n');
+    if (draft.length) {
+      const input = append(minutes, 'textarea', '');
+      input.className = 'sf-project-draft';
+      input.setAttribute('aria-label', 'Borrador del acta');
+      input.rows = 6;
+      input.value = draft.map(item => `${item.label}: ${item.text} [mensaje ${item.messageId}]`).join('\n');
+      button(minutes, view.savedMinutes === draftKey ? 'Acta guardada' : 'Guardar acta versionada', async () => {
+        const points = input.value.split('\n').map(line => line.trim()).filter(Boolean);
+        if (!points.length || points.length > 200 || points.some(line => line.length > 1000)) {
+          throw new Error('Escribí entre 1 y 200 líneas de hasta 1000 caracteres.');
+        }
+        const sourceMessageIds = [...new Set(draft.map(item => item.messageId))];
+        await ctx.api.api.post(base + '/artifacts', {
+          type: 'document', title: 'Acta de reunión', note: 'Acta de la conversación',
+          content: { name: 'Acta de reunión', headline: 'Acuerdos y tareas', points, sourceMessageIds }
+        });
+        if (alive()) {
+          view.savedMinutes = draftKey;
+          ctx.toast('Acta guardada. La vas a encontrar en Entregables.');
+          await load();
+        }
+      }, !ctx.live || !canEditRoom() || view.savedMinutes === draftKey);
+    } else {
+      append(minutes, 'p', 'Todavía no hay tareas ni acuerdos registrados en el chat.');
+    }
+    if (!ctx.live) return;
+
+    const people = section('Especialistas');
+    const search = append(people, 'input', '');
+    search.type = 'search';
+    search.placeholder = 'Buscar por nombre o función';
+    search.setAttribute('aria-label', 'Buscar especialistas');
+    const list = append(people, 'div', '');
+    const currentMembers = new Set(r.members);
+    function showPeople() {
+      list.replaceChildren();
+      const matches = workspace.filterPeople(directory.people || [], search.value);
+      if (!matches.length) append(list, 'p', 'No encontramos especialistas.');
+      for (const person of matches) {
+        const row = append(list, 'div', '');
+        row.className = 'sf-card sf-project-person';
+        append(row, 'strong', [person.name, person.role].filter(Boolean).join(' · '));
+        if (currentMembers.has(person.id)) append(row, 'small', 'En la sala');
+        else button(row, 'Convocar', async () => {
+          await ctx.api.api.post(base + '/members', { members: [{ type: 'agent', id: person.id }] });
+          currentMembers.add(person.id);
+          if (alive()) showPeople();
+        }, !canEditRoom());
+      }
+    }
+    search.oninput = showPeople;
+    showPeople();
+
+    const deliverables = section('Entregables');
+    if (!artifacts.artifacts?.length) append(deliverables, 'p', 'Todavía no hay entregables.');
+    for (const artifact of artifacts.artifacts || []) {
+      const details = append(deliverables, 'details', '');
+      details.className = 'sf-card';
+      append(details, 'summary', [artifact.title, artifact.currentRevision?.label].filter(Boolean).join(' · '));
+      append(details, 'pre', workspace.describe(artifact.currentRevision?.content)).className = 'sf-project-content';
+    }
+
+    const flows = section('Workflows disponibles');
+    if (!workflows.workflows?.length) append(flows, 'p', 'Todavía no hay workflows en esta sala.');
+    for (const workflow of workflows.workflows || []) {
+      const row = append(flows, 'div', '');
+      row.className = 'sf-card sf-project-person';
+      append(row, 'strong', workflow.name);
+      button(row, 'Ver workflow', () => open('workflows', null, { workflowId: workflow.id }));
+    }
+  }
+
+  const renderers = { workspace: renderWorkspace, soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive };
 
   // --- Eventos del cajón -------------------------------------------------------------
 

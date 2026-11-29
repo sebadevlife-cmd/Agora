@@ -11,6 +11,12 @@ export interface RoomAgent {
   role: string;
 }
 
+interface RoutedAgent {
+  id: string;
+  direct: boolean;
+  agentCount: number;
+}
+
 /** Agentes de la sala que pueden escribir (rol "agent"), en orden de incorporación. */
 export async function writableAgents(q: Queryable, orgId: string, roomId: string): Promise<RoomAgent[]> {
   return q.query<RoomAgent>(
@@ -29,14 +35,19 @@ export async function writableAgents(q: Queryable, orgId: string, roomId: string
  */
 export async function routeMessage(
   q: Queryable,
-  input: { orgId: string; roomId: string; text: string; artifactType: string | null; defaultModel: string }
-): Promise<RoomAgent | null> {
+  input: { orgId: string; roomId: string; text: string; artifactType: string | null; defaultModel: string; group?: boolean }
+): Promise<RoutedAgent | null> {
   const agents = await writableAgents(q, input.orgId, input.roomId);
   if (!agents.length) return null;
   const text = fold(input.text);
-  const mentioned = agents.find((agent) =>
-    new RegExp(`(?:^|[\\s(¿¡,.;:])@?(?:${escapeRegExp(fold(agent.name))}|${escapeRegExp(fold(agent.slug))})\\b`).test(text));
-  if (mentioned) return mentioned;
+  const selected = (agent: RoomAgent, direct = false) => ({ id: agent.id, direct, agentCount: agents.length });
+  const mentioned = agents.find((agent) => {
+    const name = `(?:${escapeRegExp(fold(agent.name))}|${escapeRegExp(fold(agent.slug))})`;
+    return new RegExp(`(?:^|[\\s(¿¡,.;:])@${name}(?![\\w-])`).test(text)
+      || new RegExp(`^\\s*${name}\\s*[, :!?¿]`).test(text);
+  });
+  if (mentioned) return selected(mentioned, true);
+  if (/(?:^|[\s(¿¡,.;:])@[\w-]+/.test(text)) return null;
 
   const configs = await loadAgentConfigs(q, input.orgId, input.roomId, agents.map((agent) => agent.id), input.defaultModel);
   const auto = agents.filter((agent) => configs.get(agent.id)?.config.routing.mode !== "mention");
@@ -52,10 +63,10 @@ export async function routeMessage(
       bestScore = score;
     }
   }
-  if (best) return best;
-  if (input.artifactType) {
+  if (best) return selected(best);
+  if (input.artifactType && (!input.group || /\b(pieza|cartel|documento|reescrib|edit|cambi|agreg|actualiz)/.test(text))) {
     const affinity = auto.find((agent) => configs.get(agent.id)?.config.routing.artifactTypes.includes(input.artifactType!));
-    if (affinity) return affinity;
+    if (affinity) return selected(affinity);
   }
-  return auto[0]!;
+  return input.group ? null : selected(auto[0]!);
 }

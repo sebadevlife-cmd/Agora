@@ -3,10 +3,12 @@ import { AppError } from "../../lib/errors.ts";
 export type LlmErrorKind =
   | "auth"
   | "rate_limit"
+  | "provider_quota"
   | "context_length"
   | "content_filter"
   | "timeout"
   | "unavailable"
+  | "no_model"
   | "bad_request"
   | "budget";
 
@@ -15,10 +17,12 @@ const RETRYABLE = new Set<LlmErrorKind>(["rate_limit", "timeout", "unavailable"]
 const MESSAGES: Record<LlmErrorKind, string> = {
   auth: "El proveedor de modelos rechazó la credencial.",
   rate_limit: "El proveedor de modelos limitó las solicitudes; reintentamos más tarde.",
+  provider_quota: "La cuenta del proveedor agotó su saldo o cuota. Revisá la facturación o elegí otra conexión.",
   context_length: "El pedido supera la ventana de contexto del modelo.",
   content_filter: "El proveedor bloqueó la respuesta por sus filtros de contenido.",
   timeout: "El proveedor de modelos tardó demasiado en responder.",
   unavailable: "El proveedor de modelos no está disponible.",
+  no_model: "El agente no encontró un modelo compatible disponible. Revisá las conexiones de inferencia.",
   bad_request: "El proveedor de modelos rechazó la solicitud.",
   budget: "Se alcanzó el presupuesto de modelos y no hay un modelo local disponible."
 };
@@ -86,6 +90,9 @@ export function classifyHttpError(status: number, body: unknown, headers: Header
   const text = `${code} ${message}`;
   const detail = scrub(message).replace(/\s+/g, " ").slice(0, 200);
   const base = { providerStatus: status, provider };
+  if (status === 402 || ([403, 429].includes(status) && /insufficient[_ ](?:quota|balance|credits)|credit balance is too low|余额不足|可用资源包/i.test(text))) {
+    return new LlmError("provider_quota", "", base);
+  }
   if (status === 401 || status === 403) return new LlmError(FILTER.test(text) ? "content_filter" : "auth", detail, base);
   if (status === 429) return new LlmError("rate_limit", detail, { ...base, retryAfterMs: parseRetryAfter(headers, body) });
   if (status === 408 || status === 504) return new LlmError("timeout", detail, base);

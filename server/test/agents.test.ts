@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { triggerOf } from "../src/modules/agents/module.ts";
+import { trackRoomReader } from "../src/modules/events/presence.ts";
 import { registerModelProvider } from "../src/modules/agents/models/index.ts";
 import type { ModelRequest } from "../src/modules/agents/models/types.ts";
 import { SimulatedCrash } from "../src/modules/jobs/queue.ts";
@@ -45,6 +46,80 @@ beforeAll(async () => {
   await triggerOf(rt).pollOnce(); // fija el piso: lo sembrado no dispara respuestas
 });
 afterAll(() => t.close());
+
+describe("turnos conversacionales", () => {
+  it("da más tiempo al grupo, cede ante mensajes nuevos y deja pasar una mención", async () => {
+    const stopSeba = trackRoomReader(t.db, forma, t.seed.users.seba!);
+    const stopOtherTab = trackRoomReader(t.db, forma, t.seed.users.seba!);
+    const planned = async (text: string) => {
+      const { message } = (await say(seba, forma, text)).json();
+      await triggerOf(rt).pollOnce();
+      const [job] = await t.db.query<{ run_at: Date }>("SELECT run_at FROM job WHERE idempotency_key = $1", [`reply:${message.id}`]);
+      return { id: message.id, wait: job && new Date(job.run_at).getTime() - new Date(message.createdAt).getTime() };
+    };
+    try {
+      const solo = await planned("¿Cómo va el cartel?");
+      expect(solo.wait).toBe(1_200);
+      const stopJulia = trackRoomReader(t.db, forma, t.seed.users.julia!);
+      try {
+        const group = await planned("¿Revisamos el cartel de nuevo?");
+        expect(group.wait).toBeGreaterThan(solo.wait!);
+        expect((await planned("@Nico, ¿qué opinás del cartel?")).wait).toBeLessThan(1_000);
+        await rt.queue.drain({ ignoreDelay: true });
+        const [result] = await t.db.query<{ result: unknown }>("SELECT result FROM job WHERE idempotency_key = $1", [`reply:${group.id}`]);
+        expect(result?.result).toEqual({ skipped: "conversation_turn" });
+      } finally {
+        stopJulia();
+      }
+    } finally {
+      stopSeba();
+      stopOtherTab();
+    }
+  });
+});
+
+describe("contexto de la mesa", () => {
+  // Usamos un agente distinto de los que comprueban las ediciones del runtime.
+  it("envía la versión vigente, su diff y el mensaje cuando se activa el agente", async () => {
+    const roomId = t.seed.rooms.producto!;
+    const artifactId = t.seed.artifacts.producto!;
+    const [base] = await revisionsOf(roomId, artifactId);
+    const points = base!.content.points as string[];
+    const edit = await seba.post(`/rooms/${roomId}/artifacts/${artifactId}/revisions`, {
+      baseRevisionId: base!.id,
+      content: { ...base!.content, points: ["Definir el CPI de prueba.", ...points] }
+    });
+    expect(edit.statusCode).toBe(201);
+    const { revision } = edit.json();
+    const received: ModelRequest[] = [];
+    registerModelProvider({
+      id: "diff-probe",
+      external: false,
+      available: () => true,
+      defaultModel: () => "diff",
+      async generate(request) {
+        received.push(request);
+        return { text: "Veo el cambio en la mesa.", toolCalls: [], provider: "diff-probe", model: "diff" };
+      }
+    });
+    const config = await seba.put("/model-routing", { defaultModel: "diff-probe" });
+    expect(config.statusCode).toBe(200);
+    try {
+      const message = await say(seba, roomId, "@Teo hice un cambio en la mesa.");
+      expect(message.statusCode).toBe(201);
+      await process();
+      expect(received).toHaveLength(1);
+      const prompt = received[0]!.system!;
+      expect(prompt).toContain(`Cambios de ${base!.label} a ${revision.label}`);
+      expect(prompt).toContain('+ $["points"][0] "Definir el CPI de prueba."');
+      expect(prompt).not.toContain('- $["points"]');
+      expect(prompt).toContain("Seba: @Teo hice un cambio en la mesa.");
+      expect(prompt).toContain(revision.id);
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+});
 
 describe("runtime de agentes", () => {
   it("lo sembrado no dispara respuestas", async () => {

@@ -1,6 +1,7 @@
 import { OUTBOX_CHANNEL } from "../../lib/outbox.ts";
 import type { MessageDto } from "../messages/service.ts";
 import type { Runtime } from "../jobs/runtime.ts";
+import { roomReaders } from "../events/presence.ts";
 import { routeMessage } from "./router.ts";
 
 export const AGENT_REPLY_JOB = "agent.reply";
@@ -95,6 +96,8 @@ export class MessageTrigger {
       for (const row of rows) {
         if (BigInt(row.id) > cursor) cursor = BigInt(row.id);
         const message = row.payload.message;
+        const readers = roomReaders(db, row.room_id);
+        const humanCount = new Set([...readers, message.author.id]).size;
         const [room] = await q.query<{ archived_at: Date | null }>("SELECT archived_at FROM room WHERE id = $1", [row.room_id]);
         if (!room || room.archived_at) continue;
         const [artifact] = await q.query<{ type: string }>(
@@ -102,16 +105,20 @@ export class MessageTrigger {
           [row.room_id]
         );
         const agent = await routeMessage(q, {
-          orgId: row.org_id, roomId: row.room_id, text: message.text, artifactType: artifact?.type ?? null, defaultModel: env.defaultModel
+          orgId: row.org_id, roomId: row.room_id, text: message.text, artifactType: artifact?.type ?? null,
+          defaultModel: env.defaultModel, group: humanCount > 1
         });
         if (!agent) continue;
+        const waitMs = agent.direct || !readers.size ? 0 : humanCount === 1
+          ? 1_200 : Math.min(9_000, 2_400 + 800 * humanCount + 350 * agent.agentCount);
         const { created } = await queue.enqueueTx(q, {
           orgId: row.org_id,
           roomId: row.room_id,
           agentId: agent.id,
           kind: AGENT_REPLY_JOB,
           idempotencyKey: `reply:${message.id}`,
-          payload: { messageId: message.id },
+          payload: { messageId: message.id, spontaneous: waitMs > 0, group: humanCount > 1 },
+          ...(waitMs ? { runAt: new Date(new Date(message.createdAt).getTime() + waitMs) } : {}),
           createdBy: message.author
         });
         if (created) enqueued += 1;

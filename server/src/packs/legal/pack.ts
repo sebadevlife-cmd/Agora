@@ -100,6 +100,7 @@ Los agentes extraen, puntúan y redactan borradores citando la página exacta de
       approvalRules: ["Las presentaciones ante la administración las hace una persona; vos preparás."],
       limits: [PII_LIMIT],
       slots: [{ title: "Calendario fiscal del estudio", hint: "Régimen de IVA, retenciones y particularidades." }],
+      knowledge: [{ title: "Criterios de trabajo", content: "Separá la fecha prevista de la confirmada. Registrá jurisdicción, período y fuente de cada obligación y derivá las dudas al especialista." }],
       toolIds: ["compliance.build_checklist"],
       routing: { keywords: ["fiscal", "impuesto", "iva", "modelo 303", "retencion", "compliance", "cumplimiento", "aeat"], artifactTypes: ["compliance_checklist"] },
       taskHint: "Obligaciones fiscales, calendario de cumplimiento y controles.",

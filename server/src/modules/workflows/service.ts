@@ -54,6 +54,39 @@ export async function listWorkflows(q: Queryable, actor: Actor, roomId: string) 
   return (await listEffectiveDefinitions(q, actor.orgId, room.id)).map((item) => toWorkflowDto(item, false));
 }
 
+/** Decisiones pendientes en las salas de la persona autenticada. */
+export async function pendingDecisions(q: Queryable, actor: Actor) {
+  if (actor.principal.type !== "human") throw forbidden();
+  const rows = await q.query<{
+    room_id: string; room_name: string; run_id: string; workflow_name: string;
+    step_id: string; name: string; role: string; started_at: Date | null;
+    input: { message?: unknown; inputs?: Record<string, unknown>; approverRoles?: string[] } | null;
+  }>(
+    `SELECT r.id AS room_id, r.name AS room_name, w.id AS run_id,
+            w.definition->>'name' AS workflow_name, s.step_id, s.name, m.role, s.started_at, s.input
+       FROM room_membership m JOIN room r ON r.id = m.room_id
+       JOIN workflow_run w ON w.room_id = r.id AND w.org_id = r.org_id
+       JOIN workflow_run_step s ON s.run_id = w.id
+      WHERE m.principal_type = 'human' AND m.principal_id = $1 AND r.org_id = $2
+        AND r.archived_at IS NULL AND w.status IN ('running', 'waiting')
+        AND s.type = 'human_approval' AND s.status = 'waiting'
+      ORDER BY s.started_at ASC, w.id, s.position`,
+    [actor.principal.id, actor.orgId]
+  );
+  return rows.map(row => ({
+    roomId: row.room_id,
+    roomName: row.room_name,
+    runId: row.run_id,
+    workflowName: row.workflow_name,
+    stepId: row.step_id,
+    title: row.name,
+    message: typeof row.input?.message === "string" ? row.input.message : "",
+    inputs: row.input?.inputs ?? {},
+    startedAt: row.started_at ? new Date(row.started_at).toISOString() : null,
+    canDecide: ["owner", "editor"].includes(row.role) && (row.input?.approverRoles ?? ["owner", "editor"]).includes(row.role)
+  }));
+}
+
 export async function getWorkflow(q: Queryable, actor: Actor, roomId: string, key: string) {
   const { room } = await requireRoomAccess(q, actor, roomId);
   return toWorkflowDto(await effectiveDefinition(q, actor.orgId, room.id, key), true);

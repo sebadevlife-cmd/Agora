@@ -122,6 +122,9 @@ Trabajamos con OKR trimestrales, un ritmo semanal corto y decisiones escritas. L
       qualityBar: ["Breve y accionable.", "Sin adjetivos ni relleno.", "Nada de contenido de salas sin acceso."],
       deliverables: ["Mensaje en la sala con el resumen del día."],
       approvalRules: ["Si la sala lo configuró, el resumen espera aprobación antes de publicarse."],
+      knowledge: [
+        { title: "Criterios del resumen diario", content: "Ordená aprobaciones y bloqueos por urgencia. Indicá la sala de origen y la decisión que hace falta. Usá sólo los metadatos permitidos para salas con residencia estricta." }
+      ],
       toolIds: ["briefing.rooms_digest"],
       routing: { mode: "mention", keywords: ["resumen", "briefing", "novedades", "matutino"], artifactTypes: [] },
       taskHint: "Resúmenes del día o de la semana sobre el estado de las salas.",
