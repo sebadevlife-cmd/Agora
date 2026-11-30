@@ -158,9 +158,11 @@ export async function ensureFactoryRepoAccess(db: Db): Promise<{ summary: string
         }
       }
     }
-    if (live && repo) {
-      liveOrgs += 1;
-      const githubConfig = { mode: "live", allowedRepos: [repo], repo };
+    if (repo) {
+      if (live) liveOrgs += 1;
+      const githubConfig = live
+        ? { mode: "live", allowedRepos: [repo], repo }
+        : { mode: "mock", allowedRepos: [repo], repo, needsConnection: true };
       for (const toolId of GITHUB_TOOLS) {
         await updateRoomTool(db, actor, room.id, toolId, { enabled: true, config: githubConfig });
       }

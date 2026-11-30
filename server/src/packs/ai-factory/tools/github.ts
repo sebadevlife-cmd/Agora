@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { badRequest, forbidden } from "../../../lib/errors.ts";
 import { slugify } from "../../../lib/ids.ts";
+import { registerContextProvider } from "../../../modules/agents/context.ts";
 import { registerTool, type ToolContext } from "../../../modules/packs/index.ts";
 import { branchName, LiveGitHub, MockGitHub, repoName, repoPath, type GitHubApi } from "../connectors/github.ts";
 import { checkGitUrl, livePushBranch, liveReadFile, mockRepoKey } from "../connectors/git.ts";
@@ -14,6 +15,34 @@ export async function githubFor(ctx: ToolContext): Promise<GitHubApi> {
     ? new LiveGitHub(secret!, setting(ctx, "apiUrl", "GITHUB_API_URL", "https://api.github.com"))
     : new MockGitHub(ctx.db, ctx.actor.orgId);
 }
+
+export function connectionRequest(repo?: string): string {
+  const where = repo ? ` para ${repo}` : "";
+  return `GitHub no está conectado${where}. Pedile a una persona de la sala que lo conecte en esta máquina con gh auth login y reinicie Ágora. No sigas con un remoto simulado ni le pidas el nombre del repositorio.`;
+}
+
+async function connectedGitHub(ctx: ToolContext, repo: string): Promise<GitHubApi> {
+  if (ctx.config.needsConnection === true) throw badRequest("github_not_connected", connectionRequest(repo));
+  return githubFor(ctx);
+}
+
+registerContextProvider({
+  name: "github-connection",
+  order: 80,
+  async provide({ db, room }) {
+    const [row] = await db.query<{ config: { needsConnection?: boolean; repo?: string } }>(
+      "SELECT config FROM room_tool_setting WHERE room_id = $1 AND tool_id = 'github.read_tree'",
+      [room.id]
+    );
+    if (!row?.config?.needsConnection) return null;
+    const repo = typeof row.config.repo === "string" ? row.config.repo : "";
+    return {
+      key: "github-connection",
+      title: "Conexión a GitHub",
+      content: `${connectionRequest(repo)} El código de esta copia se lee con local.read_tree y local.read_file, y se prueba con local.check.`
+    };
+  }
+});
 
 function allowedRepo(ctx: ToolContext, repo: string) {
   const allowed = ctx.config.allowedRepos;
@@ -52,7 +81,7 @@ registerTool({
   input: z.object({ repo: repoName.optional(), ref: z.string().max(200).optional(), prefix: z.string().max(400).optional() }),
   async handler(input, ctx) {
     const repo = requireRepo(ctx, input.repo);
-    const api = await githubFor(ctx);
+    const api = await connectedGitHub(ctx, repo);
     const tree = await api.tree(repo, input.ref);
     const entries = tree.entries.filter((entry) => !input.prefix || entry.path.startsWith(input.prefix)).slice(0, 1000);
     return { data: { ...tree, entries, mode: api.mode }, summary: `${repo}@${tree.ref}: ${entries.length} entradas${api.mode === "mock" ? " (simulado, no es el remoto)." : "."}` };
@@ -69,7 +98,7 @@ registerTool({
   input: z.object({ repo: repoName.optional(), path: repoPath, ref: z.string().max(200).optional() }),
   async handler(input, ctx) {
     const repo = requireRepo(ctx, input.repo);
-    const api = await githubFor(ctx);
+    const api = await connectedGitHub(ctx, repo);
     const file = await api.file(repo, input.path, input.ref);
     if (!file) throw badRequest("file_not_found", `No existe ${input.path} en ${repo}.`);
     return { data: { ...file, content: file.content.slice(0, 100_000), truncated: file.content.length > 100_000, mode: api.mode }, summary: `Leí ${input.path} (${file.size} bytes).` };
@@ -90,7 +119,7 @@ registerTool({
     const repo = requireRepo(ctx, input.repo);
     const branch = input.branch ?? `feat/${slugify(input.title ?? "cambio").slice(0, 50) || "cambio"}`;
     notProtected(branch);
-    const api = await githubFor(ctx);
+    const api = await connectedGitHub(ctx, repo);
     const result = await api.createBranch(repo, branch, input.from);
     return { data: { ...result, repo, mode: api.mode }, summary: `${result.created ? "Creé" : "Reutilicé"} la rama ${branch} desde ${result.from}.` };
   }
@@ -109,7 +138,7 @@ registerTool({
   async handler(input, ctx) {
     const repo = requireRepo(ctx, input.repo);
     notProtected(input.branch);
-    const api = await githubFor(ctx);
+    const api = await connectedGitHub(ctx, repo);
     const commit = await api.commitFiles(repo, input.branch, input.files, input.message, ctx.idempotencyKey);
     return {
       data: { ...commit, repo, branch: input.branch, commits: [{ sha: commit.sha, message: input.message }], mode: api.mode },
@@ -133,7 +162,7 @@ registerTool({
   }),
   async handler(input, ctx) {
     const repo = requireRepo(ctx, input.repo);
-    const api = await githubFor(ctx);
+    const api = await connectedGitHub(ctx, repo);
     const pr = await api.openPr(repo, input);
     return {
       data: { ...pr, pr: { number: pr.number, url: pr.url, state: pr.state }, mode: api.mode },
@@ -152,7 +181,7 @@ registerTool({
   input: z.object({ repo: repoName.optional(), ref: z.string().min(1).max(200) }),
   async handler(input, ctx) {
     const repo = requireRepo(ctx, input.repo);
-    const api = await githubFor(ctx);
+    const api = await connectedGitHub(ctx, repo);
     const checks = await api.checks(repo, input.ref);
     return { data: { ...checks, mode: api.mode }, summary: `CI de ${input.ref}: ${checks.status} (${checks.checks.length} checks).` };
   }
@@ -170,7 +199,7 @@ registerTool({
   input: z.object({ repo: repoName.optional(), number: z.number().int().min(1), body: z.string().trim().min(1).max(60_000) }),
   async handler(input, ctx) {
     const repo = requireRepo(ctx, input.repo);
-    const api = await githubFor(ctx);
+    const api = await connectedGitHub(ctx, repo);
     const comment = await api.comment(repo, input.number, input.body, ctx.idempotencyKey);
     return { data: { ...comment, mode: api.mode }, summary: `Comenté en el PR #${input.number}.` };
   }
@@ -189,7 +218,7 @@ registerTool({
   async handler(input, ctx) {
     const repo = requireRepo(ctx, input.repo);
     const { approvedBy } = await requireHumanApproval(ctx, "Fusionar un pull request");
-    const api = await githubFor(ctx);
+    const api = await connectedGitHub(ctx, repo);
     const pr = await api.pull(repo, input.number);
     if (pr.state === "open") {
       const checks = await api.checks(repo, pr.head);
