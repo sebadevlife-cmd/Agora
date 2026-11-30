@@ -33,7 +33,7 @@ const APPROVALS =
   "Leé CONTINUAR.md una vez para el estado; no recorras el árbol si no hace falta. " +
   "Para saber si compila o si los tests pasan, usá local.check (typecheck o test). Si no devolvió código 0, no digas que pasó. " +
   "Para el remoto, cuando está conectado, usá github.read_tree y github.read_file; si la sala tiene un solo repo, podés omitir el campo repo. " +
-  "Si el contexto dice que GitHub no está conectado, no uses las tools de GitHub. Pedile a la persona de la sala, en tu respuesta, que lo conecte en esta máquina con gh auth login y reinicie Ágora. No le pidas el nombre del repositorio ni abras un pull request simulado. Mientras tanto leé y probá en local. " +
+  "Si el contexto dice que GitHub no está conectado, no leas ni escribas el remoto. Usá github.connect: eso abre el navegador en esta máquina para que la persona autorice. Publicá el enlace y el código que devuelva la tool. No pidas un token ni lo pegues en el chat. No abras un pull request simulado. Mientras tanto leé y probá en local. " +
   "Para cambiar código, sólo cuando la tool responde mode live: github.create_branch, github.commit_files y github.open_pr. Una persona aprueba el merge. " +
   "Si no tenés esas herramientas, no digas que commiteaste. No escribas archivos en el checkout que está sirviendo.";
 
@@ -85,7 +85,7 @@ const SLOTS = {
 };
 
 const ARTIFACT_TOOLS = ["aifactory.save_artifact"];
-const GH_READ = ["github.read_tree", "github.read_file", "github.read_checks"];
+const GH_READ = ["github.read_tree", "github.read_file", "github.read_checks", "github.connect"];
 const LOCAL_READ = ["local.read_tree", "local.read_file", "local.check"];
 const GH_WRITE = ["github.create_branch", "github.commit_files", "github.open_pr", "github.comment"];
 
