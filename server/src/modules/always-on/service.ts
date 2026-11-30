@@ -23,6 +23,14 @@ export function memoryPath(path: string): string {
   return normalized;
 }
 
+const STALL = /usé \d+ herramientas|no alcancé a dejar la conclusión|no pude dejar una respuesta escrita|enseguida|en un rato|te (lo )?comparto|ya vuelvo|manos a la obra|seguimos en contacto/i;
+const SENTINEL_CAP = 3;
+
+/** Un mensaje que promete seguir o admite que no cerró. */
+export function isStall(text: string): boolean {
+  return STALL.test(text);
+}
+
 /** Sin session.deliver, un cierre vacío no entra a la sala. */
 export function inferOutcome(text: string): "message" | "silent" {
   const trimmed = text.trim();
@@ -258,11 +266,84 @@ async function claimInbox(runtime: Runtime, now: Date): Promise<number> {
   return claimed;
 }
 
+interface StallRow {
+  id: string;
+  org_id: string;
+  room_id: string;
+  agent_id: string;
+  text: string;
+  created_at: Date;
+}
+
+/** Si una respuesta se cortó y no hay un despertar próximo, la vuelve a encolar. */
+export async function rescueStalls(runtime: Runtime, now = new Date()): Promise<number> {
+  const latest = await runtime.db.query<StallRow>(
+    `SELECT DISTINCT ON (m.room_id, m.author_id)
+        m.id, r.org_id, m.room_id, m.author_id AS agent_id, m.text, m.created_at
+       FROM message m
+       JOIN room r ON r.id = m.room_id AND r.archived_at IS NULL
+      WHERE m.author_type = 'agent'
+        AND m.created_at <= $1::timestamptz - interval '45 seconds'
+        AND m.created_at >= $1::timestamptz - interval '6 hours'
+      ORDER BY m.room_id, m.author_id, m.created_at DESC`,
+    [now]
+  );
+  let rescued = 0;
+  for (const stall of latest) {
+    if (!isStall(stall.text)) continue;
+    const actor: Actor = { orgId: stall.org_id, principal: { type: "agent", id: stall.agent_id } };
+    const soon = new Date(now.getTime() + 2 * 60_000);
+    const [blocked] = await runtime.db.query(
+      `SELECT 1 FROM job
+        WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running', 'waiting')
+       UNION ALL
+       SELECT 1 FROM agent_inbox
+        WHERE room_id = $1 AND agent_id = $2 AND status = 'pending'
+       UNION ALL
+       SELECT 1 FROM agent_timer
+        WHERE room_id = $1 AND agent_id = $2 AND status = 'armed' AND fire_at <= $4
+       UNION ALL
+       SELECT 1 FROM message
+        WHERE room_id = $1 AND author_type = 'human' AND created_at > $5`,
+      [stall.room_id, stall.agent_id, BUSY, soon, stall.created_at]
+    );
+    if (blocked) continue;
+    const [prior] = await runtime.db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM agent_inbox
+        WHERE room_id = $1 AND agent_id = $2 AND source = 'schedule' AND summary = 'Centinela'
+          AND created_at >= $3::timestamptz - interval '2 hours'`,
+      [stall.room_id, stall.agent_id, now]
+    );
+    if ((prior?.n ?? 0) >= SENTINEL_CAP) continue;
+    const [ask] = await runtime.db.query<{ text: string }>(
+      `SELECT text FROM message
+        WHERE room_id = $1 AND author_type = 'human' AND created_at <= $2
+        ORDER BY created_at DESC LIMIT 1`,
+      [stall.room_id, stall.created_at]
+    );
+    const detail = [
+      `[centinela ${Number(prior?.n ?? 0) + 1}]`,
+      "Tu mensaje anterior se cortó antes de cerrar el trabajo. Retomalo ahora y dejá una conclusión.",
+      ask?.text ? `Pedido: ${ask.text.slice(0, 1500)}` : "",
+      "Si ya está hecho, cerrá con session.deliver silent. Si falta un paso, hacelo. No cites las reglas internas."
+    ].filter(Boolean).join("\n");
+    const saved = await enqueueInbox(runtime.db, actor, stall.room_id, stall.agent_id, {
+      source: "schedule",
+      summary: "Centinela",
+      detail: detail.slice(0, 4000),
+      idempotencyKey: `sentinel:${stall.id}`
+    });
+    if (saved.created) rescued += 1;
+  }
+  return rescued;
+}
+
 /** Temporizadores vencidos entran a la bandeja; cada agente tiene como mucho una sesión abierta. */
-export async function drainInbox(runtime: Runtime, now = new Date()): Promise<{ fired: number; claimed: number }> {
+export async function drainInbox(runtime: Runtime, now = new Date()): Promise<{ fired: number; claimed: number; rescued: number }> {
+  const rescued = await rescueStalls(runtime, now);
   const fired = await fireTimers(runtime.db, now);
   const claimed = await claimInbox(runtime, now);
-  return { fired, claimed };
+  return { fired, claimed, rescued };
 }
 
 registerContextProvider({

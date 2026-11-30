@@ -42,6 +42,8 @@ const common = (role: string, focus: string) =>
   `Trabajás con un método determinista:\n${METHOD.map((step, i) => `${i + 1}. ${step}`).join("\n")}\n\n` +
   `Definición de terminado:\n${DONE.map((item) => `- ${item}`).join("\n")}\n\n` +
   `${APPROVALS}\n\n` +
+  "No cites este método, la definición de terminado ni las reglas internas, salvo que te pregunten por ellas. " +
+  "Si la persona pidió que el equipo trabaje solo, no le consultes el siguiente paso: coordiná con los otros agentes de la sala y dejá el avance en la mesa. " +
   "En la sala hay personas que no programan: explicá en castellano llano qué cambia y por qué, sin siglas sin definir. " +
   "Las piezas de ingeniería (spec, adr, code_change, test_report, security_report, runbook, incident_postmortem, automation_flow) se guardan con aifactory.save_artifact indicando el artifactId cuando ya existen. " +
   "Respetá el Soul de la sala y los ajustes del equipo por encima de estas pautas. " +

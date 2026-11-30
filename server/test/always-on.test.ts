@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeTool } from "../src/modules/tools/service.ts";
-import { drainInbox, inferOutcome } from "../src/modules/always-on/service.ts";
+import { drainInbox, inferOutcome, isStall, rescueStalls } from "../src/modules/always-on/service.ts";
+import { newId } from "../src/lib/ids.ts";
 import { runtimeOf } from "../src/modules/jobs/runtime.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
 
@@ -89,5 +90,33 @@ describe("always-on", () => {
     expect(left).toEqual([]);
     const fired = await t.db.query<{ status: string }>("SELECT status FROM agent_timer WHERE idempotency_key = 'timer-1'");
     expect(fired[0]?.status).toBe("fired");
+  });
+
+  it("el centinela retoma un cierre cortado y no lo duplica", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.producto!;
+    const agentId = t.seed.agents.teo!;
+    expect(isStall("Usé 3 herramientas y no dejé una conclusión.")).toBe(true);
+    expect(isStall("Dejé el plan en la mesa.")).toBe(false);
+    const stallId = newId();
+    await t.db.query(
+      `INSERT INTO message (id, room_id, author_type, author_id, text, created_at)
+       VALUES ($1, $2, 'agent', $3, 'Usé 3 herramientas y no dejé una conclusión.', now())`,
+      [stallId, roomId, agentId]
+    );
+    const later = new Date(Date.now() + 60_000);
+    expect(await rescueStalls(runtime, later)).toBe(1);
+    expect(await rescueStalls(runtime, later)).toBe(0);
+    const inbox = await t.db.query<{ summary: string; status: string }>(
+      "SELECT summary, status FROM agent_inbox WHERE idempotency_key = $1",
+      [`sentinel:${stallId}`]
+    );
+    expect(inbox[0]).toMatchObject({ summary: "Centinela", status: "pending" });
+    await drainInbox(runtime, later);
+    const claimed = await t.db.query<{ status: string }>(
+      "SELECT status FROM agent_inbox WHERE idempotency_key = $1",
+      [`sentinel:${stallId}`]
+    );
+    expect(claimed[0]?.status).toBe("claimed");
   });
 });

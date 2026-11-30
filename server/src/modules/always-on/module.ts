@@ -9,7 +9,8 @@ import "./tools.ts";
 const roomParams = z.object({ roomId: z.string(), agentId: z.string() });
 
 registerPulse(async (runtime) => {
-  await service.drainInbox(runtime);
+  const result = await service.drainInbox(runtime);
+  if (result.rescued) runtime.log.info({ rescued: result.rescued }, "Centinela retomó sesiones cortadas");
 });
 
 export default defineModule({

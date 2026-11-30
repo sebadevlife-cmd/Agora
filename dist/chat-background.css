@@ -36,7 +36,8 @@
       var(--chat-metal-deep) 72%, var(--chat-metal-silver) 92%);
   opacity: .55;
   filter: blur(12px);
-  animation: chat-metal-drift 9s ease-in-out -2.5s infinite alternate;
+  will-change: transform;
+  animation: chat-metal-drift 14s ease-in-out -2.4s infinite alternate;
 }
 
 .chat-glass span:first-child {
@@ -48,8 +49,8 @@
   bottom: -51%;
   left: -28%;
   width: 86%;
-  animation-delay: -7s;
-  animation-duration: 12s;
+  animation-delay: -9s;
+  animation-duration: 18s;
 }
 
 [data-pattern="ribbons"] .chat-glass span {
@@ -115,12 +116,35 @@
   100% { transform: translate(-6%, 19%) rotate(38deg) scale(.94, 1.16); }
 }
 
+.main {
+  --chat-hue: 218;
+  position: relative;
+}
+
+.main.room-pulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  animation: room-inward-glow 5s ease-out both;
+}
+
+@keyframes room-inward-glow {
+  0% { box-shadow: inset 0 0 0 0 hsl(var(--chat-hue) 76% 46% / 0); }
+  16% { box-shadow: inset 0 0 46px 12px hsl(var(--chat-hue) 76% 46% / .55); }
+  68% { box-shadow: inset 0 0 32px 8px hsl(var(--chat-hue) 76% 46% / .36); }
+  100% { box-shadow: inset 0 0 0 0 hsl(var(--chat-hue) 76% 46% / 0); }
+}
+
 @media (max-width: 760px) {
   .app.mobile-work-open .chat-history { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-glass span { animation: none; }
+  .chat-glass span { animation: chat-metal-drift 14s ease-in-out -2.4s infinite alternate !important; }
+  .chat-glass span:nth-child(2) { animation-duration: 18s !important; animation-delay: -9s !important; }
+  .main.room-pulse::after { animation: room-inward-glow 5s ease-out both !important; }
 }
 
 .reduce-chat-motion .chat-glass span { animation: none; }
