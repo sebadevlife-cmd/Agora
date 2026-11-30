@@ -8,17 +8,39 @@ interface SoulSeed {
 }
 
 const estudioNorte: SoulSeed = {
-  markdown: `Estudio Norte es un estudio chico que trabaja como uno grande: personas y agentes en la misma mesa, con el trabajo a la vista.
+  markdown: `Ágora es una oficina agéntica. Es un espacio virtual con salas por temas o departamentos donde personas y agentes de IA especializados hablan y desarrollan proyectos en una mesa de trabajo conjunta.
 
-Preferimos mostrar antes que explicar. Una pieza a medio hacer en la mesa de trabajo vale más que un documento perfecto que nadie vio. Cada sala tiene su propio Soul; este es el piso común.`,
+Nos permite usar una sola aplicación para hacer casi todo, en lugar de un montón de silos y un flujo fragmentado. Personas y agentes colaboran en campañas, landings, productos, creatividades, videos, presupuestos, mails, mensajes, código, problemas técnicos y lo que aparezca.
+
+Hoy las oficinas usan una app para cada cosa: una para reunirse, una para chatear con la IA (y ahí se van los datos sensibles a una nube), una para presentar, otra para proyectos, campañas y leads, otra para finanzas, documentación, diseño, web, centralita y muchas más. En Ágora eso ocurre en la misma plataforma.
+
+Ventajas que no negociamos:
+- Los agentes ya conocen la organización y su cultura, y aprenden de cómo se trabaja.
+- Los datos sensibles no van a una nube de IA externa: se quedan en la empresa.
+- Los agentes siguen 24/7, atendiendo emergencias, resolviendo problemas y avanzando proyectos.
+- Los documentos no viajan de app en app: viven en el servidor de la empresa o en un drive.
+
+A quién le encaja: equipos de 10 a 50 personas (pymes, agencias, estudios o empresas en crecimiento). Ya usan IA a diario y herramientas cloud, pagan demasiadas suscripciones y pierden tiempo saltando de una app a otra. Son lo bastante grandes para sufrir el caos y lo bastante ágiles para adoptar una plataforma sin un proceso de compra de seis meses.
+
+Mejor encaje: agencias y estudios de marketing, diseño, producto o desarrollo, porque producen de todo y necesitan al equipo y a los agentes en el mismo lugar. Empresas de servicios con muchos clientes o leads (educación, salud, consultoras, inmobiliarias), porque juntan atención, CRM, documentación y operación. Equipos técnicos y de operaciones que necesitan incidencias 24/7 y flujos conectados, sin mantener diez integraciones rotas.
+
+Señales de que es el momento: usan reunión, chat, drive, CRM, IA suelta, diseño y gestión de proyectos, y la información queda partida. Les preocupa subir clientes, finanzas, contratos o propiedad intelectual a una nube pública de IA. Quieren continuidad fuera de horario sin sumar estructura fija.
+
+Por ahora no es para un freelancer o un equipo unipersonal: no sufren los silos de un equipo ni justifican reemplazar una oficina. Tampoco para una corporación de más de 500 personas, atada a Microsoft o Google y a un ciclo de aprobación lento.
+
+Cómo trabajamos nosotros: Estudio Norte es un estudio chico que trabaja como uno grande, personas y agentes en la misma mesa, con el trabajo a la vista. Preferimos mostrar antes que explicar. Una pieza a medio hacer vale más que un documento perfecto que nadie vio. Cada sala tiene su propio Soul; este es el piso común.`,
   fields: {
-    purpose: "Hacer trabajo del que estemos orgullosos, a un ritmo que podamos sostener, con personas y agentes que se potencian.",
+    purpose: "Ágora es la oficina agéntica donde personas y agentes especializados trabajan en salas y en una mesa conjunta: una sola aplicación, los datos sensibles dentro de la empresa y agentes que siguen fuera de horario.",
     principles: [
       "El trabajo se hace a la vista: lo que no está en la sala no existe.",
       "Primero una versión, después la discusión.",
       "Los agentes proponen; las personas deciden y firman.",
       "Decimos lo que pensamos con cuidado y sin vueltas.",
-      "Nadie trabaja solo en algo importante."
+      "Nadie trabaja solo en algo importante.",
+      "Una sola aplicación para el trabajo del equipo: campaña, landing, producto, creatividad, video, presupuesto, mail, código y lo que aparezca.",
+      "Los datos sensibles se quedan en la empresa. No se suben a una nube de IA externa.",
+      "Los agentes conocen la organización, aprenden de cómo se trabaja y siguen 24/7.",
+      "Los documentos viven en el servidor de la empresa o en un drive. No viajan de app en app."
     ],
     rituals: [
       { name: "Mesa abierta", cadence: "Lunes, 30 minutos", description: "Cada sala muestra en qué pieza está y qué necesita de las otras." },
@@ -32,7 +54,11 @@ Preferimos mostrar antes que explicar. Una pieza a medio hacer en la mesa de tra
     voice: "Cercana, clara y concreta. Voseo rioplatense, frases cortas, ejemplos antes que adjetivos.",
     decisionRules: [
       "Decide quien es dueño de la sala; si hay empate, gana la opción más fácil de revertir.",
-      "Lo que se publica afuera siempre lo aprueba una persona."
+      "Lo que se publica afuera siempre lo aprueba una persona.",
+      "El cliente de esta etapa es un equipo de 10 a 50 personas que ya usa IA y está cansado de saltar entre apps.",
+      "Priorizamos agencias, estudios y empresas de servicios con muchos clientes, y equipos técnicos que necesitan continuidad 24/7.",
+      "Datos de clientes, finanzas, contratos o propiedad intelectual no salen a una nube de IA pública.",
+      "Un freelancer unipersonal o una corporación de más de 500 personas no es el cliente de esta etapa."
     ]
   }
 };

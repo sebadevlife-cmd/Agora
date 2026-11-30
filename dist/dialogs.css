@@ -101,6 +101,14 @@ dialog.ag-dialog.ag-admin { width: min(1000px, calc(100% - 32px)); }
 .ag-admin h3 { margin: 2px 0 0; font-size: 15px; font-weight: 650; }
 .ag-admin .ag-field small { color: var(--quiet); font-weight: 450; }
 .ag-admin input[type=file] { max-width: 100%; font-size: 13px; }
+.ag-admin .admin-docs { margin: 0; padding: 0; list-style: none; }
+.ag-admin .admin-docs li { display: flex; gap: 10px; justify-content: space-between; align-items: flex-start; padding: 8px 10px; border-bottom: 1px solid var(--line-light); }
+.ag-admin .admin-docs li:last-child { border-bottom: 0; }
+.ag-admin .admin-docs strong { display: block; font-size: 13px; }
+.ag-admin .admin-docs small, .ag-admin .admin-docs p { color: var(--quiet); font-size: 12px; }
+.ag-admin .admin-docs p { margin: 2px 0 0; }
+.ag-admin .admin-docs button { flex: none; min-height: 28px; padding: 4px 8px; border: 0; border-radius: 7px; }
+.ag-admin #org-docs > .admin-note { padding: 10px 12px; }
 .ag-admin .admin-split { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(240px, .8fr); gap: 22px; align-items: start; }
 .ag-dialog .ag-preview { width: min(100%, 570px); margin: 0 auto; }
 .ag-dialog .ag-preview > .poster { width: min(100%, max(240px, calc(68dvh - 95px))); max-width: none; margin: 0 auto; }

@@ -1,7 +1,7 @@
 window.openAgoraAdmin = function openAdmin(){
  const api=window.AgoraApi.api,d=document.createElement("dialog");
  d.className="ag-dialog ag-admin";d.setAttribute("aria-labelledby","admin-title");
- d.innerHTML=`<div class="ag-shell"><header class="ag-head"><div><h2 id="admin-title">Administración</h2><p>Empresa, Soul y proveedores de la organización</p></div><button class="ag-close" aria-label="Cerrar">×</button></header><nav class="admin-tabs" role="tablist"><button type="button" data-tab="company" aria-selected="true">Empresa</button><button type="button" data-tab="models" aria-selected="false">Modelos</button></nav><div class="admin-panel" data-panel="company"><div class="admin-split"><form id="company" class="ag-form"><h3>Datos de la empresa</h3><label class="ag-field">Nombre<input name="name" required maxlength="120"></label><label class="ag-field">Qué hace<textarea name="summary" rows="3" maxlength="1000"></textarea></label><h3>Soul de la organización</h3><p class="admin-note">Las salas lo heredan hasta que escriben el suyo. Los agentes lo leen en cada respuesta.</p><label class="ag-field">Propósito<textarea name="purpose" rows="2" maxlength="1000"></textarea></label><label class="ag-field">Principios <small>uno por línea</small><textarea name="principles" rows="4"></textarea></label><label class="ag-field">Rituales <small>nombre | cadencia | qué hacemos</small><textarea name="rituals" rows="3"></textarea></label><label class="ag-field">Definición de terminado <small>una condición por línea</small><textarea name="qualityBar" rows="3"></textarea></label><label class="ag-field">Tono y voz<textarea name="voice" rows="2" maxlength="1000"></textarea></label><label class="ag-field">Cómo decidimos <small>una regla por línea</small><textarea name="decisionRules" rows="3"></textarea></label><label class="ag-field">Manifiesto<textarea name="markdown" rows="6" maxlength="40000"></textarea></label><div class="ag-actions"><button class="ag-primary">Guardar empresa</button></div></form><div class="ag-form"><h3>Conocimiento de la empresa</h3><p class="admin-note">Pegá un texto o subí un documento. Los agentes lo buscan por palabras en cualquier sala. De un PDF se guarda el archivo; para que lo citen, pegá el texto.</p><form id="org-text" class="ag-form"><label class="ag-field">Título<input name="title" required maxlength="200"></label><label class="ag-field">Texto<textarea name="body" required rows="6" maxlength="80000" placeholder="Pegá o escribí el texto de la empresa"></textarea></label><div class="ag-actions"><button class="ag-primary">Guardar texto</button></div></form><form id="org-file"><label class="ag-field">Documento<input type="file" name="file"></label><div class="ag-actions"><button class="ag-primary">Subir documento</button></div></form><div id="org-docs" class="admin-scroll"></div></div></div></div><div class="admin-panel" data-panel="models" hidden><div class="ag-form"><label class="ag-field">Conexiones<select id="connections"></select></label><button class="muted-btn" id="probe">Probar conexión</button><button class="muted-btn" id="refresh-models">Actualizar modelos disponibles</button><button class="muted-btn" id="discover-local">Detectar servidores locales</button><form id="provider" class="ag-form"><h3>Conectar proveedor</h3><label class="ag-field">Proveedor<select name="kind"></select></label><label class="ag-field">Nombre de la conexión<input required name="name" maxlength="80"></label><label class="ag-field">URL del servicio<input type="url" name="url"></label><label class="ag-field">Clave API<input type="password" name="key" autocomplete="new-password"></label><div class="ag-actions"><button class="ag-primary">Guardar conexión</button></div></form><form id="routing" class="ag-form"><h3>Modelos para los agentes</h3><label class="ag-field">Modelo principal<select name="primary"></select></label><label class="ag-field">Modelo de respaldo<select name="fallback"></select></label><label class="ag-field">Agregar modelo manual de la conexión seleccionada<input name="manual" placeholder="Identificador exacto del modelo"></label><button type="button" class="muted-btn" id="add-model">Agregar modelo a la lista</button><small>En modo automático, cada agente ordena los modelos según su especialidad y prueba el siguiente si falla. Las preferencias explícitas de cada agente tienen prioridad.</small><div class="ag-actions"><button type="submit" class="ag-primary">Guardar selección</button></div></form></div></div><p role="status" aria-live="polite"></p></div></div>`;
+ d.innerHTML=`<div class="ag-shell"><header class="ag-head"><div><h2 id="admin-title">Administración</h2><p>Empresa, Soul y proveedores de la organización</p></div><button class="ag-close" aria-label="Cerrar">×</button></header><nav class="admin-tabs" role="tablist"><button type="button" data-tab="company" aria-selected="true">Empresa</button><button type="button" data-tab="models" aria-selected="false">Modelos</button></nav><div class="admin-panel" data-panel="company"><div class="admin-split"><form id="company" class="ag-form"><h3>Datos de la empresa</h3><label class="ag-field">Nombre<input name="name" required maxlength="120"></label><label class="ag-field">Qué hace<textarea name="summary" rows="3" maxlength="1000"></textarea></label><h3>Soul de la organización</h3><p class="admin-note">Las salas lo heredan hasta que escriben el suyo. Los agentes lo leen en cada respuesta.</p><label class="ag-field">Propósito<textarea name="purpose" rows="2" maxlength="1000"></textarea></label><label class="ag-field">Principios <small>uno por línea</small><textarea name="principles" rows="4"></textarea></label><label class="ag-field">Rituales <small>nombre | cadencia | qué hacemos</small><textarea name="rituals" rows="3"></textarea></label><label class="ag-field">Definición de terminado <small>una condición por línea</small><textarea name="qualityBar" rows="3"></textarea></label><label class="ag-field">Tono y voz<textarea name="voice" rows="2" maxlength="1000"></textarea></label><label class="ag-field">Cómo decidimos <small>una regla por línea</small><textarea name="decisionRules" rows="3"></textarea></label><label class="ag-field">Manifiesto<textarea name="markdown" rows="6" maxlength="40000"></textarea></label><div class="ag-actions"><button class="ag-primary">Guardar empresa</button></div></form><div class="ag-form"><h3>Conocimiento de la empresa</h3><p class="admin-note">Pegá un texto o subí un documento. Los agentes lo buscan por palabras en cualquier sala. De un PDF se guarda el archivo; para que lo citen, pegá el texto.</p><form id="org-text" class="ag-form"><label class="ag-field">Título<input name="title" required maxlength="200"></label><label class="ag-field">Texto<textarea name="body" required rows="6" maxlength="80000" placeholder="Pegá o escribí el texto de la empresa"></textarea></label><div class="ag-actions"><button class="ag-primary">Guardar texto</button></div></form><form id="org-file"><label class="ag-field">Documento<input type="file" name="file"></label><div class="ag-actions"><button class="ag-primary">Subir documento</button></div></form><div id="org-docs" class="admin-scroll"></div></div></div></div><div class="admin-panel" data-panel="models" hidden><div class="ag-form"><label class="ag-field">Conexiones<select id="connections"></select></label><button class="muted-btn" id="probe">Probar conexión</button><button class="muted-btn" id="refresh-models">Actualizar modelos disponibles</button><button class="muted-btn" id="discover-local">Detectar servidores locales</button><form id="provider" class="ag-form"><h3>Conectar proveedor</h3><label class="ag-field">Proveedor<select name="kind"></select></label><label class="ag-field">Nombre de la conexión<input required name="name" maxlength="80"></label><label class="ag-field">URL del servicio<input type="url" name="url"></label><label class="ag-field">Clave API<input type="password" name="key" autocomplete="new-password"></label><div class="ag-actions"><button class="ag-primary">Guardar conexión</button></div></form><form id="routing" class="ag-form"><h3>Modelos para los agentes</h3><label class="ag-field">Modelo principal<select name="primary"></select></label><label class="ag-field">Modelo de respaldo<select name="fallback"></select></label><label class="ag-field">Agregar modelo manual de la conexión seleccionada<input name="manual" placeholder="Identificador exacto del modelo"></label><button type="button" class="muted-btn" id="add-model">Agregar modelo a la lista</button><small>En modo automático, cada agente ordena los modelos según su especialidad y prueba el siguiente si falla. Las preferencias explícitas de cada agente tienen prioridad.</small><div class="ag-actions"><button type="submit" class="ag-primary">Guardar selección</button></div></form></div></div><p role="status" aria-live="polite"></p></div>`;
  document.body.append(d);d.showModal();
  const q=s=>d.querySelector(s),form=q("#provider"),routing=q("#routing"),selector=q("#connections"),status=q("[role=status]");
  const kind=form.elements.kind;let kinds,providers,settings,serverDefault; const modelsByConnection=new Map();
@@ -71,5 +71,81 @@ window.openAgoraAdmin = function openAdmin(){
    return saved.length ? saved.length+" conexiones locales guardadas. "+await loadInventory(true)
      : "No encontramos servidores en el equipo o en los hosts configurados.";
  });
- run(async()=>{const [catalog,route]=await Promise.all([api.get("/model-providers/kinds"),api.get("/model-routing")]);settings=route;serverDefault=route.serverDefault;kinds=catalog.kinds;kind.replaceChildren(...kinds.map(k=>new Option(k.displayName,k.kind)));defaults();await refresh();return await loadInventory(false);});
+ const company=q("#company");
+ let soulVersion=0;
+ const lines=value=>String(value||"").split(/\n/).map(item=>item.trim()).filter(Boolean);
+ const ritualsTo=list=>(list||[]).map(ritual=>[ritual.name,ritual.cadence,ritual.description].filter(Boolean).join(" | ")).join("\n");
+ const ritualsFrom=value=>lines(value).map(line=>{const [name,cadence,description]=line.split("|").map(item=>item.trim());return {name,cadence:cadence||"",description:description||""};}).filter(ritual=>ritual.name);
+ const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[ch]));
+ function paintDocs(documents){
+  const box=q("#org-docs");
+  if(!documents.length){box.innerHTML=`<p class="admin-note">Todavía no hay documentos de la empresa.</p>`;return;}
+  box.innerHTML=`<ul class="admin-docs">${documents.map(doc=>`<li><div><strong>${esc(doc.title)}</strong><small>${doc.kind==="file"?esc(doc.fileName||"archivo"):"texto"}</small>${doc.excerpt?`<p>${esc(doc.excerpt)}</p>`:""}</div><button type="button" class="ag-quiet" data-doc="${esc(doc.id)}">Quitar</button></li>`).join("")}</ul>`;
+ }
+ async function loadCompany(){
+  const [profile,soul,docs]=await Promise.all([api.get("/organization"),api.get("/soul/default"),api.get("/org-documents")]);
+  const fields=soul.soul.fields||{};
+  company.elements.name.value=profile.organization.name||"";
+  company.elements.summary.value=profile.organization.summary||"";
+  company.elements.purpose.value=fields.purpose||"";
+  company.elements.principles.value=(fields.principles||[]).join("\n");
+  company.elements.rituals.value=ritualsTo(fields.rituals);
+  company.elements.qualityBar.value=(fields.qualityBar||[]).join("\n");
+  company.elements.voice.value=fields.voice||"";
+  company.elements.decisionRules.value=(fields.decisionRules||[]).join("\n");
+  company.elements.markdown.value=soul.soul.markdown||"";
+  soulVersion=soul.soul.version||0;
+  paintDocs(docs.documents||[]);
+ }
+ q(".admin-tabs").onclick=event=>{
+  const tab=event.target.closest("[data-tab]");
+  if(!tab)return;
+  for(const button of q(".admin-tabs").querySelectorAll("[data-tab]"))button.setAttribute("aria-selected",String(button===tab));
+  for(const panel of d.querySelectorAll("[data-panel]"))panel.hidden=panel.dataset.panel!==tab.dataset.tab;
+ };
+ company.onsubmit=event=>{event.preventDefault();run(async()=>{
+  const fields=company.elements;
+  const {organization}=await api.put("/organization",{name:fields.name.value.trim(),summary:fields.summary.value.trim()});
+  try{
+   const saved=await api.put("/soul/default",{baseVersion:soulVersion,markdown:fields.markdown.value,note:"Edición desde administración",fields:{
+    purpose:fields.purpose.value.trim(),principles:lines(fields.principles.value),rituals:ritualsFrom(fields.rituals.value),
+    qualityBar:lines(fields.qualityBar.value),voice:fields.voice.value.trim(),decisionRules:lines(fields.decisionRules.value)
+   }});
+   soulVersion=saved.soul.version;
+  }catch(error){
+   if(error.status!==409)throw error;
+   await loadCompany();
+   throw Error("El Soul cambió mientras lo editabas. Recargamos la última versión.");
+  }
+  fields.name.value=organization.name;
+  return "Empresa guardada.";
+ });};
+ q("#org-text").onsubmit=event=>{event.preventDefault();run(async()=>{
+  const text=q("#org-text");
+  await api.post("/org-documents",{title:text.elements.title.value.trim(),body:text.elements.body.value.trim()});
+  text.reset();
+  paintDocs((await api.get("/org-documents")).documents||[]);
+  return "Texto guardado.";
+ });};
+ q("#org-file").onsubmit=event=>{event.preventDefault();run(async()=>{
+  const input=q("#org-file").elements.file;
+  if(!input.files?.[0])throw Error("Elegí un archivo para subir.");
+  const body=new FormData();
+  body.append("title",input.files[0].name);
+  body.append("file",input.files[0]);
+  await api.post("/org-documents",body);
+  q("#org-file").reset();
+  paintDocs((await api.get("/org-documents")).documents||[]);
+  return "Documento subido.";
+ });};
+ q("#org-docs").onclick=event=>{
+  const button=event.target.closest("[data-doc]");
+  if(!button)return;
+  run(async()=>{
+   await api.del("/org-documents/"+encodeURIComponent(button.dataset.doc));
+   paintDocs((await api.get("/org-documents")).documents||[]);
+   return "Documento quitado.";
+  });
+ };
+ run(async()=>{const [catalog,route]=await Promise.all([api.get("/model-providers/kinds"),api.get("/model-routing")]);settings=route;serverDefault=route.serverDefault;kinds=catalog.kinds;kind.replaceChildren(...kinds.map(k=>new Option(k.displayName,k.kind)));defaults();await refresh();const inventory=await loadInventory(false);await loadCompany();return inventory;});
 };
