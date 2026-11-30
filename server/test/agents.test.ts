@@ -219,6 +219,31 @@ describe("runtime de agentes", () => {
     }
   });
 
+  it("un enseguida sin trabajo deja un despertar", async () => {
+    const roomId = t.seed.rooms.producto!;
+    registerModelProvider({
+      id: "promise-later",
+      external: false,
+      available: () => true,
+      defaultModel: () => "later",
+      async generate() {
+        return { text: "Enseguida te comparto el diagnóstico.", toolCalls: [], provider: "promise-later", model: "later" };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "promise-later" })).statusCode).toBe(200);
+    try {
+      await say(seba, roomId, "@Teo auditá el repositorio y dejá el plan");
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(reply.text).toContain("Enseguida te comparto el diagnóstico.");
+      expect(reply.text).toContain("despertar en un minuto");
+      const timers = await t.db.query("SELECT name FROM agent_timer WHERE room_id = $1 AND name = 'Seguir el pedido'", [roomId]);
+      expect(timers.length).toBeGreaterThan(0);
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
   it("respeta la mención y responde sin editar cuando no hay cambio pedido", async () => {
     await say(seba, forma, "@Nico, ¿cuál es la idea central de la campaña?");
     await process();

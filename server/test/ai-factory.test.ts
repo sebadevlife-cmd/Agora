@@ -17,6 +17,7 @@ import { DEMO_FILES, MockGitHub } from "../src/packs/ai-factory/connectors/githu
 import { LocalProcessSandbox, parseTap } from "../src/packs/ai-factory/sandbox/runner.ts";
 import { builtinScan } from "../src/packs/ai-factory/security/sast.ts";
 import { resolveMode } from "../src/packs/ai-factory/mode.ts";
+import { parseGhLogin } from "../src/packs/ai-factory/tools/github.ts";
 import { DEMO_FEATURE_INPUTS, seedAiFactory } from "../src/packs/ai-factory/seed.ts";
 import { diskSpaceMonitor, FACTORY_WORKFLOWS } from "../src/packs/ai-factory/workflows.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
@@ -132,6 +133,9 @@ describe("plantillas de la fábrica", () => {
     await expect(getTool("github.read_tree")!.handler({}, {
       config: { needsConnection: true, allowedRepos: ["estudio/agora"], repo: "estudio/agora" }
     } as never)).rejects.toMatchObject({ code: "github_not_connected" });
+    expect(parseGhLogin("First copy your one-time code: ABCD-EFGH\nhttps://github.com/login/device\n")).toEqual({
+      code: "ABCD-EFGH", url: "https://github.com/login/device"
+    });
   });
 
   it("cada tipo de pieza valida su contenido y calcula summaryMarkdown", () => {

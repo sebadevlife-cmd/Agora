@@ -1,3 +1,6 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import { badRequest, forbidden } from "../../../lib/errors.ts";
 import { slugify } from "../../../lib/ids.ts";
@@ -6,6 +9,7 @@ import { registerTool, type ToolContext } from "../../../modules/packs/index.ts"
 import { branchName, LiveGitHub, MockGitHub, repoName, repoPath, type GitHubApi } from "../connectors/github.ts";
 import { checkGitUrl, livePushBranch, liveReadFile, mockRepoKey } from "../connectors/git.ts";
 import { requireHumanApproval, resolveMode, SECRETS, setting } from "../mode.ts";
+import { adoptFactoryGitHubToken, ensureFactoryRepoAccess } from "../repo.ts";
 
 const PROTECTED = /^(main|master|production|prod|release(\/.*)?|develop)$/i;
 
@@ -18,7 +22,14 @@ export async function githubFor(ctx: ToolContext): Promise<GitHubApi> {
 
 export function connectionRequest(repo?: string): string {
   const where = repo ? ` para ${repo}` : "";
-  return `GitHub no está conectado${where}. Pedile a una persona de la sala que lo conecte en esta máquina con gh auth login y reinicie Ágora. No sigas con un remoto simulado ni le pidas el nombre del repositorio.`;
+  return `GitHub no está conectado${where}. Si hace falta el remoto, usá github.connect: abre el navegador en esta máquina y la persona confirma ahí. No pidas un token ni lo pegues en el chat. Si esa tool dice que falta el CLI, el otro camino es Administración → Bóveda, secreto github.token, y reiniciar Ágora.`;
+}
+
+export function parseGhLogin(output: string): { url?: string; code?: string } {
+  const code = output.match(/one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})/i)?.[1]
+    ?? output.match(/\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/)?.[1];
+  const url = output.match(/https:\/\/github\.com\/login\/(?:device|oauth)[^\s)]*/)?.[0];
+  return { ...(code ? { code } : {}), ...(url ? { url } : {}) };
 }
 
 async function connectedGitHub(ctx: ToolContext, repo: string): Promise<GitHubApi> {
@@ -229,6 +240,110 @@ registerTool({
       data: { ...result, pr: { number: result.pr.number, url: result.pr.url, state: result.pr.state, mergedSha: result.sha }, approvedBy, mode: api.mode },
       summary: `Fusioné el PR #${input.number} (${result.sha.slice(0, 7)}).`
     };
+  }
+});
+
+const GH_LOGIN_ARGS = ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--skip-ssh-key", "--scopes", "repo,read:org,workflow"];
+
+type PendingLogin = { child: ChildProcess; output: string };
+
+let pendingLogin: PendingLogin | null = null;
+
+function ghCandidates(): string[] {
+  const local = process.env.LOCALAPPDATA;
+  const program = process.env.ProgramFiles || "C:\\Program Files";
+  return [
+    local ? join(local, "Microsoft", "WinGet", "Links", "gh.exe") : "",
+    local ? join(local, "Programs", "GitHub CLI", "gh.exe") : "",
+    join(program, "GitHub CLI", "gh.exe")
+  ].filter(Boolean);
+}
+
+function lookupGh(): Promise<string | null> {
+  const command = process.platform === "win32" ? "where.exe" : "which";
+  return new Promise((resolve) => {
+    const child = spawn(command, ["gh"], { shell: false, windowsHide: true });
+    let out = "";
+    child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString("utf8"); });
+    child.on("error", () => resolve(null));
+    child.on("close", (code) => resolve(code === 0 ? out.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? null : null));
+  });
+}
+
+async function findGh(): Promise<string | null> {
+  for (const path of ghCandidates()) if (existsSync(path)) return path;
+  return lookupGh();
+}
+
+function readGhToken(bin: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const child = spawn(bin, ["auth", "token"], { shell: false, windowsHide: true });
+    let out = "";
+    child.stdout.on("data", (chunk: Buffer) => { if (out.length < 500) out += chunk.toString("utf8"); });
+    child.on("error", () => resolve(null));
+    child.on("close", (code) => resolve(code === 0 ? out.trim() : null));
+  });
+}
+
+function loginHint(output: string): string {
+  const { url, code } = parseGhLogin(output);
+  const where = url ?? "https://github.com/login/device";
+  const clip = code ? ` El código de un solo uso es ${code}.` : "";
+  return `Abrí ${where} y autorizá GitHub en el navegador.${clip} El token no pasa por el chat. Cuando confirmes, avisame.`;
+}
+
+registerTool({
+  id: "github.connect",
+  name: "GitHub: iniciar autorización",
+  description: "Inicia el login de GitHub en el navegador de esta máquina. La persona confirma ahí. No recibe ni muestra el token. Si ya está conectado, no abre nada.",
+  category: "github",
+  risk: "external",
+  defaultEnabled: true,
+  defaultRequiresApproval: false,
+  input: z.object({}),
+  async handler(_input, ctx) {
+    const access = await ensureFactoryRepoAccess(ctx.db);
+    if (access?.live) return { data: { connected: true }, summary: "GitHub ya está conectado. Podés usar el remoto." };
+    if (pendingLogin && pendingLogin.child.exitCode === null) {
+      return { data: { connected: false, pending: true, ...parseGhLogin(pendingLogin.output) }, summary: loginHint(pendingLogin.output) };
+    }
+    const bin = await findGh();
+    if (!bin) {
+      throw badRequest("gh_missing", "En esta máquina no está el CLI de GitHub. Cargá github.token en Administración → Bóveda y reiniciá Ágora, o instalá GitHub CLI.");
+    }
+    const child = spawn(bin, GH_LOGIN_ARGS, { shell: false, windowsHide: true });
+    const pending: PendingLogin = { child, output: "" };
+    pendingLogin = pending;
+    const take = (chunk: Buffer) => {
+      if (pending.output.length < 4000) pending.output += chunk.toString("utf8");
+    };
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
+    child.on("close", (code) => {
+      if (pendingLogin?.child === child) pendingLogin = null;
+      if (code !== 0) return;
+      void readGhToken(bin).then((token) => token ? adoptFactoryGitHubToken(ctx.db, token) : undefined).catch(() => undefined);
+    });
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 12_000);
+      const early = () => {
+        if (!parseGhLogin(pending.output).code && !parseGhLogin(pending.output).url) return;
+        clearTimeout(timer);
+        resolve(undefined);
+      };
+      child.stdout.on("data", early);
+      child.stderr.on("data", early);
+      child.on("close", () => { clearTimeout(timer); resolve(undefined); });
+    });
+    if (child.exitCode === 0) {
+      const token = await readGhToken(bin);
+      if (token) await adoptFactoryGitHubToken(ctx.db, token);
+      return { data: { connected: true }, summary: "GitHub quedó conectado. El token está en la bóveda y no hace falta pegarlo." };
+    }
+    if (child.exitCode !== null) {
+      return { data: { connected: false }, summary: "No pude iniciar el login de GitHub en esta máquina. El otro camino es Administración → Bóveda, secreto github.token, y reiniciar Ágora." };
+    }
+    return { data: { connected: false, pending: true, ...parseGhLogin(pending.output) }, summary: loginHint(pending.output) };
   }
 });
 

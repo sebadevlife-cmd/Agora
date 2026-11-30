@@ -170,8 +170,28 @@ export async function ensureFactoryRepoAccess(db: Db): Promise<{ summary: string
   }
 
   const remote = repo
-    ? (liveOrgs ? `${repo} en vivo` : `${repo} sin token (gh auth login); el remoto queda simulado`)
+    ? (liveOrgs ? `${repo} en vivo` : `${repo} sin token; un agente puede iniciar github.connect`)
     : "sin remoto de GitHub";
   const local = localRoot ? "lectura local habilitada" : "sin checkout local";
-  return { summary: `Sala AI Factory: ${local}. Remoto: ${remote}.` };
+  return { summary: `Sala AI Factory: ${local}. Remoto: ${remote}.`, live: liveOrgs > 0 };
+}
+
+/** Guarda un token ya autorizado y deja la sala AI Factory en vivo. El valor no se loguea. */
+export async function adoptFactoryGitHubToken(db: Db, token: string): Promise<void> {
+  const trimmed = token.trim();
+  if (trimmed.length < 20) return;
+  const config = loadConfig();
+  const vault = new Vault(loadRuntimeEnv(config));
+  const rooms = await db.query<{ org_id: string }>(
+    "SELECT DISTINCT org_id FROM room WHERE archived_at IS NULL AND name = 'AI Factory'"
+  );
+  for (const room of rooms) {
+    const [admin] = await db.query<{ id: string }>(
+      "SELECT id FROM app_user WHERE org_id = $1 AND org_role = 'admin' AND disabled_at IS NULL ORDER BY created_at LIMIT 1",
+      [room.org_id]
+    );
+    if (!admin) continue;
+    await vault.put(db, { orgId: room.org_id, principal: { type: "human", id: admin.id } }, "github.token", trimmed, "Token de GitHub autorizado en el navegador.");
+  }
+  await ensureFactoryRepoAccess(db);
 }
