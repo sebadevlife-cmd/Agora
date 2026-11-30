@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readableReply } from "../src/modules/agents/runtime.ts";
 import { triggerOf } from "../src/modules/agents/module.ts";
 import { trackRoomReader } from "../src/modules/events/presence.ts";
 import { registerModelProvider } from "../src/modules/agents/models/index.ts";
@@ -48,6 +49,11 @@ beforeAll(async () => {
 afterAll(() => t.close());
 
 describe("turnos conversacionales", () => {
+  it("no publica la tool de cierre como texto", () => {
+    expect(readableReply("session.deliver{confirm:false,message:Las verificaciones siguen pendientes.,silent:false}")).toBe("Las verificaciones siguen pendientes.");
+    expect(readableReply("session.deliver: message: Sigo el control. silent: false confirm: false")).toBe("Sigo el control.");
+  });
+
   it("da más tiempo al grupo, cede ante mensajes nuevos y deja pasar una mención", async () => {
     const stopSeba = trackRoomReader(t.db, forma, t.seed.users.seba!);
     const stopOtherTab = trackRoomReader(t.db, forma, t.seed.users.seba!);

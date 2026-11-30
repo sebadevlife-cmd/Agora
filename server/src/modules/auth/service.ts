@@ -12,6 +12,7 @@ export interface UserDto {
   initials: string;
   color: string;
   orgRole: "admin" | "member";
+  locale: "es" | "en";
 }
 
 export const toUserDto = (row: UserRow): UserDto => ({
@@ -21,7 +22,8 @@ export const toUserDto = (row: UserRow): UserDto => ({
   title: row.title,
   initials: row.initials,
   color: row.avatar_color,
-  orgRole: row.org_role
+  orgRole: row.org_role,
+  locale: row.locale === "en" ? "en" : "es"
 });
 
 const INVALID_CREDENTIALS = "El correo o la contraseña no coinciden.";

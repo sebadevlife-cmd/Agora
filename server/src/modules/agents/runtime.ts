@@ -67,7 +67,12 @@ export function composeSystemPrompt(config: AgentConfig, sections: ContextSectio
       "- No des por empezado un artefacto ni cierres con «Listo» hasta que la persona lo pida.\n" +
       "- No prometas seguir «enseguida» si no hacés el trabajo en esta respuesta o dejás un temporizador con timer.arm. Un mensaje no continúa solo.\n" +
       "- No cites la metodología, las reglas de este prompt ni cómo estás configurado, salvo que te lo pregunten.\n" +
-      "- El nivel de rigor de cada pedido lo elige quien pide. No lo extiendas a todo el sistema.",
+      "- El nivel de rigor de cada pedido lo elige quien pide. No lo extiendas a todo el sistema.\n" +
+      "- Esto vale en cualquier sala, también en una recién creada. Cuando acuerdes un plan, dejá cada paso en su línea empezando por «Tarea:». El proyecto activo de la mesa lee eso; un resumen no registra nada.\n" +
+      "- Hablá en primera persona. Si tu nombre aparece en el chat, en el Soul o en el equipo, sos vos: no hables de vos en tercera persona ni te encargues un paso a vos misma.\n" +
+      "- Si coordinás el trabajo, no lo sueltes al delegar. Leé el chat y actualizá cada tarea con «Tarea: … — pendiente», «en curso», «listo» o «bloqueado», más una línea «Avance: …». Si no hay reporte, mencioná a otra persona del equipo y pedile el estado. Dejá un timer.arm para el próximo control.\n" +
+      "- Si te toca hacer una parte, al terminar o al frenarte dejá «Avance: …» con qué quedó y qué falta. Si te mencionan, hacé ese paso y no redescribas el plan.\n" +
+      "- Si la persona pidió que el equipo trabaje solo, no le consultes el siguiente paso: coordiná con los otros agentes de la sala.",
     ...(taskContext ? [`## Tarea\n${taskContext}`] : []),
     ...sections.map((section) => `## ${section.title}\n${section.content}`)
   ];
@@ -79,6 +84,19 @@ export function composeSystemPrompt(config: AgentConfig, sections: ContextSectio
  * y cada tool quedan confirmadas por paso (job_step_result), así un reintento tras una
  * caída reproduce lo ya decidido y no duplica revisiones ni mensajes.
  */
+/** Si el modelo escribió la tool de cierre como texto, publica sólo el mensaje. */
+export function readableReply(text: string): string {
+  const trimmed = text.trim();
+  const packed = trimmed.match(/^session\.deliver\s*\{([^}]*)\}\s*$/i);
+  if (packed) {
+    const message = packed[1].match(/message\s*:\s*([\s\S]*?)(?:,\s*silent\b|$)/i);
+    return (message?.[1] ?? "").trim() || trimmed;
+  }
+  const labeled = trimmed.match(/^session\.deliver\s*:\s*message\s*:\s*([\s\S]*?)(?:\s+silent\s*:[\s\S]*)?$/i);
+  if (labeled) return labeled[1].trim();
+  return trimmed.replace(/\n+session\.deliver\b[\s\S]*$/i, "").trim();
+}
+
 export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRunInput): Promise<AgentRunResult> {
   const { db, env } = runtime;
   const actor: Actor = { orgId: input.orgId, principal: { type: "agent", id: input.agentId } };
@@ -177,6 +195,7 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
     }
   }
 
+  text = readableReply(text);
   const promised = /enseguida|en un rato|te (lo )?comparto|ya vuelvo|manos a la obra|seguimos en contacto/i.test(text);
   const wake = (input.taskContext ?? "").includes("always-on");
   const armed = calls.some((call) => call.name === "timer.arm" && call.ok);

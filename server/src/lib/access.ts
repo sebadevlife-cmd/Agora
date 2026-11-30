@@ -37,6 +37,8 @@ export interface RoomRow {
   archived_at: Date | null;
   created_at: Date;
   updated_at: Date;
+  /** Presente cuando la sala sale del listado de un miembro. */
+  use_count?: number;
 }
 
 export interface RoomAccess {

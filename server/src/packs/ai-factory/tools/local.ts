@@ -124,7 +124,17 @@ const CHECKS = {
   test: { bin: ["node_modules", "vitest", "vitest.mjs"], args: ["run", "--reporter=dot"], timeoutMs: 180_000 }
 } as const;
 
-let checkRunning = false;
+interface CheckResult { exitCode: number | null; timedOut: boolean; output: string }
+interface CheckFlight { id: symbol; check: keyof typeof CHECKS; cwd: string; startedAt: number; promise: Promise<CheckResult> }
+
+let flight: CheckFlight | null = null;
+let lastCheck: { check: keyof typeof CHECKS; cwd: string; at: number; result: CheckResult } | null = null;
+const CHECK_CACHE_MS = 90_000;
+
+function checkTimeout(check: keyof typeof CHECKS): number {
+  const override = Number(process.env.AGORA_CHECK_TIMEOUT_MS);
+  return Number.isFinite(override) && override >= 200 ? override : CHECKS[check].timeoutMs;
+}
 
 function stopChild(child: ChildProcess) {
   if (!child.pid) return;
@@ -140,7 +150,7 @@ function tail(text: string, max = 6_000) {
 }
 
 /** Corre typecheck o la suite en server/ del checkout. No hereda secretos ni la base que está sirviendo. */
-function runServerCheck(cwd: string, check: keyof typeof CHECKS): Promise<{ exitCode: number | null; timedOut: boolean; output: string }> {
+function runServerCheck(cwd: string, check: keyof typeof CHECKS): Promise<CheckResult> {
   const spec = CHECKS[check];
   const bin = join(cwd, ...spec.bin);
   if (!statSync(bin, { throwIfNoEntry: false })?.isFile()) {
@@ -152,6 +162,7 @@ function runServerCheck(cwd: string, check: keyof typeof CHECKS): Promise<{ exit
   }
   env.CI = "1";
   env.NODE_ENV = "test";
+  const timeoutMs = checkTimeout(check);
   return new Promise((resolveOut) => {
     const child = spawn(process.execPath, [bin, ...spec.args], { cwd, env, shell: false, windowsHide: true });
     let output = "";
@@ -165,16 +176,34 @@ function runServerCheck(cwd: string, check: keyof typeof CHECKS): Promise<{ exit
     const timer = setTimeout(() => {
       timedOut = true;
       stopChild(child);
-    }, spec.timeoutMs);
+    }, timeoutMs);
+    const hard = setTimeout(() => finish(null), timeoutMs + 5_000);
     const finish = (exitCode: number | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(hard);
       resolveOut({ exitCode, timedOut, output: tail(output) });
     };
     child.on("error", () => finish(null));
     child.on("close", (code) => finish(code));
   });
+}
+
+function sameCheck(check: keyof typeof CHECKS, cwd: string, current: { check: keyof typeof CHECKS; cwd: string } | null): boolean {
+  return current?.check === check && current.cwd === cwd;
+}
+
+function checkSummary(check: keyof typeof CHECKS, result: CheckResult, reuse: "fresh" | "shared" | "cached"): string {
+  const passed = result.exitCode === 0 && !result.timedOut;
+  const reuseNote = reuse === "shared"
+    ? " Es la corrida que ya estaba en marcha: no la repitas."
+    : reuse === "cached"
+      ? " Es el resultado de hace un momento: no la relances."
+      : "";
+  if (passed) return `server/ ${check}: código 0.${reuseNote}`;
+  const why = result.timedOut ? "se cortó porque seguía ocupada y el entorno quedó libre" : `código ${result.exitCode ?? "sin salida"}`;
+  return `server/ ${check}: ${why}. No pasó.${reuseNote} No armes otro chequeo igual: corregí el error o informá este resultado una sola vez.`;
 }
 
 registerTool({
@@ -191,17 +220,44 @@ registerTool({
     if (!statSync(join(serverDir, "package.json"), { throwIfNoEntry: false })?.isFile()) {
       throw badRequest("not_a_checkout", "Este checkout no tiene server/package.json.");
     }
-    if (checkRunning) throw badRequest("check_busy", "Ya hay una verificación corriendo en server/.");
-    checkRunning = true;
-    try {
-      const result = await runServerCheck(serverDir, input.check);
-      const passed = result.exitCode === 0 && !result.timedOut;
-      const summary = passed
-        ? `server/ ${input.check}: código 0.`
-        : `server/ ${input.check}: ${result.timedOut ? "se cortó por tiempo" : `código ${result.exitCode ?? "sin salida"}`}. No pasó.`;
-      return { data: { check: input.check, exitCode: result.exitCode, timedOut: result.timedOut, passed, output: result.output }, summary };
-    } finally {
-      checkRunning = false;
-    }
+    return joinCheck(serverDir, input.check);
   }
 });
+
+function cachedCheck(check: keyof typeof CHECKS, cwd: string, now: number) {
+  if (!sameCheck(check, cwd, lastCheck) || now - lastCheck!.at >= CHECK_CACHE_MS) return null;
+  const result = lastCheck!.result;
+  const passed = result.exitCode === 0 && !result.timedOut;
+  return {
+    data: { check, exitCode: result.exitCode, timedOut: result.timedOut, passed, output: result.output, reused: "cached" as const },
+    summary: checkSummary(check, result, "cached")
+  };
+}
+
+async function joinCheck(cwd: string, check: keyof typeof CHECKS): Promise<{ data: Record<string, unknown>; summary: string }> {
+  const now = Date.now();
+  if (flight && now - flight.startedAt > checkTimeout(flight.check) + 5_000) flight = null;
+  const cached = cachedCheck(check, cwd, now);
+  if (!flight && cached) return cached;
+  let created = false;
+  if (!flight) {
+    created = true;
+    const id = Symbol("check");
+    const promise = runServerCheck(cwd, check);
+    flight = { id, check, cwd, startedAt: now, promise };
+  }
+  if (!sameCheck(check, cwd, flight)) {
+    await flight.promise;
+    return joinCheck(cwd, check);
+  }
+  const current = flight;
+  try {
+    const result = await current.promise;
+    if (created && !result.timedOut) lastCheck = { check, cwd, at: Date.now(), result };
+    const passed = result.exitCode === 0 && !result.timedOut;
+    const reuse = created ? "fresh" : "shared";
+    return { data: { check, exitCode: result.exitCode, timedOut: result.timedOut, passed, output: result.output, reused: reuse }, summary: checkSummary(check, result, reuse) };
+  } finally {
+    if (created && flight?.id === current.id) flight = null;
+  }
+}

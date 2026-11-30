@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -117,9 +117,40 @@ describe("plantillas de la fábrica", () => {
       writeFileSync(join(dir, "server", "node_modules", "typescript", "bin", "tsc"), "process.stdout.write(`db=${process.env.DATABASE_URL ?? \"\"}\\n`);\n");
       const check = await getTool("local.check")!.handler({ check: "typecheck" }, ctx);
       expect(check.summary).toBe("server/ typecheck: código 0.");
+      mkdirSync(join(dir, "server", "node_modules", "vitest"), { recursive: true });
+      writeFileSync(join(dir, "server", "node_modules", "vitest", "vitest.mjs"), "import { appendFileSync } from 'node:fs'; import { dirname, join } from 'node:path'; import { fileURLToPath } from 'node:url'; appendFileSync(join(dirname(fileURLToPath(import.meta.url)),'mark'),'x'); setTimeout(()=>process.exit(0),250);\n");
+      const [first, second] = await Promise.all([
+        getTool("local.check")!.handler({ check: "test" }, ctx),
+        getTool("local.check")!.handler({ check: "test" }, ctx)
+      ]);
+      expect(first.summary).toContain("código 0");
+      expect(second.summary).toContain("ya estaba en marcha");
+      expect(readFileSync(join(dir, "server", "node_modules", "vitest", "mark"), "utf8")).toBe("x");
       expect((check.data as { output: string }).output).toContain("db=");
       expect((check.data as { output: string }).output).not.toMatch(/postgres|mysql/);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("una verificación colgada se suelta y la siguiente corre", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agora-check-"));
+    const previous = process.env.AGORA_CHECK_TIMEOUT_MS;
+    process.env.AGORA_CHECK_TIMEOUT_MS = "2000";
+    try {
+      mkdirSync(join(dir, "server", "node_modules", "vitest"), { recursive: true });
+      writeFileSync(join(dir, "server", "package.json"), "{}\n");
+      const bin = join(dir, "server", "node_modules", "vitest", "vitest.mjs");
+      writeFileSync(bin, "setInterval(() => {}, 1000);\n");
+      const ctx = { config: { localRoot: dir } } as never;
+      const stuck = await getTool("local.check")!.handler({ check: "test" }, ctx);
+      expect(stuck.summary).toContain("quedó libre");
+      writeFileSync(bin, "process.exit(0);\n");
+      const again = await getTool("local.check")!.handler({ check: "test" }, ctx);
+      expect(again.summary).toContain("código 0");
+    } finally {
+      if (previous === undefined) delete process.env.AGORA_CHECK_TIMEOUT_MS;
+      else process.env.AGORA_CHECK_TIMEOUT_MS = previous;
       rmSync(dir, { recursive: true, force: true });
     }
   });
