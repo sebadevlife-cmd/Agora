@@ -52,6 +52,12 @@ export function proposedRule(text: string): string | null {
 
 export const OBJECTIVE_TIMER = "Seguimiento del objetivo";
 
+export const DELEGATION_STEER = [
+  "Te delegaron este paso. No redescribas el plan.",
+  "Hacé el cambio ahora: si GitHub está conectado, rama, commit y pull request; si no, dejá el code_change en la mesa.",
+  "No menciones de vuelta a quien te lo pasó salvo que estés bloqueado."
+].join(" ");
+
 export const OBJECTIVE_STEER = [
   "Este mensaje es un objetivo para trabajarlo de forma autónoma, no una consulta de una sola respuesta.",
   "Si no hay plazo ni meta medible, definilos con lo que permiten esta sala, su Soul y la pieza vigente. Decilos en la respuesta, en concreto.",

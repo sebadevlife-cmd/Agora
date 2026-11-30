@@ -186,8 +186,12 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
   const unfinished = !text.trim() && calls.length > 0 && !revision;
   const talkedOnly = objective && !wrote && Boolean(text.trim()) && depth < 4;
   let finalText = text.trim()
-    || (revision ? `Dejé la versión ${revision.label} en la mesa de trabajo.` : "")
-    || (calls.length ? `Usé ${calls.length} herramientas y no dejé una conclusión.` : "No pude dejar una respuesta escrita.");
+    || (revision ? `Dejé la versión ${revision.label} en la mesa de trabajo.` : "");
+  if (unfinished && depth === 0) {
+    finalText = "Dame un momento más por favor. Apenas termine traigo el resultado.";
+  } else if (!finalText && !(unfinished && depth < 3)) {
+    finalText = unfinished ? "No pude cerrar este paso." : "No pude dejar una respuesta escrita.";
+  }
   if (!armed && input.instruction.trim() && (unfinished ? depth < 3 : talkedOnly || (promised && !wake))) {
     const base = input.instruction.replace(/^\[seguimiento \d+\]\n?/, "");
     const next = talkedOnly
@@ -199,14 +203,12 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
       fireAt: new Date(Date.now() + 60_000),
       idempotencyKey: `followup:${job.job.id}`
     });
-    finalText = unfinished
-      ? "No alcancé a dejar la conclusión. Sigo en un minuto."
-      : talkedOnly
+    if (!unfinished) finalText = talkedOnly
         ? `${finalText}\n\nTodavía no quedó en la mesa. Sigo en un minuto para registrarlo y avanzar un paso.`
         : `${finalText}\n\nDejé un despertar en un minuto para seguir con esto.`;
   }
   let messageId: string | null = null;
-  if (input.postReply !== false) {
+  if (input.postReply !== false && finalText.trim()) {
     const posted = await job.commitStep("reply", async (txdb) => {
       const { message } = await messages.postMessage(txdb, actor, room.id, {
         idempotencyKey: `job:${job.job.id}:reply`,
