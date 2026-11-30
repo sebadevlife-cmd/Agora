@@ -17,13 +17,25 @@ const normalize=x=>String(x??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"")
 function filterPeople(people,query){return people.filter(p=>p.type==="agent"&&normalize([p.name,p.role,p.department,p.slug].join(" ")).includes(normalize(query)));}
 function extractMinutes(messages){
  const result={decisions:[],tasks:[]};
+ const seen=new Set();
+ const push=(key,text,m)=>{
+  const clean=String(text).replace(/\*\*/g,"").replace(/[_*`]/g,"").replace(/\s+/g," ").trim();
+  if(clean.length<8||clean.length>220||result[key].length>=24)return;
+  const id=key+":"+normalize(clean);
+  if(seen.has(id))return;
+  seen.add(id);
+  result[key].push({text:clean,messageId:m.id,author:m.author});
+ };
  for(const m of messages){
   if(m.pending||!m.id)continue;
   for(const line of String(m.text||"").split("\n")){
-   const match=line.match(/^\s*(?:[-*]\s*)?(decisi[oó]n|acuerdo|tarea|acci[oó]n)\s*:\s*(.+)$/i);
-   if(!match)continue;
-   const key=/^(tarea|acci)/i.test(match[1])?"tasks":"decisions";
-   result[key].push({text:match[2].trim(),messageId:m.id,author:m.author});
+   const labeled=line.match(/^\s*(?:[-*]\s*)?(?:\*\*)?(decisi[oó]n|acuerdo|tarea|acci[oó]n)(?:\*\*)?\s*:\s*(.+)$/i);
+   if(labeled){push(/^(tarea|acci)/i.test(labeled[1])?"tasks":"decisions",labeled[2],m);continue;}
+   const box=line.match(/^\s*[-*]\s+\[(?: |x|X)\]\s+(.+)$/);
+   if(box){push("tasks",box[1],m);continue;}
+   if(m.authorType!=="agent")continue;
+   const step=line.match(/^\s*\d+[\.\)]\s+(?:\*\*)?([^:*\n]{3,80}?)(?:\*\*)?\s*:\s*(.+)$/);
+   if(step)push("tasks",step[1]+": "+step[2],m);
   }
  }
  return result;
