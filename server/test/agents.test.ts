@@ -177,8 +177,43 @@ describe("runtime de agentes", () => {
       const reply = (await messagesOf(roomId)).at(-1)!;
       expect(reply.replyTo).toBe(posted.id);
       expect(reply.text).toContain("El estado está en el Soul de la empresa");
-      expect(reply.text).toContain("resultado");
+      expect(reply.text).not.toContain("resultado");
       expect(reply.text).not.toBe("Listo.");
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
+  it("la última vuelta no tiene herramientas y es la que se publica", async () => {
+    const roomId = t.seed.rooms.producto!;
+    const seen: number[] = [];
+    registerModelProvider({
+      id: "close-last",
+      external: false,
+      available: () => true,
+      defaultModel: () => "close",
+      async generate(request) {
+        seen.push(request.tools?.length ?? 0);
+        if (request.tools?.length) {
+          return {
+            text: "",
+            toolCalls: [{ id: `call-${seen.length}`, name: "knowledge.search", args: { query: "continuar" } }],
+            provider: "close-last",
+            model: "close"
+          };
+        }
+        return { text: "Leí el conocimiento y no hay un archivo de continuidad en la sala.", toolCalls: [], provider: "close-last", model: "close" };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "close-last" })).statusCode).toBe(200);
+    try {
+      await say(seba, roomId, "@Teo seguí con el archivo de continuidad");
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(seen.length).toBeGreaterThan(1);
+      expect(seen.at(-1)).toBe(0);
+      expect(seen.slice(0, -1).every((count) => count > 0)).toBe(true);
+      expect(reply.text).toBe("Leí el conocimiento y no hay un archivo de continuidad en la sala.");
     } finally {
       await seba.put("/model-routing", {});
     }
