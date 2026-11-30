@@ -129,6 +129,9 @@ describe("plantillas de la fábrica", () => {
     expect(await resolveMode({ config: { allowedRepos: ["estudio/agora"] }, secret } as never, "github.token")).toMatchObject({ mode: "live" });
     expect(await resolveMode({ config: { mode: "mock", allowedRepos: ["estudio/agora"] }, secret } as never, "github.token")).toMatchObject({ mode: "mock", secret: null });
     expect(await resolveMode({ config: {}, secret } as never, "n8n.api_key")).toMatchObject({ mode: "live" });
+    await expect(getTool("github.read_tree")!.handler({}, {
+      config: { needsConnection: true, allowedRepos: ["estudio/agora"], repo: "estudio/agora" }
+    } as never)).rejects.toMatchObject({ code: "github_not_connected" });
   });
 
   it("cada tipo de pieza valida su contenido y calcula summaryMarkdown", () => {
