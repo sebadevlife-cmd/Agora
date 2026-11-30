@@ -110,6 +110,14 @@ describe("plantillas de la fábrica", () => {
       await expect(getTool("local.read_file")!.handler({ path: ".env" }, ctx)).rejects.toMatchObject({ code: "forbidden" });
       await expect(getTool("local.read_file")!.handler({ path: "../package.json" }, ctx)).rejects.toBeTruthy();
       await expect(getTool("local.read_file")!.handler({ path: "server/.data/pglite" }, ctx)).rejects.toMatchObject({ code: "forbidden" });
+      await expect(getTool("local.check")!.handler({ check: "typecheck" }, ctx)).rejects.toMatchObject({ code: "not_a_checkout" });
+      mkdirSync(join(dir, "server", "node_modules", "typescript", "bin"), { recursive: true });
+      writeFileSync(join(dir, "server", "package.json"), "{}\n");
+      writeFileSync(join(dir, "server", "node_modules", "typescript", "bin", "tsc"), "process.stdout.write(`db=${process.env.DATABASE_URL ?? \"\"}\\n`);\n");
+      const check = await getTool("local.check")!.handler({ check: "typecheck" }, ctx);
+      expect(check.summary).toBe("server/ typecheck: código 0.");
+      expect((check.data as { output: string }).output).toContain("db=");
+      expect((check.data as { output: string }).output).not.toMatch(/postgres|mysql/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
@@ -115,5 +116,92 @@ registerTool({
       data: { path: safeRelativePath(input.path), content: shown, truncated: content.length > shown.length, size: info.size },
       summary: `Leí ${safeRelativePath(input.path)} del checkout local (${info.size} bytes).`
     };
+  }
+});
+
+const CHECKS = {
+  typecheck: { bin: ["node_modules", "typescript", "bin", "tsc"], args: ["--noEmit", "-p", "tsconfig.json"], timeoutMs: 120_000 },
+  test: { bin: ["node_modules", "vitest", "vitest.mjs"], args: ["run", "--reporter=dot"], timeoutMs: 180_000 }
+} as const;
+
+let checkRunning = false;
+
+function stopChild(child: ChildProcess) {
+  if (!child.pid) return;
+  if (process.platform === "win32") {
+    spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { shell: false, windowsHide: true });
+  } else {
+    child.kill();
+  }
+}
+
+function tail(text: string, max = 6_000) {
+  return text.length <= max ? text : `…${text.slice(-max)}`;
+}
+
+/** Corre typecheck o la suite en server/ del checkout. No hereda secretos ni la base que está sirviendo. */
+function runServerCheck(cwd: string, check: keyof typeof CHECKS): Promise<{ exitCode: number | null; timedOut: boolean; output: string }> {
+  const spec = CHECKS[check];
+  const bin = join(cwd, ...spec.bin);
+  if (!statSync(bin, { throwIfNoEntry: false })?.isFile()) {
+    throw badRequest("check_unavailable", `No está instalado ${spec.bin.join("/")} en server/.`);
+  }
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of ["PATH", "PATHEXT", "SystemRoot", "TEMP", "TMP", "HOME", "USERPROFILE"]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  env.CI = "1";
+  env.NODE_ENV = "test";
+  return new Promise((resolveOut) => {
+    const child = spawn(process.execPath, [bin, ...spec.args], { cwd, env, shell: false, windowsHide: true });
+    let output = "";
+    let timedOut = false;
+    let settled = false;
+    const take = (chunk: Buffer) => {
+      if (output.length < 80_000) output += chunk.toString("utf8");
+    };
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopChild(child);
+    }, spec.timeoutMs);
+    const finish = (exitCode: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveOut({ exitCode, timedOut, output: tail(output) });
+    };
+    child.on("error", () => finish(null));
+    child.on("close", (code) => finish(code));
+  });
+}
+
+registerTool({
+  id: "local.check",
+  name: "Checkout local: pruebas o tipos",
+  description: "Corre npm run typecheck o npm test en server/ de este checkout. No modifica el código ni usa la base que está sirviendo. Código distinto de 0 es un fallo: no lo informes como aprobado.",
+  category: "repo",
+  risk: "external",
+  defaultEnabled: true,
+  defaultRequiresApproval: false,
+  input: z.object({ check: z.enum(["typecheck", "test"]) }),
+  async handler(input, ctx) {
+    const serverDir = join(localRoot(ctx), "server");
+    if (!statSync(join(serverDir, "package.json"), { throwIfNoEntry: false })?.isFile()) {
+      throw badRequest("not_a_checkout", "Este checkout no tiene server/package.json.");
+    }
+    if (checkRunning) throw badRequest("check_busy", "Ya hay una verificación corriendo en server/.");
+    checkRunning = true;
+    try {
+      const result = await runServerCheck(serverDir, input.check);
+      const passed = result.exitCode === 0 && !result.timedOut;
+      const summary = passed
+        ? `server/ ${input.check}: código 0.`
+        : `server/ ${input.check}: ${result.timedOut ? "se cortó por tiempo" : `código ${result.exitCode ?? "sin salida"}`}. No pasó.`;
+      return { data: { check: input.check, exitCode: result.exitCode, timedOut: result.timedOut, passed, output: result.output }, summary };
+    } finally {
+      checkRunning = false;
+    }
   }
 });

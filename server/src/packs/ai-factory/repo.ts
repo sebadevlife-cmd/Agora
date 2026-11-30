@@ -12,7 +12,7 @@ const GITHUB_TOOLS = [
   "github.read_tree", "github.read_file", "github.read_checks",
   "github.create_branch", "github.commit_files", "github.open_pr", "github.comment", "github.merge_pr"
 ];
-const LOCAL_TOOLS = ["local.read_tree", "local.read_file"];
+const LOCAL_TOOLS = ["local.read_tree", "local.read_file", "local.check"];
 
 function capture(command: string, args: string[], cwd: string): Promise<string | null> {
   return new Promise((resolveOut) => {

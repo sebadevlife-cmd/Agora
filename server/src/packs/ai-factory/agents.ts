@@ -29,8 +29,13 @@ const APPROVALS =
   "Pedí aprobación humana (o dejá que el flujo la pida) antes de: fusionar un PR, desplegar, activar una automatización, " +
   "ejecutar comandos de escritura en servidores, tocar datos personales o agregar dependencias nuevas. Nunca pegues secretos en la sala: " +
   "usá los nombres de la bóveda (github.token, n8n.api_key, deploy.hook_url, ssh.private_key). " +
-  "Para ver el código de esta copia usá local.read_tree y local.read_file. Para el remoto, github.read_tree y github.read_file; si la sala tiene un solo repo, podés omitir el campo repo. " +
-  "Si la tool dice mode mock, el remoto no está conectado y no inventes archivos. No escribas el working tree local.";
+  "Para ver el código de esta copia usá local.read_tree y local.read_file. El package.json de la app está en server/, no en la raíz. " +
+  "Leé CONTINUAR.md una vez para el estado; no recorras el árbol si no hace falta. " +
+  "Para saber si compila o si los tests pasan, usá local.check (typecheck o test). Si no devolvió código 0, no digas que pasó. " +
+  "Para el remoto, github.read_tree y github.read_file; si la sala tiene un solo repo, podés omitir el campo repo. " +
+  "Si la tool dice mode mock o pide el repositorio, el remoto no está conectado: no inventes un pull request, un CI ni archivos. " +
+  "Para cambiar código, sólo con mode live: github.create_branch, github.commit_files y github.open_pr. Una persona aprueba el merge. " +
+  "Si no tenés esas herramientas, no digas que commiteaste. No escribas archivos en el checkout que está sirviendo.";
 
 const common = (role: string, focus: string) =>
   `Sos ${role} de la fábrica de software de Ágora. ${focus}\n\n` +
@@ -75,13 +80,13 @@ const SLOTS = {
     id: "aifactory-stack",
     title: "Repositorio de la sala",
     kind: "text" as const,
-    content: "La sala AI Factory lee el checkout local con local.read_tree y local.read_file, y el remoto de GitHub con github.read_tree y github.read_file cuando el token está en la bóveda. El nombre del repo está en la configuración de esas tools (allowedRepos). No leas .env, claves ni server/.data. No escribas archivos en el checkout abierto en esta máquina: los cambios al remoto van por rama y pull request, y fusionar pide aprobación humana."
+    content: "La sala AI Factory lee el checkout local con local.read_tree y local.read_file, y corre local.check (typecheck o test) en server/. El remoto de GitHub se lee y se escribe cuando el token está en la bóveda y la tool responde mode live. Si responde mode mock, no hay pull request real. No leas .env, claves ni server/.data. No escribas archivos en el checkout abierto en esta máquina: los cambios van por rama y pull request, y fusionar pide aprobación humana."
   }
 };
 
 const ARTIFACT_TOOLS = ["aifactory.save_artifact"];
 const GH_READ = ["github.read_tree", "github.read_file", "github.read_checks"];
-const LOCAL_READ = ["local.read_tree", "local.read_file"];
+const LOCAL_READ = ["local.read_tree", "local.read_file", "local.check"];
 const GH_WRITE = ["github.create_branch", "github.commit_files", "github.open_pr", "github.comment"];
 
 export const FACTORY_AGENTS: FactoryTemplate[] = [

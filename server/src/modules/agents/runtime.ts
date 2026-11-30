@@ -111,16 +111,15 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
   };
   const history: ChatMessage[] = [{ role: "user", content: input.instruction }];
   const calls: AgentRunResult["toolCalls"] = [];
-  const notes: string[] = [];
   let revision: { id: string; label: string | null } | null = null;
   let text = "";
-  let lastSpoke = false;
   let last: ModelStep | null = null;
   let fallbackFrom: string | null = null;
   let pseudonymized = false;
   const usage = { inputTokens: 0, outputTokens: 0 };
 
   for (let turn = 0; turn < env.maxTurns; turn += 1) {
+    const closing = turn === env.maxTurns - 1;
     // El razonamiento del modelo queda en el resultado del paso (traza del trabajo), nunca en la respuesta.
     const step = await job.memo<ModelStep>(`model:${turn}`, async () => {
       await job.progress("Pensando", { turn, model: last?.model ?? chain.refs[0] });
@@ -128,7 +127,11 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
         orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
         refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
         request: {
-          system, messages: history, tools,
+          system: closing
+            ? `${system}\n\n## Cierre\nEs la última vuelta y no hay herramientas. Escribí la conclusión con lo que ya sabés: qué hiciste, qué resultó y qué falta. Si una prueba no devolvió código 0, no digas que pasó.`
+            : system,
+          messages: history,
+          tools: closing ? [] : tools,
           temperature: chain.profile?.temperature ?? config.temperature,
           ...(chain.profile?.maxTokens ? { maxTokens: chain.profile.maxTokens } : {})
         },
@@ -148,9 +151,8 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
       ...(response.reasoning ? { reasoning: response.reasoning } : {})
     });
     const visible = response.text.trim();
-    lastSpoke = visible.length > 0;
-    if (lastSpoke) text = visible;
-    if (!response.toolCalls.length) break;
+    if (visible) text = visible;
+    if (closing || !response.toolCalls.length) break;
 
     for (const [index, call] of response.toolCalls.entries()) {
       await job.progress(`Usando ${call.name}`, { tool: call.name });
@@ -164,7 +166,6 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
         agentConfig: config as unknown as Record<string, unknown> & { toolIds: string[] }
       });
       calls.push({ name: call.name, ok: result.ok, ...(result.ok ? {} : { code: result.error.code }) });
-      notes.push(result.ok ? result.summary : result.error.message);
       if (result.ok && call.name === "artifact.propose_revision" && result.revisionId && (result.data as { changed?: boolean })?.changed) {
         revision = { id: result.revisionId, label: (result.data as { revision?: { label?: string } }).revision?.label ?? null };
       }
@@ -172,10 +173,9 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
     }
   }
 
-  const pending = lastSpoke ? [] : notes.filter((note) => note && !text.includes(note));
-  const finalText = [text, ...pending].filter(Boolean).join("\n\n")
+  const finalText = text.trim()
     || (revision ? `Dejé la versión ${revision.label} en la mesa de trabajo.` : "")
-    || "No pude dejar una respuesta escrita.";
+    || (calls.length ? `Usé ${calls.length} herramientas y no dejé una conclusión.` : "No pude dejar una respuesta escrita.");
   let messageId: string | null = null;
   if (input.postReply !== false) {
     const posted = await job.commitStep("reply", async (txdb) => {
