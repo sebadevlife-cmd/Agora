@@ -46,8 +46,20 @@
     const seed = hash >>> 0;
     const [hue, pattern] = roomLooks.get(key) ?? [seed % 360, roomPatterns[(seed >>> 9) % roomPatterns.length]];
     const history = $("messages").parentElement;
+    const main = document.querySelector(".main");
     history.style.setProperty("--chat-hue", hue);
+    if (main) main.style.setProperty("--chat-hue", hue);
     history.dataset.pattern = pattern;
+  }
+  let roomPulseTimer = 0;
+  function pulseRoomFrame() {
+    const main = document.querySelector(".main");
+    if (!main || viewingHome) return;
+    main.classList.remove("room-pulse");
+    void main.offsetWidth;
+    main.classList.add("room-pulse");
+    clearTimeout(roomPulseTimer);
+    roomPulseTimer = setTimeout(() => main.classList.remove("room-pulse"), 5000);
   }
   const esc = value => String(value ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const icons = {
@@ -596,6 +608,13 @@
     if(type==="tool.approval_requested")toast("Un agente pide aprobación para usar una herramienta. Abrí Workflows o Tools para revisarlo.");
     if(type.startsWith("workflow.")||type==="room.member_removed")window.AgoraApprovals?.refresh();
     window.AgoraSurface?.notify(id,event);
+    if (!viewingHome && id === roomId) {
+      const liveJob = event?.data?.payload?.job;
+      const tool = String(liveJob?.progress?.tool || "");
+      const author = event?.data?.payload?.revision?.author;
+      if (type === "agent.job_progress" && tool.includes("artifact")) pulseRoomFrame();
+      if ((type === "artifact.revision_created" || type === "artifact.created") && author?.type === "agent") pulseRoomFrame();
+    }
     if (viewingHome) { renderHome(); return; }
     if(!current()){render();return;}
     if(!M.getRoom(state,roomId)){roomId=state.rooms[0]?.id;render();return;}

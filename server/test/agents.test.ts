@@ -244,6 +244,40 @@ describe("runtime de agentes", () => {
     }
   });
 
+  it("una vuelta con herramientas y sin texto deja un despertar", async () => {
+    const roomId = t.seed.rooms.producto!;
+    let turn = 0;
+    registerModelProvider({
+      id: "empty-tools",
+      external: false,
+      available: () => true,
+      defaultModel: () => "empty",
+      async generate() {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: "",
+            toolCalls: [{ id: "call-mem", name: "memory.list", args: {} }],
+            provider: "empty-tools",
+            model: "empty"
+          };
+        }
+        return { text: "", toolCalls: [], provider: "empty-tools", model: "empty" };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "empty-tools" })).statusCode).toBe(200);
+    try {
+      await say(seba, roomId, "@Teo dejá el diagnóstico del repositorio");
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(reply.text).toBe("No alcancé a dejar la conclusión. Sigo en un minuto.");
+      const timers = await t.db.query("SELECT instruction FROM agent_timer WHERE room_id = $1 AND name = 'Seguir el pedido'", [roomId]);
+      expect(timers.some((row) => String(row.instruction).startsWith("[seguimiento 1]"))).toBe(true);
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
   it("respeta la mención y responde sin editar cuando no hay cambio pedido", async () => {
     await say(seba, forma, "@Nico, ¿cuál es la idea central de la campaña?");
     await process();

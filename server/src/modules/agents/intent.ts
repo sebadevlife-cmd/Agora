@@ -55,7 +55,7 @@ export const OBJECTIVE_TIMER = "Seguimiento del objetivo";
 export const OBJECTIVE_STEER = [
   "Este mensaje es un objetivo para trabajarlo de forma autónoma, no una consulta de una sola respuesta.",
   "Si no hay plazo ni meta medible, definilos con lo que permiten esta sala, su Soul y la pieza vigente. Decilos en la respuesta, en concreto.",
-  "Hacé ahora el primer paso real. Si la pieza de la mesa es el trabajo, dejá una versión. No te quedes en preguntas si ya podés avanzar.",
+  "Hacé ahora el primer paso real. Si la pieza de la mesa es el trabajo, dejá una versión. No le preguntes a la persona cómo seguir: coordiná con los otros roles de la sala y, si hace falta que entre otro, mencionalo.",
   "Guardá el plan con memory.write en la ruta objetivos/vigente: meta, plazo y qué falta.",
   "Si falta otro paso, armá un solo timer.arm. Con plazo de hoy, volvé en 30 minutos o menos. Sin plazo, entre 20 y 120 minutos.",
   "No publiques, fusiones ni desplegués. Eso espera un sí de una persona."

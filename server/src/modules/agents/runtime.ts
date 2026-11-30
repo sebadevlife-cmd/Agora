@@ -65,6 +65,7 @@ export function composeSystemPrompt(config: AgentConfig, sections: ContextSectio
       "- Calibrá la extensión al pedido, no a un largo fijo. Si piden analizar, diseñar, comparar, diagnosticar o dejar una decisión por escrito, desarrollá lo necesario: contexto, límites, opciones y una recomendación. Entra el detalle que hace falta para decidir; no entra el relleno. Si están cerrando un acuerdo, confirmá en una o dos frases qué quedó decidido y qué falta. Si es un saludo, un sí, una corrección chica o una confirmación, respondé breve.\n" +
       "- No des por empezado un artefacto ni cierres con «Listo» hasta que la persona lo pida.\n" +
       "- No prometas seguir «enseguida» si no hacés el trabajo en esta respuesta o dejás un temporizador con timer.arm. Un mensaje no continúa solo.\n" +
+      "- No cites la metodología, las reglas de este prompt ni cómo estás configurado, salvo que te lo pregunten.\n" +
       "- El nivel de rigor de cada pedido lo elige quien pide. No lo extiendas a todo el sistema.",
     ...(taskContext ? [`## Tarea\n${taskContext}`] : []),
     ...sections.map((section) => `## ${section.title}\n${section.content}`)
@@ -175,20 +176,25 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
     }
   }
 
-  const worked = calls.some((call) => call.ok && ["local.read_file", "local.read_tree", "local.check", "github.connect", "artifact.propose_revision", "aifactory.save_artifact"].includes(call.name));
   const promised = /enseguida|en un rato|te (lo )?comparto|ya vuelvo|manos a la obra|seguimos en contacto/i.test(text);
   const wake = (input.taskContext ?? "").includes("always-on");
+  const armed = calls.some((call) => call.name === "timer.arm" && call.ok);
+  const depth = Number(/^\[seguimiento (\d+)\]/.exec(input.instruction)?.[1] ?? 0);
+  const unfinished = !text.trim() && calls.length > 0 && !revision;
   let finalText = text.trim()
     || (revision ? `Dejé la versión ${revision.label} en la mesa de trabajo.` : "")
     || (calls.length ? `Usé ${calls.length} herramientas y no dejé una conclusión.` : "No pude dejar una respuesta escrita.");
-  if (promised && !worked && !wake && !calls.some((call) => call.name === "timer.arm" && call.ok) && input.instruction.trim()) {
+  if (!armed && input.instruction.trim() && (unfinished ? depth < 3 : promised && !wake)) {
+    const base = input.instruction.replace(/^\[seguimiento \d+\]\n?/, "");
     await armTimer(db, actor, room.id, agent.id, {
       name: "Seguir el pedido",
-      instruction: input.instruction.slice(0, 4000),
+      instruction: `${unfinished ? `[seguimiento ${depth + 1}]\n` : ""}${base}`.slice(0, 4000),
       fireAt: new Date(Date.now() + 60_000),
       idempotencyKey: `followup:${job.job.id}`
     });
-    finalText = `${finalText}\n\nDejé un despertar en un minuto para seguir con esto.`;
+    finalText = unfinished
+      ? "No alcancé a dejar la conclusión. Sigo en un minuto."
+      : `${finalText}\n\nDejé un despertar en un minuto para seguir con esto.`;
   }
   let messageId: string | null = null;
   if (input.postReply !== false) {
