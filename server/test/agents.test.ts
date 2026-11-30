@@ -152,6 +152,38 @@ describe("runtime de agentes", () => {
     expect(types).toEqual(expect.arrayContaining(["agent.job_queued", "agent.job_started", "agent.job_progress", "agent.job_finished"]));
   });
 
+  it("no reemplaza una respuesta escrita por Listo cuando el último paso no habla", async () => {
+    const roomId = t.seed.rooms.producto!;
+    registerModelProvider({
+      id: "silent-tail",
+      external: false,
+      available: () => true,
+      defaultModel: () => "silent",
+      async generate(request) {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") return { text: "", toolCalls: [], provider: "silent-tail", model: "silent" };
+        return {
+          text: "El estado está en el Soul de la empresa, no en un archivo suelto.",
+          toolCalls: [{ id: "call-search", name: "knowledge.search", args: { query: "continuar" } }],
+          provider: "silent-tail",
+          model: "silent"
+        };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "silent-tail" })).statusCode).toBe(200);
+    try {
+      const posted = (await say(seba, roomId, "@Teo qué dice el archivo de continuidad?")).json().message;
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(reply.replyTo).toBe(posted.id);
+      expect(reply.text).toContain("El estado está en el Soul de la empresa");
+      expect(reply.text).toContain("resultado");
+      expect(reply.text).not.toBe("Listo.");
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
   it("respeta la mención y responde sin editar cuando no hay cambio pedido", async () => {
     await say(seba, forma, "@Nico, ¿cuál es la idea central de la campaña?");
     await process();

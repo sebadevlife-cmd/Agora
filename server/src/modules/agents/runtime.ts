@@ -111,8 +111,10 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
   };
   const history: ChatMessage[] = [{ role: "user", content: input.instruction }];
   const calls: AgentRunResult["toolCalls"] = [];
+  const notes: string[] = [];
   let revision: { id: string; label: string | null } | null = null;
   let text = "";
+  let lastSpoke = false;
   let last: ModelStep | null = null;
   let fallbackFrom: string | null = null;
   let pseudonymized = false;
@@ -145,7 +147,9 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
       role: "assistant", content: response.text, toolCalls: response.toolCalls,
       ...(response.reasoning ? { reasoning: response.reasoning } : {})
     });
-    text = response.text;
+    const visible = response.text.trim();
+    lastSpoke = visible.length > 0;
+    if (lastSpoke) text = visible;
     if (!response.toolCalls.length) break;
 
     for (const [index, call] of response.toolCalls.entries()) {
@@ -160,15 +164,18 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
         agentConfig: config as unknown as Record<string, unknown> & { toolIds: string[] }
       });
       calls.push({ name: call.name, ok: result.ok, ...(result.ok ? {} : { code: result.error.code }) });
+      notes.push(result.ok ? result.summary : result.error.message);
       if (result.ok && call.name === "artifact.propose_revision" && result.revisionId && (result.data as { changed?: boolean })?.changed) {
         revision = { id: result.revisionId, label: (result.data as { revision?: { label?: string } }).revision?.label ?? null };
       }
       history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(result) });
     }
-    if (turn === env.maxTurns - 1) text = text || "Listo.";
   }
 
-  const finalText = text.trim() || (revision ? `Listo. Ya podés ver la versión ${revision.label} en la mesa de trabajo.` : "Listo.");
+  const pending = lastSpoke ? [] : notes.filter((note) => note && !text.includes(note));
+  const finalText = [text, ...pending].filter(Boolean).join("\n\n")
+    || (revision ? `Dejé la versión ${revision.label} en la mesa de trabajo.` : "")
+    || "No pude dejar una respuesta escrita.";
   let messageId: string | null = null;
   if (input.postReply !== false) {
     const posted = await job.commitStep("reply", async (txdb) => {
