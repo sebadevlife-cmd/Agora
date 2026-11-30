@@ -55,8 +55,9 @@ export const OBJECTIVE_TIMER = "Seguimiento del objetivo";
 export const OBJECTIVE_STEER = [
   "Este mensaje es un objetivo para trabajarlo de forma autónoma, no una consulta de una sola respuesta.",
   "Si no hay plazo ni meta medible, definilos con lo que permiten esta sala, su Soul y la pieza vigente. Decilos en la respuesta, en concreto.",
-  "Hacé ahora el primer paso real. Si la pieza de la mesa es el trabajo, dejá una versión. No le preguntes a la persona cómo seguir: coordiná con los otros roles de la sala y, si hace falta que entre otro, mencionalo.",
-  "Guardá el plan con memory.write en la ruta objetivos/vigente: meta, plazo y qué falta.",
+  "Hacé ahora el primer paso real. Dejá el plan en la mesa: cada paso en su línea, empezando por «Tarea:», y la spec con aifactory.save_artifact. Un resumen en el chat no registra nada y no cumple el objetivo.",
+  "No le preguntes a la persona cómo seguir: coordiná con los otros roles de la sala y, si hace falta que entre otro, mencionalo.",
+  "Guardá el plan con memory.write en la ruta objetivos/vigente: meta, plazo y qué falta. No declares el objetivo cumplido hasta que la mesa o el repositorio hayan cambiado.",
   "Si falta otro paso, armá un solo timer.arm. Con plazo de hoy, volvé en 30 minutos o menos. Sin plazo, entre 20 y 120 minutos.",
   "No publiques, fusiones ni desplegués. Eso espera un sí de una persona."
 ].join(" ");
@@ -70,9 +71,10 @@ export function objectiveFollowUp(ask: string): string {
     "Objetivo abierto en esta sala.",
     `Pedido original: ${ask.trim().slice(0, 500)}`,
     "Leé memory objetivos/vigente y la pieza vigente.",
-    "Si la meta ya está cumplida, cerrá en silencio con session.deliver silent y no armes otro temporizador.",
-    "Si falta un paso concreto y realista, hacelo ahora y actualizá la nota. Si todavía queda trabajo dentro del plazo, armá un solo timer.arm.",
-    "Si el plazo venció o hace falta una persona, contá en un mensaje corto qué quedó. No repitas el mensaje anterior."
+    "Si el turno anterior sólo describió el plan, no lo repitas.",
+    "Escribí lo que falta como líneas «Tarea: …» y guardá o actualizá la pieza. Si podés cambiar código, hacelo en una rama.",
+    "Sólo cerrá en silencio con session.deliver silent si la mesa o el remoto ya tienen el cambio pedido. Si no, hacé ese paso ahora y armá un solo timer.arm.",
+    "Si el plazo venció o hace falta una persona, contá en un mensaje corto qué quedó."
   ].join("\n");
 }
 

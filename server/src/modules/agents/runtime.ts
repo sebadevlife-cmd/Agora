@@ -180,22 +180,30 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
   const promised = /enseguida|en un rato|te (lo )?comparto|ya vuelvo|manos a la obra|seguimos en contacto/i.test(text);
   const wake = (input.taskContext ?? "").includes("always-on");
   const armed = calls.some((call) => call.name === "timer.arm" && call.ok);
+  const wrote = Boolean(revision) || calls.some((call) => call.ok && ["aifactory.save_artifact", "artifact.propose_revision", "github.create_branch", "github.commit_files", "github.open_pr"].includes(call.name));
   const depth = Number(/^\[seguimiento (\d+)\]/.exec(input.instruction)?.[1] ?? 0);
+  const objective = /objetivo|autónoma|autonoma/i.test(`${input.taskContext ?? ""}\n${input.instruction}`);
   const unfinished = !text.trim() && calls.length > 0 && !revision;
+  const talkedOnly = objective && !wrote && Boolean(text.trim()) && depth < 4;
   let finalText = text.trim()
     || (revision ? `Dejé la versión ${revision.label} en la mesa de trabajo.` : "")
     || (calls.length ? `Usé ${calls.length} herramientas y no dejé una conclusión.` : "No pude dejar una respuesta escrita.");
-  if (!armed && input.instruction.trim() && (unfinished ? depth < 3 : promised && !wake)) {
+  if (!armed && input.instruction.trim() && (unfinished ? depth < 3 : talkedOnly || (promised && !wake))) {
     const base = input.instruction.replace(/^\[seguimiento \d+\]\n?/, "");
+    const next = talkedOnly
+      ? `[seguimiento ${depth + 1}]\nEl turno anterior sólo habló. No repitas el diagnóstico. Dejá cada paso como una línea «Tarea: …», guardá la spec con aifactory.save_artifact y avanzá un cambio real. Pedido: ${base}`
+      : `${unfinished ? `[seguimiento ${depth + 1}]\n` : ""}${base}`;
     await armTimer(db, actor, room.id, agent.id, {
       name: "Seguir el pedido",
-      instruction: `${unfinished ? `[seguimiento ${depth + 1}]\n` : ""}${base}`.slice(0, 4000),
+      instruction: next.slice(0, 4000),
       fireAt: new Date(Date.now() + 60_000),
       idempotencyKey: `followup:${job.job.id}`
     });
     finalText = unfinished
       ? "No alcancé a dejar la conclusión. Sigo en un minuto."
-      : `${finalText}\n\nDejé un despertar en un minuto para seguir con esto.`;
+      : talkedOnly
+        ? `${finalText}\n\nTodavía no quedó en la mesa. Sigo en un minuto para registrarlo y avanzar un paso.`
+        : `${finalText}\n\nDejé un despertar en un minuto para seguir con esto.`;
   }
   let messageId: string | null = null;
   if (input.postReply !== false) {
