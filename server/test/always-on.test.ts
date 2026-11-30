@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeTool } from "../src/modules/tools/service.ts";
-import { drainInbox, inferOutcome, isStall, rescueStalls } from "../src/modules/always-on/service.ts";
+import { drainInbox, inferOutcome, isStall, planNeedsWatch, planUpdates, rescueStalls, splitBuildTasks } from "../src/modules/always-on/service.ts";
 import { newId } from "../src/lib/ids.ts";
 import { runtimeOf } from "../src/modules/jobs/runtime.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
@@ -97,7 +97,20 @@ describe("always-on", () => {
     const roomId = t.seed.rooms.producto!;
     const agentId = t.seed.agents.teo!;
     expect(isStall("Usé 3 herramientas y no dejé una conclusión.")).toBe(true);
+    expect(isStall("En un momento te comparto el resultado en la mesa.")).toBe(true);
     expect(isStall("Dejé el plan en la mesa.")).toBe(false);
+    const tasks = splitBuildTasks("Tarea: Implementar el opacador en el backend.\nTarea: Armar las tarjetas A2UI de la interfaz.\n1. Auditoría y diseño: dejar la spec.");
+    expect(tasks.backend.some((line) => line.includes("opacador"))).toBe(true);
+    expect(tasks.frontend.some((line) => line.includes("A2UI"))).toBe(true);
+    expect(tasks.backend.some((line) => line.includes("Auditoría"))).toBe(true);
+    expect(planNeedsWatch(["Tarea: Implementar el opacador — en curso", "Avance: sigue en el backend"])).toBe(true);
+    expect(planNeedsWatch(["Tarea: Implementar el opacador — listo"])).toBe(false);
+    const updates = planUpdates(
+      ["Tarea: Implementar el opacador y el dispatcher en el servidor."],
+      [{ slug: "fullstack", text: "Quedó implementado el opacador y el dispatcher." }]
+    );
+    expect(updates[0]).toContain("— listo");
+    expect(updates[1]).toContain("fullstack");
     const stallId = newId();
     await t.db.query(
       `INSERT INTO message (id, room_id, author_type, author_id, text, created_at)

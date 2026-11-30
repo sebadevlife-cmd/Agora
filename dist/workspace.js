@@ -15,12 +15,24 @@ const templates=[
 ];
 const normalize=x=>String(x??"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
 function filterPeople(people,query){return people.filter(p=>p.type==="agent"&&normalize([p.name,p.role,p.department,p.slug].join(" ")).includes(normalize(query)));}
+function taskStem(text){
+ return normalize(text).replace(/\s+[-—–]\s+(pendiente|en curso|en revision|en revisión|listo|hecho|bloqueado|bloqueada)\b.*$/,"").replace(/\s+@[\w.-]+/g,"").trim();
+}
 function extractMinutes(messages){
  const result={decisions:[],tasks:[]};
  const seen=new Set();
  const push=(key,text,m)=>{
   const clean=String(text).replace(/\*\*/g,"").replace(/[_*`]/g,"").replace(/\s+/g," ").trim();
-  if(clean.length<8||clean.length>220||result[key].length>=24)return;
+  if(clean.length<8||clean.length>220)return;
+  if(key==="tasks"){
+   const stem=taskStem(clean);
+   const prior=result.tasks.findIndex(item=>item.stem&&(item.stem===stem||(stem.length>18&&(item.stem.includes(stem)||stem.includes(item.stem)))));
+   if(prior>=0){result.tasks[prior]={text:clean,stem,messageId:m.id,author:m.author};return;}
+   if(result.tasks.length>=24)return;
+   result.tasks.push({text:clean,stem,messageId:m.id,author:m.author});
+   return;
+  }
+  if(result[key].length>=24)return;
   const id=key+":"+normalize(clean);
   if(seen.has(id))return;
   seen.add(id);
@@ -29,14 +41,33 @@ function extractMinutes(messages){
  for(const m of messages){
   if(m.pending||!m.id)continue;
   for(const line of String(m.text||"").split("\n")){
-   const labeled=line.match(/^\s*(?:[-*]\s*)?(?:\*\*)?(decisi[oó]n|acuerdo|tarea|acci[oó]n)(?:\*\*)?\s*:\s*(.+)$/i);
-   if(labeled){push(/^(tarea|acci)/i.test(labeled[1])?"tasks":"decisions",labeled[2],m);continue;}
+   const labeled=line.match(/^\s*(?:[-*]\s*)?(?:\*\*)?(decisi[oó]n|acuerdo|tarea|acci[oó]n|avance)(?:\*\*)?\s*:\s*(.+)$/i);
+   if(labeled){push(/^(tarea|acci|avance)/i.test(labeled[1])?"tasks":"decisions",labeled[2],m);continue;}
    const box=line.match(/^\s*[-*]\s+\[(?: |x|X)\]\s+(.+)$/);
    if(box){push("tasks",box[1],m);continue;}
    if(m.authorType!=="agent")continue;
    const step=line.match(/^\s*\d+[\.\)]\s+(?:\*\*)?([^:*\n]{3,80}?)(?:\*\*)?\s*:\s*(.+)$/);
    if(step)push("tasks",step[1]+": "+step[2],m);
   }
+ }
+ const stop=new Set(["agora","backend","frontend","cambio","codigo","implementar","implementado","implemente","pruebas","automatizadas","servidor","mesa","tarea","avance","junto","respectivas","completa","integracion"]);
+ const words=text=>normalize(text).split(/[^a-z0-9]+/).filter(w=>w.length>5&&!stop.has(w));
+ const ordered=[...messages].filter(m=>m&&!m.pending&&m.id).sort((a,b)=>new Date(a.createdAt||0)-new Date(b.createdAt||0));
+ for(const task of result.tasks){
+  if(/\b(listo|hecho|en curso|bloqueado|bloqueada|pendiente)\b/.test(normalize(task.text)))continue;
+  const taskWords=words(task.stem||task.text);
+  const start=ordered.findIndex(m=>m.id===task.messageId);
+  let status="";
+  for(const m of ordered.slice(Math.max(0,start+1))){
+   if(m.author===task.author)continue;
+   const shared=taskWords.filter(w=>words(m.text||"").includes(w));
+   if(shared.length<2)continue;
+   const folded=normalize(m.text||"");
+   if(/bloquead|no pude|no llegue/.test(folded))status="bloqueado";
+   else if(/implement|quedo|listo|registre|verificad|dejo el|deje el/.test(folded))status="listo";
+   else if(/en curso|sigo con|estoy/.test(folded))status="en curso";
+  }
+  if(status)task.text=task.text+" — "+status;
  }
  return result;
 }

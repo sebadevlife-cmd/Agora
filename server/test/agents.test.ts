@@ -270,7 +270,7 @@ describe("runtime de agentes", () => {
       await say(seba, roomId, "@Teo dejá el diagnóstico del repositorio");
       await process();
       const reply = (await messagesOf(roomId)).at(-1)!;
-      expect(reply.text).toBe("No alcancé a dejar la conclusión. Sigo en un minuto.");
+      expect(reply.text).toBe("Dame un momento más por favor. Apenas termine traigo el resultado.");
       const timers = await t.db.query("SELECT instruction FROM agent_timer WHERE room_id = $1 AND name = 'Seguir el pedido'", [roomId]);
       expect(timers.some((row) => String(row.instruction).startsWith("[seguimiento 1]"))).toBe(true);
     } finally {

@@ -3,16 +3,44 @@ import { OUTBOX_CHANNEL } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { armTimer, forgetMemory, peekMemory, remember } from "../always-on/service.ts";
 import { roomReaders } from "../events/presence.ts";
+import type { Queue } from "../jobs/queue.ts";
 import type { Runtime } from "../jobs/runtime.ts";
 import type { MessageDto } from "../messages/service.ts";
 import { learnDecisionRule } from "../soul/service.ts";
 import {
-  LEARN_PROPOSE, LEARN_SAVED, OBJECTIVE_STEER, OBJECTIVE_TIMER,
+  DELEGATION_STEER, LEARN_PROPOSE, LEARN_SAVED, OBJECTIVE_STEER, OBJECTIVE_TIMER,
   followUpMinutes, isAffirmation, isCorrection, objectiveFollowUp, proposedRule, readObjective
 } from "./intent.ts";
-import { routeMessage } from "./router.ts";
+import { mentionedAgents, routeMessage, writableAgents } from "./router.ts";
 
 export const AGENT_REPLY_JOB = "agent.reply";
+
+/** Una mención @agente en un mensaje de otro agente lo despierta una sola vez. */
+async function delegateMention(q: Queryable, queue: Queue, orgId: string, roomId: string, message: MessageDto): Promise<number> {
+  const agents = await writableAgents(q, orgId, roomId);
+  const targets = mentionedAgents(message.text, agents).filter((agent) => agent.id !== message.author.id);
+  if (!targets.length) return 0;
+  const [recent] = await q.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM job
+      WHERE room_id = $1 AND kind = $2 AND idempotency_key LIKE 'mention:%' AND created_at > now() - interval '1 hour'`,
+    [roomId, AGENT_REPLY_JOB]
+  );
+  if ((recent?.n ?? 0) >= 6) return 0;
+  let enqueued = 0;
+  for (const agent of targets) {
+    const { created } = await queue.enqueueTx(q, {
+      orgId,
+      roomId,
+      agentId: agent.id,
+      kind: AGENT_REPLY_JOB,
+      idempotencyKey: `mention:${message.id}:${agent.id}`,
+      payload: { messageId: message.id, spontaneous: false, group: true, steer: DELEGATION_STEER },
+      createdBy: message.author
+    });
+    if (created) enqueued += 1;
+  }
+  return enqueued;
+}
 
 // Margen para eventos con id menor confirmados después (transacciones concurrentes en otras salas).
 const RESCAN_SECONDS = 30;
@@ -94,7 +122,7 @@ export class MessageTrigger {
       }
       const rows = await q.query<{ id: string; org_id: string; room_id: string; payload: { message: MessageDto } }>(
         `SELECT id, org_id, room_id, payload FROM event_outbox
-          WHERE type = 'message.created' AND actor_type = 'human' AND room_id IS NOT NULL AND id > $2
+          WHERE type = 'message.created' AND actor_type IN ('human', 'agent') AND room_id IS NOT NULL AND id > $2
             AND (id > $1 OR created_at > now() - $3 * interval '1 second')
           ORDER BY id LIMIT 500`,
         [state.cursor, state.floor, RESCAN_SECONDS]
@@ -104,6 +132,10 @@ export class MessageTrigger {
       for (const row of rows) {
         if (BigInt(row.id) > cursor) cursor = BigInt(row.id);
         const message = row.payload.message;
+        if (message.author.type === "agent") {
+          enqueued += await delegateMention(q, queue, row.org_id, row.room_id, message);
+          continue;
+        }
         const readers = roomReaders(db, row.room_id);
         const humanCount = new Set([...readers, message.author.id]).size;
         const [room] = await q.query<{ archived_at: Date | null }>("SELECT archived_at FROM room WHERE id = $1", [row.room_id]);

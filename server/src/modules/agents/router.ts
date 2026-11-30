@@ -70,3 +70,12 @@ export async function routeMessage(
   }
   return input.group ? null : selected(auto[0]!);
 }
+
+/** Menciones explícitas (@nombre o @slug) a otros agentes de la sala. */
+export function mentionedAgents(text: string, agents: RoomAgent[]): RoomAgent[] {
+  const folded = fold(text);
+  return agents.filter((agent) => {
+    const name = `(?:${escapeRegExp(fold(agent.name))}|${escapeRegExp(fold(agent.slug))})`;
+    return new RegExp(`(?:^|[\\s(¿¡,.;:])@${name}(?![\\w-])`).test(folded);
+  });
+}

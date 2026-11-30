@@ -288,7 +288,14 @@
         const role=p.type==="agent"?`<span class="role-badge">${icon("sparkles",10)}${esc(p.role)}</span>`:m.author===M.currentUser?'<span class="you-badge">Vos</span>':"";
         const status=m.failed?'<span class="msg-status is-failed">No se envió</span>':m.pending?'<span class="msg-status">Enviando…</span>':"";
         const shownVersions = new Set();
-        const content = [m, ...rest].map(item => {
+        const shownText = new Set();
+        const content = [m, ...rest].filter(item => {
+          const key = String(item.text || "").trim();
+          if (!key || item.attachment || item.versionId) return true;
+          if (shownText.has(key)) return false;
+          shownText.add(key);
+          return true;
+        }).map(item => {
           const text = item.text ? `<p>${esc(item.text)}</p>${p.type === "agent" ? `<button type="button" class="msg-speak" data-act="speak" data-id="${esc(item.id)}" aria-label="Leer en voz alta">${icon("volume-2", 13)}</button>` : ""}` : "";
           const attachment = item.attachment ? fileRow(item) : "";
           const piece = item.versionId && !shownVersions.has(item.versionId) ? (shownVersions.add(item.versionId), pieceLink(r.versions.find(v => v.id === item.versionId))) : "";
