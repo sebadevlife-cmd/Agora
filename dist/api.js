@@ -125,7 +125,7 @@
     function blankRoom(dto) {
       return {
         id: dto.id, slug: dto.slug, name: dto.name, kind: dto.kind, icon: dto.icon || "folder", description: dto.description || "",
-        myRole: dto.myRole, archivedAt: dto.archivedAt, members: [], messages: [], versions: [], artifact: null, artifactMeta: null,
+        myRole: dto.myRole, useCount: Number(dto.useCount) || 0, archivedAt: dto.archivedAt, members: [], messages: [], versions: [], artifact: null, artifactMeta: null,
         drive: { files: [] }, soul: null, meet: { participants: [] }, loaded: false, cursor: null, extra: {}
       };
     }

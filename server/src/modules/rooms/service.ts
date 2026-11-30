@@ -20,6 +20,8 @@ export interface RoomDto {
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Mensajes de esta persona en la sala. La barra ordena por esto. */
+  useCount: number;
   myRole?: RoomRole;
 }
 
@@ -56,6 +58,7 @@ export function toRoomDto(row: RoomRow, myRole?: RoomRole): RoomDto {
     archivedAt: row.archived_at ? new Date(row.archived_at).toISOString() : null,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
+    useCount: Number(row.use_count) || 0,
     ...(myRole ? { myRole } : {})
   };
 }

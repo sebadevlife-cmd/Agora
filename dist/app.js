@@ -2,6 +2,7 @@
   "use strict";
   const Api = window.AgoraApi;
   const $ = id => document.getElementById(id);
+  const t = (key, vars) => window.AgoraI18n?.text(key, vars) ?? key;
   const brandMotionKey = "agora.pauseBrand";
   let pauseBrand = false;
   try { pauseBrand = localStorage.getItem(brandMotionKey) === "1"; } catch {}
@@ -138,8 +139,10 @@
   if (live) {
     M = Api.createLiveModel(boot.me, { onChange: onLiveChange, onConnection: renderPill, onError: toast });
     try { await M.init(); } catch (error) { toast(error.message || "No pudimos cargar el espacio."); }
+    await window.AgoraI18n?.load(M.me?.locale);
   } else {
     M = window.AgoraModel;
+    await window.AgoraI18n?.load();
   }
   let state = M.load();
   let viewingHome = true;
@@ -226,13 +229,30 @@
   }
   function renderPill(status=M.connection) {
     const pill=$("mode-pill");
-    if(!live){pill.innerHTML='<span class="demo-dot"></span>Demo local';pill.setAttribute("aria-label","Demo local: los cambios se guardan en este navegador");return;}
-    const labels={live:"Live",connecting:"Conectando…",reconnecting:"Reconectando…",closed:"Sin conexión"};
-    pill.innerHTML=`<span class="demo-dot ${status==="live"?"":"is-"+esc(status)}"></span>${labels[status]||"Live"}`;
-    pill.setAttribute("aria-label","Estado de la conexión: "+(labels[status]||"Live"));
+    if(!live){pill.innerHTML=`<span class="demo-dot"></span>${esc(t("conn.demo"))}`;pill.setAttribute("aria-label",t("conn.demoDetail"));return;}
+    const labels={live:t("conn.live"),connecting:t("conn.connecting"),reconnecting:t("conn.reconnecting"),closed:t("conn.closed")};
+    const label=labels[status]||t("conn.live");
+    pill.innerHTML=`<span class="demo-dot ${status==="live"?"":"is-"+esc(status)}"></span>${esc(label)}`;
+    pill.setAttribute("aria-label",t("conn.status",{state:label}));
+  }
+  function roomUseKey() {
+    return "agora.roomUses." + (M.currentUser || M.me?.id || "local");
+  }
+  function roomUses() {
+    try { return JSON.parse(localStorage.getItem(roomUseKey()) || "{}"); } catch { return {}; }
+  }
+  function noteRoomUse(id) {
+    const uses = roomUses();
+    uses[id] = (Number(uses[id]) || 0) + 1;
+    try { localStorage.setItem(roomUseKey(), JSON.stringify(uses)); } catch {}
+  }
+  function roomsOf(type) {
+    const uses = roomUses();
+    const score = (room) => (Number(room.useCount) || 0) + (Number(uses[room.id]) || 0);
+    return state.rooms.filter(r => r.kind === type).sort((a, b) => score(b) - score(a));
   }
   function renderNav() {
-    $("room-nav").innerHTML=[["department","Departamentos"],["project","Proyectos"]].map(([type,title])=>`<div class="nav-group"><div class="nav-label"><span class="nav-label-text">${title}</span><button data-act="create-${type}" aria-label="Crear ${type==="project"?"proyecto":"departamento"}">${icon("plus",14)}</button></div>${state.rooms.filter(r=>r.kind===type).map(r=>{const here=!viewingHome&&r.id===roomId;return `<button class="room-link${here?" current":""}" data-act="room" data-id="${esc(r.id)}"${here?' aria-current="page"':""}><span>${icon(r.kind==="project"?"hash":r.icon)}</span><span class="rail-label">${esc(r.name)}</span></button>`;}).join("")}</div>`).join("");
+    $("room-nav").innerHTML=[["department","nav.departments","nav.createDepartment"],["project","nav.projects","nav.createProject"]].map(([type,title,create])=>`<div class="nav-group"><div class="nav-label"><span class="nav-label-text">${t(title)}</span><button data-act="create-${type}" aria-label="${esc(t(create))}">${icon("plus",14)}</button></div>${roomsOf(type).map(r=>{const here=!viewingHome&&r.id===roomId;return `<button class="room-link${here?" current":""}" data-act="room" data-id="${esc(r.id)}"${here?' aria-current="page"':""}><span>${icon(r.kind==="project"?"hash":r.icon)}</span><span class="rail-label">${esc(r.name)}</span></button>`;}).join("")}</div>`).join("");
   }
   function renderHeader() {
     const r=current(),kind=r.kind==="project"?"Proyecto":"Departamento";
@@ -285,7 +305,7 @@
       board.innerHTML=groups.map(([m, ...rest])=>{
         const p=M.people[m.author],d=new Date(m.createdAt),today=new Date();
         const date=d.toLocaleDateString("es-AR",{day:"numeric",month:"long"}),separator=date!==lastDate?`<div class="day">${d.toDateString()===today.toDateString()?"Hoy":esc(date)}</div>`:"";lastDate=date;
-        const role=p.type==="agent"?`<span class="role-badge">${icon("sparkles",10)}${esc(p.role)}</span>`:m.author===M.currentUser?'<span class="you-badge">Vos</span>':"";
+        const role=p.type==="agent"?`<span class="role-badge">${icon("sparkles",10)}${esc(window.AgoraI18n?.text("agent.role." + (p.key || "")) || p.role)}</span>`:m.author===M.currentUser?`<span class="you-badge">${esc(t("you"))}</span>`:"";
         const status=m.failed?'<span class="msg-status is-failed">No se envió</span>':m.pending?'<span class="msg-status">Enviando…</span>':"";
         const shownVersions = new Set();
         const shownText = new Set();
@@ -302,33 +322,53 @@
           return `<div class="msg-part" data-id="${esc(item.id)}">${text}${attachment}${piece}</div>`;
         }).join("");
         return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;
-      }).join("") || '<div class="empty-area"><h3>La sala está abierta</h3><p>Escribí el primer mensaje o invitá a alguien a trabajar en la pieza.</p></div>';
+      }).join("") || `<div class="empty-area"><h3>${esc(t("chat.emptyTitle"))}</h3><p>${esc(t("chat.emptyBody"))}</p></div>`;
       renderAgentStatus();
       board.append(agentStatus);
     }
     board.scrollTop=scroll?board.scrollHeight:previous;
     $("send").disabled=!$("input").value.trim()&&!draftFiles.get(roomId);
   }
+  const TASK_STATE = {
+    bloqueado: ["desk.blocked", "is-blocked", "!"],
+    "en curso": ["desk.activeTask", "is-active", "◐"],
+    pendiente: ["desk.pending", "is-open", "○"],
+    listo: ["desk.done", "is-done", "✓"]
+  };
+  const TASK_ORDER = ["bloqueado", "en curso", "pendiente", "listo"];
+  function taskLabel(text) {
+    return String(text || "").replace(/\s+[—–-]\s+(pendiente|en curso|en revisión|en revision|listo|hecho|bloqueado|bloqueada)\b.*$/i, "");
+  }
   function projectSummary(room, expanded) {
-    const { tasks, decisions } = window.AgoraWorkspace.extractMinutes(room.messages || []);
-    const count = (items, singular, plural) => `${items.length} ${items.length === 1 ? singular : plural}`;
-    const list = (label, items) => `<section><h3>${label}</h3>${items.length ? '<ul>' + items.map(item => `<li>${esc(item.text)}</li>`).join('') + '</ul>' : '<p>Sin registrar</p>'}</section>`;
-    return `<details class="artifact-card project-summary"${expanded ? ' open' : ''}>
-      <summary><strong>Proyecto vivo</strong><span>${count(tasks, 'tarea', 'tareas')} · ${count(decisions, 'decisión', 'decisiones')}</span></summary>
+    const { tasks, decisions, title } = window.AgoraWorkspace.extractMinutes(room.messages || []);
+    const done = tasks.filter(item => item.status === "listo").length;
+    const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
+    const count = t("desk.of", { done, total: tasks.length });
+    const meter = tasks.length ? `<span class="plan-meter plan-meter-inline" role="img" aria-label="${esc(count)}"><span style="width:${pct}%"></span></span><span class="plan-count">${esc(count)}</span>` : `<span class="plan-count">${esc(t("desk.noTasks"))}</span>`;
+    const groups = TASK_ORDER.map(status => {
+      const items = tasks.filter(item => (item.status || "pendiente") === status);
+      if (!items.length) return "";
+      const state = TASK_STATE[status];
+      return `<section class="plan-group ${state[1]}"><h3><i aria-hidden="true">${state[2]}</i>${esc(t(state[0]))}<span>${items.length}</span></h3><ul class="task-list">${items.map(item => `<li class="${state[1]}"><span class="task-mark" aria-hidden="true">${state[2]}</span><span class="task-label" title="${esc(taskLabel(item.text))}">${esc(taskLabel(item.text))}</span></li>`).join("")}</ul></section>`;
+    }).join("");
+    const list = (label, items) => `<section><h3>${esc(label)}</h3>${items.length ? '<ul>' + items.map(item => `<li>${esc(item.text)}</li>`).join('') + '</ul>' : `<p>${esc(t("desk.none"))}</p>`}</section>`;
+    return `<details class="artifact-card project-summary"${expanded === false ? '' : ' open'}>
+      <summary><strong>${esc(t("desk.active"))}</strong>${meter}</summary>
       <div class="project-summary-content">
-        ${room.description ? `<p>${esc(room.description)}</p>` : ''}
-        ${list('Tareas', tasks)}${list('Decisiones', decisions)}
-        ${room.artifact ? `<section><h3>Entregable principal</h3><p>${esc(room.artifact.name)}</p></section>` : ''}
-        <button class="muted-btn" data-act="surface" data-panel="workspace">Abrir proyecto</button>
+        ${title ? `<h3 class="plan-title">${esc(title)}</h3>` : ''}
+        ${groups || `<p>${esc(t("desk.noTasksYet"))}</p>`}${list(t("desk.decisions"), decisions)}
+        ${room.artifact ? `<section><h3>${esc(t("desk.deliverable"))}</h3><p>${esc(room.artifact.name)}</p></section>` : ''}
+        <button class="muted-btn" data-act="surface" data-panel="workspace">${esc(t("desk.open"))}</button>
       </div>
     </details>`;
   }
-  const WORK_MODES = [["visual", "Visual"], ["prompt", "Prompt"], ["agent", "Agente"], ["combined", "Combinado"]];
-  let workMode = "combined";
-  try { const saved = sessionStorage.getItem("agora.workMode"); if (WORK_MODES.some(([id]) => id === saved)) workMode = saved; } catch {}
   let piecePrompt = "", pieceCaret = 0;
-  const fieldLabel = key => ({ name: "Nombre", headline: "Título", subtitle: "Bajada", points: "Puntos", color: "Color", summaryMarkdown: "Resumen", title: "Título" }[key] || key.replace(/[_-]/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (s) => s.toUpperCase()));
-  const pieceTitle = art => art?.name || art?.headline || art?.title || "Pieza";
+  function fieldLabel(key) {
+    const named = window.AgoraI18n?.text("desk.field." + key);
+    if (named) return named;
+    return key.replace(/[_-]/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (s) => s.toUpperCase());
+  }
+  const pieceTitle = art => art?.name || art?.headline || art?.title || t("desk.piece");
   function pieceFields(art) {
     const fields = [];
     for (const [key, value] of Object.entries(art || {})) {
@@ -414,80 +454,55 @@
   function roomAgents(room) {
     return (room.members || []).filter((id) => M.people[id]?.type === "agent");
   }
-  function paintModes(visible) {
-    const bar = $("work-modes");
-    if (!bar) return;
-    bar.hidden = !visible;
-    if (!visible) return;
-    const hint = window.AgoraHints?.markup("Cómo trabajar la pieza", [
-      ["Visual", "Ves la pieza y editás sus campos. Guardar versión deja una versión nueva. La anterior sigue en el historial"],
-      ["Prompt", "Escribís el cambio y elegís el agente. Enviar lo publica en la conversación, nombrando esta pieza"],
-      ["Agente", "Ves los agentes de la sala. Que la trabaje le pasa la versión vigente para que siga y deje otra versión"],
-      ["Combinado", "Ves la pieza y el pedido juntos. Es el modo de todos los días. El modo que dejes marcado se recuerda en este navegador"]
-    ]) || "";
-    bar.innerHTML = WORK_MODES.map(([id, label]) => `<button type="button" data-act="work-mode" data-mode="${id}" aria-pressed="${workMode === id}">${label}</button>`).join("") + hint;
-  }
   function promptDock(room) {
     const agents = roomAgents(room);
     const options = agents.map((id) => `<option value="${esc(id)}">${esc(M.people[id].name)}</option>`).join("");
-    return `<div class="piece-prompt"><label for="piece-prompt">Pedile un cambio a esta pieza</label><textarea id="piece-prompt" rows="3" placeholder="Qué hay que cambiar, para quién y qué no hay que tocar.">${esc(piecePrompt)}</textarea><div class="piece-prompt-row">${agents.length ? `<select id="piece-agent" aria-label="Agente">${options}</select>` : `<span class="piece-prompt-note">Sin agentes en la sala: el pedido queda en la conversación.</span>`}<button type="button" class="muted-btn" data-act="piece-send">${icon("arrow-up", 12)}Enviar</button></div></div>`;
-  }
-  function agentPane(room) {
-    const agents = roomAgents(room);
-    const active = [...jobs.values()].filter((job) => job.roomId === room.id && job.agentId);
-    const liveLines = active.map((job) => `<p class="piece-agent-live">${esc((M.people[job.agentId]?.name || "Un agente") + " está con esta sala.")}</p>`).join("");
-    if (!agents.length) return `<div class="piece-agent"><p>Esta sala no tiene agentes. Invitá uno y va a poder tomar la pieza.</p></div>`;
-    return `<div class="piece-agent">${liveLines}<ul>${agents.map((id) => `<li><span>${avatar(id, 28)}<span><strong>${esc(M.people[id].name)}</strong><small>${esc(M.people[id].role || "Agente")}</small></span></span><button type="button" class="muted-btn" data-act="piece-hand" data-id="${esc(id)}">Que la trabaje</button></li>`).join("")}</ul><p class="piece-prompt-note">Le deja la pieza vigente en la conversación y espera una versión nueva.</p></div>`;
+    return `<div class="piece-prompt"><label for="piece-prompt">${esc(t("work.ask"))}</label><textarea id="piece-prompt" rows="3" placeholder="${esc(t("work.askPlaceholder"))}">${esc(piecePrompt)}</textarea><div class="piece-prompt-row">${agents.length ? `<select id="piece-agent" aria-label="${esc(t("tag.agent"))}">${options}</select>` : `<span class="piece-prompt-note">${esc(t("work.noAgents"))}</span>`}<button type="button" class="muted-btn" data-act="piece-send">${icon("arrow-up", 12)}${esc(t("work.send"))}</button></div></div>`;
   }
   function visualEditor(art) {
     const fields = pieceFields(art);
-    if (!fields.length) return `<p class="piece-prompt-note piece-fields-empty">Esta pieza no tiene campos sueltos. Pedile el cambio por prompt o a un agente.</p>`;
-    return `<div class="piece-fields">${fields.map((field) => `<label>${esc(fieldLabel(field.key))}${field.kind === "text" ? `<input name="${esc(field.key)}" data-kind="text" value="${esc(field.value)}">` : `<textarea name="${esc(field.key)}" data-kind="${field.kind}" rows="${field.kind === "lines" ? 4 : 3}">${esc(field.value)}</textarea>`}</label>`).join("")}<button type="button" class="muted-btn" data-act="piece-save">${icon("check", 12)}Guardar versión</button></div>`;
+    if (!fields.length) return "";
+    return `<div class="piece-fields">${fields.map((field) => `<label>${esc(fieldLabel(field.key))}${field.kind === "text" ? `<input name="${esc(field.key)}" data-kind="text" value="${esc(field.value)}">` : `<textarea name="${esc(field.key)}" data-kind="${field.kind}" rows="${field.kind === "lines" ? 4 : 3}">${esc(field.value)}</textarea>`}</label>`).join("")}<button type="button" class="muted-btn" data-act="piece-save">${icon("check", 12)}${esc(t("dialog.save"))}</button></div>`;
   }
   function workbench(room) {
     const stage = `<div class="art-stage">${factoryStage(room) || pieceStage(room.artifact)}</div>`;
-    if (workMode === "visual") return stage + visualEditor(room.artifact);
-    if (workMode === "prompt") return promptDock(room);
-    if (workMode === "agent") return agentPane(room);
-    return stage + promptDock(room);
+    return stage + visualEditor(room.artifact) + promptDock(room);
   }
   function deliverPieceAsk(agentId, instruction) {
     const text = String(instruction || "").trim();
-    if (!text) { toast("Escribí qué hay que cambiar."); return; }
+    if (!text) { toast(t("work.need")); return; }
     const who = agentId && M.people[agentId] ? "@" + M.people[agentId].name + " " : "";
     const message = M.post(state, roomId, `${who}En la pieza «${pieceTitle(current().artifact)}»: ${text}`);
     if (!message) return;
     piecePrompt = "";
     if (!live && current().members.some((id) => M.people[id]?.type === "agent")) scheduleResponse(roomId, message.id);
     render();
-    toast("El pedido quedó en la conversación, sobre esta pieza.");
+    toast(t("work.sent"));
   }
   function renderWork() {
     const r=current(),v=r.versions[0],body=$("work-body");
     const keepPrompt = document.activeElement?.id === "piece-prompt";
-    const summary = projectSummary(r, body.querySelector('.project-summary')?.open);
+    const previous = body.querySelector('.project-summary');
+    const summary = projectSummary(r, previous ? previous.open : true);
     if(!v){
       const waiting=live&&!r.loaded;
-      const copy=waiting?(r.openError?"No pudimos abrir la mesa de trabajo.":"Abriendo la mesa de trabajo…"):"Todavía no hay una pieza en la mesa. Pedile a un agente que arranque una o subí material al Drive de la sala.";
-      paintModes(false);
-      body.innerHTML=summary+`<div class="artifact-card work-empty"><p class="empty-area">${copy}</p></div>`;
+      const copy=waiting?(r.openError?t("desk.openError"):t("desk.opening")):t("desk.empty");
+      body.innerHTML=summary+`<div class="artifact-card work-empty"><p class="empty-area">${esc(copy)}</p></div>`;
       return;
     }
     const p=M.people[v.author];
-    paintModes(true);
-    body.innerHTML=summary+`<article class="artifact-card"><header class="artifact-head"><span class="art-icon">${icon(r.artifact.type==="poster"?"image":"file-text")}</span><h3>${esc(pieceTitle(r.artifact))}</h3><span class="version-tag">${esc(v.label)}</span><button class="ib" title="Ampliar pieza" aria-label="Ampliar pieza" data-act="expand">${icon("maximize-2",15)}</button></header>${workbench(r)}<footer class="artifact-actions"><span class="artifact-owner">${avatar(v.author,18)}<span>Actualizado por ${esc(p.name)}</span></span><button class="muted-btn" data-act="edit">${icon("pencil",12)}Editar</button></footer></article><section class="history-section"><header class="history-head"><h3>${icon("history",15)}${historyOpen?"Historial de versiones":"Actividad reciente"}</h3><button data-act="history" aria-expanded="${historyOpen}">${historyOpen?"Cerrar historial":"Ver historial"}</button></header>${historyOpen?`<div class="history-list">${r.versions.map((x,i)=>`<div class="history-row"><span class="version-tag">${esc(x.label)}</span><div><strong>${esc(x.note)}</strong><small>${esc(M.people[x.author].name)} · ${esc(x.time)}</small></div>${i?`<button class="muted-btn" data-act="restore" data-id="${esc(x.id)}">Restaurar</button>`:'<span class="end version-tag">Actual</span>'}</div>`).join("")}</div>`:`<div class="activity"><span class="activity-marker">${icon("check",13)}</span><div><strong>${esc(p.name)}</strong> guardó la versión ${esc(v.label)}<small>${esc(v.note)} · ${esc(v.time)}</small></div></div>`}</section>`;
+    body.innerHTML=summary+`<article class="artifact-card"><header class="artifact-head"><span class="art-icon">${icon(r.artifact.type==="poster"?"image":"file-text")}</span><h3>${esc(pieceTitle(r.artifact))}</h3><span class="version-tag">${esc(v.label)}</span><button class="ib" title="${esc(t("desk.expand"))}" aria-label="${esc(t("desk.expand"))}" data-act="expand">${icon("maximize-2",15)}</button></header>${workbench(r)}<footer class="artifact-actions"><span class="artifact-owner">${avatar(v.author,18)}<span>${esc(t("desk.updatedBy",{name:p.name}))}</span></span><button class="muted-btn" data-act="edit">${icon("pencil",12)}${esc(t("desk.edit"))}</button></footer></article><section class="history-section"><header class="history-head"><h3>${icon("history",15)}${esc(historyOpen?t("desk.history"):t("desk.activity"))}</h3><button data-act="history" aria-expanded="${historyOpen}">${esc(historyOpen?t("desk.closeHistory"):t("desk.viewHistory"))}</button></header>${historyOpen?`<div class="history-list">${r.versions.map((x,i)=>`<div class="history-row"><span class="version-tag">${esc(x.label)}</span><div><strong>${esc(x.note)}</strong><small>${esc(M.people[x.author].name)} · ${esc(x.time)}</small></div>${i?`<button class="muted-btn" data-act="restore" data-id="${esc(x.id)}">${esc(t("desk.restore"))}</button>`:`<span class="end version-tag">${esc(t("desk.current"))}</span>`}</div>`).join("")}</div>`:`<div class="activity"><span class="activity-marker">${icon("check",13)}</span><div><strong>${esc(p.name)}</strong> ${esc(t("desk.saved",{label:v.label}))}<small>${esc(v.note)} · ${esc(v.time)}</small></div></div>`}</section>`;
     const field = document.getElementById("piece-prompt");
     if (keepPrompt && field) { field.focus(); const pos = pieceCaret ?? field.value.length; field.setSelectionRange(pos, pos); }
   }
   function renderDraftFile() {
     const f=draftFiles.get(roomId);
-    $("draft-file").innerHTML=f?`<div class="draft-file">${icon("paperclip",14)} ${esc(f.uploading?"Subiendo "+f.name+"…":f.name)}<button class="ib" data-act="clear-attachment" aria-label="Quitar archivo">${icon("x",13)}</button></div>`:"";
+    $("draft-file").innerHTML=f?`<div class="draft-file">${icon("paperclip",14)} ${esc(f.uploading?t("desk.uploading",{name:f.name}):f.name)}<button class="ib" data-act="clear-attachment" aria-label="${esc(t("desk.removeFile"))}">${icon("x",13)}</button></div>`:"";
   }
   function renderEmpty() {
-    $("room-nav").innerHTML='<p class="nav-empty">Todavía no participás en ninguna sala.</p>';
-    $("room-title").textContent="Sin salas";$("room-title").title="";
-    $("messages").innerHTML='<div class="empty-area"><h3>Tu espacio está listo</h3><p>Creá una sala para empezar a trabajar con personas y agentes.</p></div>';
-    paintModes(false);
+    $("room-nav").innerHTML=`<p class="nav-empty">${esc(t("nav.empty"))}</p>`;
+    $("room-title").textContent=t("space.noRooms");$("room-title").title="";
+    $("messages").innerHTML=`<div class="empty-area"><h3>${esc(t("space.emptyTitle"))}</h3><p>${esc(t("space.emptyBody"))}</p></div>`;
     $("work-body").innerHTML="";$("composer-region").hidden=true;
   }
   function renderHome() {
@@ -499,7 +514,7 @@
     renderNav();
     const host = $("home-room-list");
     const rooms = state.rooms || [];
-    host.innerHTML = rooms.length ? rooms.map(r => `<button type="button" class="home-room" data-act="room" data-id="${esc(r.id)}"><span class="home-room-icon">${icon(r.kind==="project"?"hash":r.icon,18)}</span><span><strong>${esc(r.name)}</strong><small>${r.kind==="project"?"Proyecto":"Departamento"}${r.description?" · "+esc(r.description):""}</small></span></button>`).join("") : '<p class="home-empty">Todavía no hay salas en este espacio.</p>';
+    host.innerHTML = rooms.length ? rooms.map(r => `<button type="button" class="home-room" data-act="room" data-id="${esc(r.id)}"><span class="home-room-icon">${icon(r.kind==="project"?"hash":r.icon,18)}</span><span><strong>${esc(r.name)}</strong><small>${esc(t(r.kind==="project"?"tag.project":"tag.department"))}${r.description?" · "+esc(r.description):""}</small></span></button>`).join("") : `<p class="home-empty">${esc(t("space.homeEmpty"))}</p>`;
   }
   function showHome() {
     if (roomId) drafts.set(roomId, $("input").value);
@@ -511,6 +526,9 @@
     render();
   }
   function render() {
+    window.AgoraI18n?.apply();
+    renderPill();
+    window.AgoraApprovals?.paint?.();
     if (viewingHome) { renderHome(); window.AgoraSurface?.update(); return; }
     $("app").classList.remove("show-home");
     $("office-home").hidden = true;
@@ -570,6 +588,7 @@
     if(!room)return;
     const seq=++openSeq;
     viewingHome = false;
+    noteRoomUse(id);
     room.openError="";
     drafts.set(roomId,$("input").value);roomId=id;tab="chat";historyOpen=false;
     try{sessionStorage.setItem("agora.openRoom",id);}catch{}
@@ -721,11 +740,25 @@
     dialog("expand",{...current(),artifact:version.artifact,name:current().name+" · "+version.label});
   }
   function setTab(value) {tab=value;closePopovers();renderChat();if(value!=="work")$("messages").scrollTop=0;}
+  async function setLocale(next) {
+    if (next !== "es" && next !== "en") return;
+    if (live) {
+      try {
+        const body = await Api.api.put("/account/locale", { locale: next });
+        if (M.me) M.me.locale = body.locale;
+      } catch (error) {
+        toast(error.message || t("dialog.saved"));
+        return;
+      }
+    }
+    await window.AgoraI18n?.load(next);
+    render();
+  }
   $("app").addEventListener("click",e=>{
     const button=e.target.closest("[data-act]");if(!button){closePopovers();return;}
     const a=button.dataset.act,id=button.dataset.id,r=current();
     if(!["mention","workspace","insert-mention","room-menu"].includes(a))closePopovers();
-    if(!r&&!["menu","create","create-project","create-department","profile","about","workspace","search","admin","motion","brand-motion","home","home-rooms","room","retry-room"].includes(a))return;
+    if(!r&&!["menu","create","create-project","create-department","profile","about","workspace","search","admin","motion","brand-motion","home","home-rooms","room","retry-room","locale"].includes(a))return;
     switch(a){
       case "room":openRoom(id);break;
       case "retry-room":openRoom(roomId);break;
@@ -734,7 +767,7 @@
       case "menu":$("app").classList.toggle("nav-open");break;
       case "workspace":{
         const pop=$("workspace-pop");pop.hidden=!pop.hidden;button.setAttribute("aria-expanded",String(!pop.hidden));
-        pop.innerHTML=`<div>${state.rooms.length} salas en este espacio</div><button data-act="create">Crear una sala</button><button data-act="motion" aria-pressed="${reduceMotion}">Reducir movimiento del chat</button><button data-act="brand-motion" aria-pressed="${pauseBrand}">Pausar logo</button>${live && M.me.orgRole==="admin" ? '<button data-act="admin">Administración</button>' : ""}`;break;
+        pop.innerHTML=`<div>${esc(t("space.rooms", { n: state.rooms.length }))}</div><button data-act="create">${esc(t("space.create"))}</button><button data-act="motion" aria-pressed="${reduceMotion}">${esc(t("space.motion"))}</button><button data-act="brand-motion" aria-pressed="${pauseBrand}">${esc(t("space.logo"))}</button>${live && M.me.orgRole==="admin" ? `<button data-act="admin">${esc(t("space.admin"))}</button>` : ""}`;break;
       }
       case "brand-motion":
         pauseBrand=!pauseBrand;
@@ -749,24 +782,18 @@
         toast(reduceMotion ? "Movimiento reducido activado" : "Animaciones según tu sistema");
         break;
       case "admin":if(live && M.me.orgRole==="admin")window.openAgoraAdmin();break;
+      case "locale": setLocale(button.dataset.locale); break;
       case "profile":dialog(live?"account":"members");break;
       case "search":case "members":case "about":case "expand":case "edit":case "create":dialog(a);break;
       case "create-project":case "create-department":dialog("create");$("dialog").querySelector(`input[name="kind"][value="${a.slice(7)}"]`).checked=true;break;
       case "chat":case "files":case "work":setTab(a);break;
       case "history":historyOpen=!historyOpen;renderWork();if(historyOpen)$("work-body").querySelector(".history-section").scrollIntoView({block:"nearest"});break;
-      case "work-mode":
-        if (!WORK_MODES.some(([id]) => id === button.dataset.mode)) break;
-        workMode = button.dataset.mode;
-        try { sessionStorage.setItem("agora.workMode", workMode); } catch {}
-        renderWork();
-        break;
       case "factory-piece": factoryFocus.set(roomId, id); renderWork(); break;
       case "piece-send": deliverPieceAsk(document.getElementById("piece-agent")?.value, piecePrompt); break;
-      case "piece-hand": deliverPieceAsk(id, "tomá la versión vigente y seguila. Cuando cambies algo, dejá una versión nueva."); break;
       case "piece-save": {
         const patch = {};
         for (const field of document.querySelectorAll(".piece-fields [name]")) patch[field.name] = field.dataset.kind === "lines" ? field.value.split(/\n/).map((line) => line.trim()).filter(Boolean) : field.value;
-        Promise.resolve(M.edit(state, roomId, patch, "Retoque en la mesa")).then((version) => { render(); toast(version ? "Versión " + version.label + " guardada" : "No había cambios para guardar"); }).catch((error) => { render(); toast(error.message); });
+        Promise.resolve(M.edit(state, roomId, patch, "Retoque en la mesa")).then((version) => { render(); toast(version ? t("work.saved", { label: version.label }) : t("work.unchanged")); }).catch((error) => { render(); toast(error.message); });
         break;
       }
       case "piece":showPiece(r.versions.find(v=>v.id===id));break;
@@ -866,7 +893,7 @@
   $("profile-avatar").innerHTML=avatar(M.currentUser,32);
   if(live){
     const me=M.me,profile=$("sidebar").querySelector(".profile");
-    profile.querySelector("strong").textContent=me.name;profile.querySelector("small").textContent=me.orgRole==="admin"?"Administrador":(me.title||"Miembro");
+    profile.querySelector("strong").textContent=me.name;profile.querySelector("small").textContent=me.orgRole==="admin"?t("role.admin"):(me.title||t("role.member"));
     if(M.space?.name)$("sidebar").querySelector(".workspace strong").textContent=M.space.name;
     document.body.classList.add("is-live");
   }

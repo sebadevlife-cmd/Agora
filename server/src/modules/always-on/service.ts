@@ -5,11 +5,15 @@ import { badRequest, forbidden, notFound } from "../../lib/errors.ts";
 import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
+import { findPeople, personKey } from "../../lib/people.ts";
 import { registerContextProvider } from "../agents/context.ts";
 import { runAgent } from "../agents/runtime.ts";
 import { registerJobHandler, type JobRow } from "../jobs/queue.ts";
 import type { Runtime } from "../jobs/runtime.ts";
+import { complete } from "../llm/gateway.ts";
+import { loadRouting, selectChain } from "../llm/routing.ts";
 import * as messages from "../messages/service.ts";
+import { getSoulContext } from "../soul/service.ts";
 import { AlwaysOnEvents } from "./events.ts";
 
 export const AGENT_WAKE_JOB = "agent.wake";
@@ -464,6 +468,13 @@ export function planUpdates(taskLines: string[], reports: { slug: string; text: 
   return updates;
 }
 
+/** Un sí corto para arrancar. Un pedido largo no cuenta: eso todavía se está definiendo. */
+export function agreesToWork(text: string): boolean {
+  const folded = text.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (!folded || folded.length > 160) return false;
+  return /^(?:ok[,.\s]+)?(?:hagamoslo|dale|arranquemos|adelante|de una|hacelo|haganlo)\b/.test(folded);
+}
+
 /** El plan sigue abierto si hay tareas y ninguna vuelta las marcó todas como listas. */
 export function planNeedsWatch(lines: string[]): boolean {
   const tasks = lines.map((line) => line.trim()).filter((line) => TASK_LINE.test(line));
@@ -543,11 +554,268 @@ export async function watchCoordination(runtime: Runtime, now = new Date()): Pro
   return watched;
 }
 
+/**
+ * Si la persona dio el sí y nadie dejó el plan en la mesa ni abrió un flujo,
+ * despierta a quien venía armando el trabajo para que lo deje en orden.
+ */
+export async function watchAgreement(runtime: Runtime, now = new Date()): Promise<number> {
+  const humans = await runtime.db.query<{ id: string; org_id: string; room_id: string; text: string; created_at: Date }>(
+    `SELECT m.id, r.org_id, m.room_id, m.text, m.created_at
+       FROM message m
+       JOIN room r ON r.id = m.room_id AND r.archived_at IS NULL
+      WHERE m.author_type = 'human'
+        AND m.created_at <= $1::timestamptz - interval '90 seconds'
+        AND m.created_at >= $1::timestamptz - interval '2 hours'
+      ORDER BY m.created_at DESC`,
+    [now]
+  );
+  const seen = new Set<string>();
+  let watched = 0;
+  for (const message of humans) {
+    if (seen.has(message.room_id) || !agreesToWork(message.text)) continue;
+    seen.add(message.room_id);
+    const [ordered] = await runtime.db.query(
+      `SELECT 1 FROM message
+        WHERE room_id = $1 AND created_at >= $2 AND position('Tarea:' in text) > 0
+       UNION ALL
+       SELECT 1 FROM workflow_run
+        WHERE room_id = $1 AND created_at >= $2 AND status IN ('running', 'waiting')`,
+      [message.room_id, message.created_at]
+    );
+    if (ordered) continue;
+    const [owner] = await runtime.db.query<{ id: string }>(
+      `SELECT a.id FROM message m JOIN agent a ON a.id = m.author_id AND a.archived_at IS NULL
+        WHERE m.room_id = $1 AND m.author_type = 'agent' AND m.created_at <= $2
+        ORDER BY m.created_at DESC LIMIT 1`,
+      [message.room_id, message.created_at]
+    );
+    if (!owner) continue;
+    const [busy] = await runtime.db.query(
+      `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running', 'waiting')
+       UNION ALL SELECT 1 FROM agent_inbox WHERE room_id = $1 AND agent_id = $2 AND status = 'pending'`,
+      [message.room_id, owner.id, BUSY]
+    );
+    if (busy) continue;
+    const [prior] = await runtime.db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM agent_inbox
+        WHERE room_id = $1 AND summary = 'Acuerdo sin plan' AND created_at >= $2::timestamptz - interval '2 hours'`,
+      [message.room_id, now]
+    );
+    if ((prior?.n ?? 0) >= 3) continue;
+    const actor: Actor = { orgId: message.org_id, principal: { type: "agent", id: owner.id } };
+    const saved = await enqueueInbox(runtime.db, actor, message.room_id, owner.id, {
+      source: "schedule",
+      summary: "Acuerdo sin plan",
+      detail: [
+        `La persona confirmó el trabajo («${message.text.trim().slice(0, 180)}») y en la mesa no quedó ninguna línea «Tarea:» ni un flujo en curso.`,
+        "Dejá ahora el plan, una tarea por renglón, con «Tarea: … — pendiente». El proyecto activo lee eso; un resumen no lo abre.",
+        "Si el trabajo corresponde a un tablero o calendario de esta sala, actualizalo con la herramienta de la mesa. No vuelvas a pedir permiso para arrancar.",
+        "No cites las reglas internas."
+      ].join("\n").slice(0, 4000),
+      idempotencyKey: `acuerdo:${message.id}`
+    });
+    if (saved.created) watched += 1;
+  }
+  return watched;
+}
+
+export interface PauseWake {
+  name: string;
+  instruction: string;
+}
+
+export interface PauseDecision {
+  decision: "wake" | "sleep";
+  reason: string;
+  wakes: PauseWake[];
+}
+
+const PAUSE_CRITERIA = [
+  "Despertá a un agente solo si tiene un paso concreto sin hacer:",
+  "1. Una persona preguntó o pidió algo y nadie contestó después.",
+  "2. Un agente prometió un resultado (voy a, en un momento, quedó armando, apenas termine, traigo el resultado) y no lo trajo.",
+  "3. Hay una tarea pendiente o en curso y quien la tiene no dejó un avance.",
+  "4. Hubo un sí para arrancar y no quedaron líneas «Tarea:» ni un flujo en curso.",
+  "5. El último mensaje asigna un paso a un agente y ese agente no contestó.",
+  "Dejá la sala dormida si:",
+  "1. El último mensaje cierra el tema, o solo espera un sí de una persona (marca, publicar, gastar, merge).",
+  "2. No hay pregunta abierta, ni tarea abierta, ni promesa sin cumplir.",
+  "3. Despertar sería repetir el diagnóstico o saludar.",
+  "Como mucho dos agentes. La instrucción dice el paso, no un resumen del chat."
+].join("\n");
+
+function foldName(value: string): string {
+  return value.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+/** Lee la decisión del modelo. Si no se entiende, la sala sigue dormida. */
+export function parsePauseDecision(text: string): PauseDecision {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) return { decision: "sleep", reason: "sin decisión", wakes: [] };
+  try {
+    const raw = JSON.parse(text.slice(start, end + 1)) as { decision?: unknown; reason?: unknown; wakes?: unknown };
+    const wakes = Array.isArray(raw.wakes)
+      ? raw.wakes.flatMap((item) => {
+        if (!item || typeof item !== "object") return [];
+        const wake = item as { name?: unknown; instruction?: unknown };
+        const name = String(wake.name ?? "").trim();
+        const instruction = String(wake.instruction ?? "").trim();
+        return name && instruction ? [{ name: name.slice(0, 80), instruction: instruction.slice(0, 700) }] : [];
+      }).slice(0, 2)
+      : [];
+    return {
+      decision: raw.decision === "wake" && wakes.length ? "wake" : "sleep",
+      reason: String(raw.reason ?? "").trim().slice(0, 400),
+      wakes
+    };
+  } catch {
+    return { decision: "sleep", reason: "respuesta ilegible", wakes: [] };
+  }
+}
+
+async function pauseContext(runtime: Runtime, orgId: string, roomId: string): Promise<string> {
+  const rows = await runtime.db.query<{ author_type: "human" | "agent"; author_id: string; text: string }>(
+    "SELECT author_type, author_id, text FROM message WHERE room_id = $1 ORDER BY created_at DESC LIMIT 10",
+    [roomId]
+  );
+  rows.reverse();
+  const people = await findPeople(runtime.db, orgId, rows.map((row) => ({ type: row.author_type, id: row.author_id })));
+  const chat = rows.map((row) => {
+    const name = people.get(personKey({ type: row.author_type, id: row.author_id }))?.name ?? "Alguien";
+    return `${name}: ${row.text.replace(/\s+/g, " ").trim().slice(0, 500)}`;
+  }).join("\n");
+  const agents = await runtime.db.query<{ name: string; slug: string; role: string }>(
+    `SELECT a.name, a.slug, a.role FROM room_membership m
+       JOIN agent a ON a.id = m.principal_id AND a.archived_at IS NULL
+      WHERE m.room_id = $1 AND m.principal_type = 'agent' AND m.role = 'agent'
+      ORDER BY a.name`,
+    [roomId]
+  );
+  const pieces = await runtime.db.query<{ title: string; type: string; content: string }>(
+    `SELECT a.title, a.type, left(coalesce(ar.content::text, ''), 700) AS content
+       FROM artifact a
+       LEFT JOIN artifact_revision ar ON ar.id = a.current_revision_id
+      WHERE a.room_id = $1 AND a.archived_at IS NULL
+      ORDER BY a.updated_at DESC LIMIT 3`,
+    [roomId]
+  );
+  const soul = (await getSoulContext(runtime.db, { orgId, roomId })).slice(0, 1800);
+  const pieceText = pieces.map((piece) => `- ${piece.title} (${piece.type}) ${piece.content}`).join("\n").slice(0, 1800);
+  return [
+    `Agentes de la sala: ${agents.map((agent) => `${agent.name} [${agent.slug}] ${agent.role}`).join("; ") || "ninguno"}`,
+    soul ? `Soul:\n${soul}` : "Soul: vacío",
+    pieceText ? `Proyecto y piezas:\n${pieceText}` : "Proyecto y piezas: vacío",
+    `Últimos mensajes:\n${chat || "Sin mensajes."}`
+  ].join("\n\n");
+}
+
+async function decidePause(runtime: Runtime, orgId: string, roomId: string, context: string): Promise<PauseDecision> {
+  const routing = (await loadRouting(runtime.db, orgId)).config;
+  const chain = selectChain(routing, {
+    taskType: "general", configModelInherited: true, envDefault: runtime.env.defaultModel
+  });
+  const result = await complete(runtime, {
+    orgId, roomId, taskType: "general", refs: chain.refs, routing,
+    request: {
+      temperature: 0.1,
+      maxTokens: 500,
+      responseFormat: { type: "json" },
+      system: `${PAUSE_CRITERIA}\n\nRespondé solo JSON: {"decision":"wake"|"sleep","reason":"...","wakes":[{"name":"slug o nombre","instruction":"el paso"}]}`,
+      messages: [{ role: "user", content: context }]
+    }
+  });
+  return parsePauseDecision(result.response.text);
+}
+
+/**
+ * Tres minutos después del último mensaje, una sola vez por pausa, un modelo
+ * lee la sala y decide si despierta a alguien o la deja dormida.
+ */
+export async function watchPause(
+  runtime: Runtime,
+  now = new Date(),
+  decide: (runtime: Runtime, orgId: string, roomId: string, context: string) => Promise<PauseDecision> = decidePause
+): Promise<number> {
+  const quiet = await runtime.db.query<{ id: string; org_id: string; room_id: string }>(
+    `SELECT id, org_id, room_id FROM (
+       SELECT DISTINCT ON (m.room_id) m.id, r.org_id, m.room_id, m.created_at
+         FROM message m
+         JOIN room r ON r.id = m.room_id AND r.archived_at IS NULL
+        WHERE m.created_at >= $1::timestamptz - interval '6 hours'
+        ORDER BY m.room_id, m.created_at DESC
+     ) latest
+     WHERE created_at <= $1::timestamptz - interval '3 minutes'
+       AND NOT EXISTS (
+         SELECT 1 FROM agent_inbox i
+          WHERE i.org_id = latest.org_id AND i.idempotency_key = 'pausa:' || latest.id::text
+       )
+     ORDER BY created_at
+     LIMIT 2`,
+    [now]
+  );
+  let watched = 0;
+  for (const room of quiet) {
+    const key = `pausa:${room.id}`;
+    const [seen] = await runtime.db.query("SELECT 1 FROM agent_inbox WHERE org_id = $1 AND idempotency_key = $2", [room.org_id, key]);
+    if (seen) continue;
+    const [host] = await runtime.db.query<{ id: string }>(
+      `SELECT a.id FROM room_membership m JOIN agent a ON a.id = m.principal_id AND a.archived_at IS NULL
+        WHERE m.room_id = $1 AND m.principal_type = 'agent' LIMIT 1`,
+      [room.room_id]
+    );
+    if (!host) continue;
+    let decision: PauseDecision;
+    try {
+      decision = await decide(runtime, room.org_id, room.room_id, await pauseContext(runtime, room.org_id, room.room_id));
+    } catch (error) {
+      runtime.log.warn?.({ err: error, roomId: room.room_id }, "El centinela de pausa no pudo consultar al modelo");
+      continue;
+    }
+    const marked = await runtime.db.query(
+      `INSERT INTO agent_inbox (id, org_id, room_id, agent_id, source, summary, detail, idempotency_key, status, created_by_type, created_by_id)
+       VALUES ($1, $2, $3, $4, 'schedule', 'Pausa revisada', $5, $6, 'done', 'agent', $4)
+       ON CONFLICT (org_id, idempotency_key) DO NOTHING
+       RETURNING id`,
+      [newId(), room.org_id, room.room_id, host.id, decision.reason.slice(0, 4000), key]
+    );
+    if (!marked.length) continue;
+    watched += 1;
+    if (decision.decision !== "wake") continue;
+    const staff = await runtime.db.query<{ id: string; name: string; slug: string }>(
+      `SELECT a.id, a.name, a.slug FROM room_membership m
+         JOIN agent a ON a.id = m.principal_id AND a.archived_at IS NULL
+        WHERE m.room_id = $1 AND m.principal_type = 'agent'`,
+      [room.room_id]
+    );
+    for (const wake of decision.wakes) {
+      const wanted = foldName(wake.name);
+      const agent = staff.find((item) => foldName(item.slug) === wanted || foldName(item.name) === wanted);
+      if (!agent) continue;
+      const [busy] = await runtime.db.query(
+        `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running', 'waiting')`,
+        [room.room_id, agent.id, BUSY]
+      );
+      if (busy) continue;
+      const actor: Actor = { orgId: room.org_id, principal: { type: "agent", id: agent.id } };
+      await enqueueInbox(runtime.db, actor, room.room_id, agent.id, {
+        source: "schedule",
+        summary: "Centinela de pausa",
+        detail: [`Motivo: ${decision.reason}`, wake.instruction, "Hacé ese paso y dejá el resultado. Si falta una tarea en la mesa, escribila como «Tarea: …»."].join("\n"),
+        idempotencyKey: `pausa:${room.id}:${agent.id}`
+      });
+    }
+  }
+  return watched;
+}
+
 /** Temporizadores vencidos entran a la bandeja; cada agente tiene como mucho una sesión abierta. */
 export async function drainInbox(runtime: Runtime, now = new Date()): Promise<{ fired: number; claimed: number; rescued: number }> {
   const rescued = await rescueStalls(runtime, now);
   await handOffBuild(runtime, now);
   await watchCoordination(runtime, now);
+  await watchAgreement(runtime, now);
+  await watchPause(runtime, now);
   const fired = await fireTimers(runtime.db, now);
   const claimed = await claimInbox(runtime, now);
   return { fired, claimed, rescued };

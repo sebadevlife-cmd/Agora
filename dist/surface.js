@@ -4,21 +4,23 @@
   // Menú por sala de la barra superior y sus paneles. En modo offline cada panel explica
   // qué necesita; contra la API consume soul/drive/meet y el contrato del runtime.
   const items = [
-    ['soul', 'Soul', 'heart', 'Manifiesto y forma de trabajar de la sala'],
-    ['meet', 'Meet', 'video', 'Reunión permanente de la sala'],
-    ['workflows', 'Workflows', 'workflow', 'Secuencias de tareas de la sala'],
-    ['tools', 'Tools', 'wrench', 'Capacidades integradas de los agentes'],
-    ['agents', 'Agents', 'bot', 'Prompt y conocimiento de los agentes'],
-    ['drive', 'Drive', 'hard-drive', 'Archivos de la sala'],
-    ['workspace', 'Proyecto', 'folder', 'Tareas, acuerdos, especialistas y entregables']
+    ['soul', 'nav.soul', 'heart', 'nav.soul.detail'],
+    ['meet', 'nav.meet', 'video', 'nav.meet.detail'],
+    ['workflows', 'nav.workflows', 'workflow', 'nav.workflows.detail'],
+    ['tools', 'nav.tools', 'wrench', 'nav.tools.detail'],
+    ['agents', 'nav.agents', 'bot', 'nav.agents.detail'],
+    ['drive', 'nav.drive', 'hard-drive', 'nav.drive.detail'],
+    ['whatsapp', 'nav.whatsapp', 'messages-square', 'nav.whatsapp.detail'],
+    ['workspace', 'nav.project', 'folder', 'nav.project.detail']
   ];
+  const tx = (key) => window.AgoraI18n?.text(key) || key;
   const titles = Object.fromEntries(items.map(([id, label, glyph, detail]) => [id, { label, glyph, detail }]));
-  const riskLabels = { read: 'Lectura', write: 'Escritura', external: 'Externa', publish: 'Publicación' };
+  const riskLabels = { read: 'risk.read', write: 'risk.write', external: 'risk.external', publish: 'risk.publish' };
   const riskHelp = {
-    read: 'Consulta información sin cambiar nada.',
-    write: 'Crea o modifica contenido dentro de Ágora.',
-    external: 'Habla con servicios fuera de Ágora.',
-    publish: 'Publica o envía algo hacia afuera, en nombre del equipo.'
+    read: 'risk.read.help',
+    write: 'risk.write.help',
+    external: 'risk.external.help',
+    publish: 'risk.publish.help'
   };
   const statusLabels = {
     pending: 'Pendiente', queued: 'En cola', running: 'En curso', in_progress: 'En curso', waiting: 'Esperando', waiting_approval: 'Espera aprobación',
@@ -52,9 +54,9 @@
 
   function renderMenu() {
     const nav = document.getElementById('room-menu');
-    nav.innerHTML = `<div class="rm-list">${items.map(([id, label, glyph, detail]) => `<button type="button" class="rm-item" data-act="surface" data-panel="${id}" aria-haspopup="dialog" aria-expanded="false" title="${esc(detail)}"><span class="rm-icon">${icon(glyph, 15)}</span><span class="rm-label">${esc(label)}</span></button>`).join('')}</div>
+    nav.innerHTML = `<div class="rm-list">${items.map(([id, label, glyph, detail]) => `<button type="button" class="rm-item" data-act="surface" data-panel="${id}" aria-haspopup="dialog" aria-expanded="false" title="${esc(tx(detail))}"><span class="rm-icon">${icon(glyph, 15)}</span><span class="rm-label">${esc(tx(label))}</span></button>`).join('')}</div>
       <button type="button" class="rm-toggle" data-act="room-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="room-menu-pop">${icon('menu', 15)}<span>Sala</span></button>
-      <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(label)}</strong><small>${esc(detail)}</small></span></button>`).join('')}</div>${hintMarkup('Herramientas de la sala', [
+      <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(tx(label))}</strong><small>${esc(tx(detail))}</small></span></button>`).join('')}</div>${hintMarkup(tx('nav.tools'), [
         ['Soul', 'El criterio de esta sala. Lo leen las personas y los agentes antes de trabajar'],
         ['Meet', 'La reunión permanente. En escritorio queda en la columna del chat y la mesa sigue a la derecha'],
         ['Workflows', 'Secuencias de tareas. Si un paso publica o manda algo afuera, espera un sí'],
@@ -112,8 +114,9 @@
     panelRoom = room().id;
     view = initialView;
     const { label, glyph } = titles[name];
+    const heading = tx(label);
     drawer.dataset.panel = name;
-    drawer.innerHTML = `<div class="sf-shell"><header class="sf-head"><span class="sf-head-icon">${icon(glyph, 18)}</span><div><h2 id="sf-heading" tabindex="-1">${esc(label)}</h2><p>${esc(room().name)}</p></div><button type="button" class="sf-close" data-sf="close" aria-label="Cerrar ${esc(label)}">${icon('x', 18)}</button></header><div class="sf-body" aria-busy="true"></div></div>`;
+    drawer.innerHTML = `<div class="sf-shell"><header class="sf-head"><span class="sf-head-icon">${icon(glyph, 18)}</span><div><h2 id="sf-heading" tabindex="-1">${esc(heading)}</h2><p>${esc(room().name)}</p></div><button type="button" class="sf-close" data-sf="close" aria-label="${esc(tx('dialog.close'))} ${esc(heading)}">${icon('x', 18)}</button></header><div class="sf-body" aria-busy="true"></div></div>`;
     if (!drawer.open) drawer.showModal();
     drawer.querySelector('#sf-heading').focus({ preventScroll: true });
     load();
@@ -802,11 +805,11 @@
       groups.get(category).push(tool);
     }
     const editable = canEditRoom();
-    const approvalItem = (a) => `<li class="sf-tool"><div class="sf-tool-copy"><div><strong>${esc(a.toolName)}</strong> ${a.risk ? `<span class="sf-risk is-${esc(a.risk)}">${esc(riskLabels[a.risk] || a.risk)}</span>` : ''}</div><p>Lo pidió ${esc(person(a.requestedBy?.id).name)} · ${esc(fmtDate(a.createdAt))}</p></div>${editable ? `<div class="sf-actions"><button type="button" class="sf-btn sf-primary" data-sf="ap-approve" data-id="${esc(a.id)}">${icon('check', 14)}Aprobar</button><button type="button" class="sf-btn" data-sf="ap-reject" data-id="${esc(a.id)}">Rechazar</button></div>` : ''}</li>`;
+    const approvalItem = (a) => `<li class="sf-tool"><div class="sf-tool-copy"><div><strong>${esc(a.toolName)}</strong> ${a.risk ? `<span class="sf-risk is-${esc(a.risk)}">${esc(tx(riskLabels[a.risk] || a.risk))}</span>` : ''}</div><p>Lo pidió ${esc(person(a.requestedBy?.id).name)} · ${esc(fmtDate(a.createdAt))}</p></div>${editable ? `<div class="sf-actions"><button type="button" class="sf-btn sf-primary" data-sf="ap-approve" data-id="${esc(a.id)}">${icon('check', 14)}Aprobar</button><button type="button" class="sf-btn" data-sf="ap-reject" data-id="${esc(a.id)}">Rechazar</button></div>` : ''}</li>`;
     body.innerHTML = `<p class="sf-muted" data-focus>Lo que los agentes de la sala pueden hacer. Las herramientas de riesgo alto conviene que pidan aprobación.</p>
       ${approvals.length ? `<section class="sf-section" aria-live="polite"><h3>Esperan tu aprobación <span class="sf-count">${approvals.length}</span></h3><ul class="sf-tools">${approvals.map(approvalItem).join('')}</ul></section>` : ''}
-      <dl class="sf-legend">${Object.entries(riskLabels).map(([risk, label]) => `<div><dt><span class="sf-risk is-${risk}">${label}</span></dt><dd>${esc(riskHelp[risk])}</dd></div>`).join('')}</dl>
-      ${tools.length ? [...groups].map(([category, list]) => `<section class="sf-section"><h3>${esc(category)}</h3><ul class="sf-tools">${list.map((tool) => `<li class="sf-tool"><div class="sf-tool-copy"><div><strong>${esc(tool.name)}</strong> <span class="sf-risk is-${esc(tool.risk)}">${esc(riskLabels[tool.risk] || tool.risk)}</span></div>${tool.description ? `<p>${esc(tool.description)}</p>` : ''}</div><div class="sf-tool-toggles"><label class="sf-switch"><input type="checkbox" data-sf-change="tool-enabled" data-id="${esc(tool.id)}" ${tool.enabled ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>Activa</span></label><label class="sf-switch"><input type="checkbox" data-sf-change="tool-approval" data-id="${esc(tool.id)}" ${tool.requiresApproval ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>Pide aprobación</span></label></div></li>`).join('')}</ul></section>`).join('') : notice('Sin herramientas', 'Todavía no hay herramientas registradas para esta sala.', 'wrench')}`;
+      <dl class="sf-legend">${Object.entries(riskLabels).map(([risk, label]) => `<div><dt><span class="sf-risk is-${risk}">${esc(tx(label))}</span></dt><dd>${esc(tx(riskHelp[risk]))}</dd></div>`).join('')}</dl>
+      ${tools.length ? [...groups].map(([category, list]) => `<section class="sf-section"><h3>${esc(category)}</h3><ul class="sf-tools">${list.map((tool) => `<li class="sf-tool"><div class="sf-tool-copy"><div><strong>${esc(tool.name)}</strong> <span class="sf-risk is-${esc(tool.risk)}">${esc(tx(riskLabels[tool.risk] || tool.risk))}</span></div>${tool.description ? `<p>${esc(tool.description)}</p>` : ''}</div><div class="sf-tool-toggles"><label class="sf-switch"><input type="checkbox" data-sf-change="tool-enabled" data-id="${esc(tool.id)}" ${tool.enabled ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>Activa</span></label><label class="sf-switch"><input type="checkbox" data-sf-change="tool-approval" data-id="${esc(tool.id)}" ${tool.requiresApproval ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>Pide aprobación</span></label></div></li>`).join('')}</ul></section>`).join('') : notice('Sin herramientas', 'Todavía no hay herramientas registradas para esta sala.', 'wrench')}`;
   }
 
   async function changeTool(input) {
@@ -830,10 +833,10 @@
 
   const knowledgeRow = (item = {}, files = []) => {
     const kind = item.kind || 'text';
-    return `<div class="sf-knowledge" data-id="${esc(item.id || '')}"><div class="sf-knowledge-head"><input type="text" name="k-title" aria-label="Título del conocimiento" placeholder="Título" maxlength="200" value="${esc(item.title || '')}"><select name="k-kind" aria-label="Tipo"><option value="text"${kind === 'text' ? ' selected' : ''}>Texto</option><option value="url"${kind === 'url' ? ' selected' : ''}>Enlace</option><option value="file"${kind === 'file' ? ' selected' : ''}>Archivo del Drive</option></select><button type="button" class="sf-icon-btn" data-sf="k-remove" aria-label="Quitar conocimiento">${icon('x', 14)}</button></div>
-      <textarea name="k-content" rows="3" aria-label="Contenido" placeholder="Pegá el conocimiento" ${kind === 'text' ? '' : 'hidden'}>${esc(item.content || '')}</textarea>
-      <input type="url" name="k-url" aria-label="Enlace" placeholder="https://" value="${esc(item.url || '')}" ${kind === 'url' ? '' : 'hidden'}>
-      <select name="k-file" aria-label="Archivo del Drive" ${kind === 'file' ? '' : 'hidden'}><option value="">Elegí un archivo</option>${files.map((f) => `<option value="${esc(f.id)}"${f.id === item.fileId ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>`;
+    return `<div class="sf-knowledge" data-id="${esc(item.id || '')}"><div class="sf-knowledge-head"><input type="text" name="k-title" aria-label="${esc(tx('agent.form.knowledgeTitle'))}" placeholder="${esc(tx('agent.form.title'))}" maxlength="200" value="${esc(item.title || '')}"><select name="k-kind" aria-label="${esc(tx('agent.form.kind'))}"><option value="text"${kind === 'text' ? ' selected' : ''}>${esc(tx('agent.form.text'))}</option><option value="url"${kind === 'url' ? ' selected' : ''}>${esc(tx('agent.form.link'))}</option><option value="file"${kind === 'file' ? ' selected' : ''}>${esc(tx('agent.form.driveFile'))}</option></select><button type="button" class="sf-icon-btn" data-sf="k-remove" aria-label="${esc(tx('agent.form.remove'))}">${icon('x', 14)}</button></div>
+      <textarea name="k-content" rows="3" aria-label="${esc(tx('agent.form.content'))}" placeholder="${esc(tx('agent.form.contentHint'))}" ${kind === 'text' ? '' : 'hidden'}>${esc(item.content || '')}</textarea>
+      <input type="url" name="k-url" aria-label="${esc(tx('agent.form.link'))}" placeholder="https://" value="${esc(item.url || '')}" ${kind === 'url' ? '' : 'hidden'}>
+      <select name="k-file" aria-label="${esc(tx('agent.form.driveFile'))}" ${kind === 'file' ? '' : 'hidden'}><option value="">${esc(tx('agent.form.chooseFile'))}</option>${files.map((f) => `<option value="${esc(f.id)}"${f.id === item.fileId ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>`;
   };
 
   function agentsFromRoom() {
@@ -860,16 +863,16 @@
       const toolIds = new Set(config.toolIds || []);
       const editable = canEditRoom();
       const roomModel = configRes.sources?.model === 'room' ? config.model : '';
-      body.innerHTML = `<button type="button" class="sf-back" data-sf="ag-back">${icon('chevron-left', 14)}Agentes de la sala</button>
+      body.innerHTML = `<button type="button" class="sf-back" data-sf="ag-back">${icon('chevron-left', 14)}${esc(tx('agent.form.back'))}</button>
         <form class="sf-form" data-sf-form="agent"><div class="sf-card sf-agent-card">${ctx.avatar(view.agentId, 40)}<div><h3 data-focus>${esc(agent.name)}</h3><p>${esc(agent.role || '')}</p></div></div>
-        <label class="sf-field"><span>Prompt de sistema</span><textarea name="systemPrompt" rows="10" ${editable ? '' : 'readonly'}>${esc(config.systemPrompt || '')}</textarea></label>
-        <div class="sf-grid-2"><label class="sf-field"><span>Modelo preferido de la sala <small>opcional</small></span><input type="text" name="model" maxlength="120" value="${esc(roomModel)}" placeholder="Heredar el ruteo del agente" ${editable ? '' : 'readonly'}></label>
-        <label class="sf-field"><span>Temperatura <output>${esc(config.temperature ?? 0.7)}</output></span><input type="range" name="temperature" min="0" max="2" step="0.1" value="${esc(config.temperature ?? 0.7)}" ${editable ? '' : 'disabled'}></label></div>
-        <fieldset class="sf-field"><legend>Conocimiento especializado</legend><div class="sf-knowledge-list">${(config.knowledge || []).map((item) => knowledgeRow(item, view.files)).join('') || ''}</div>${editable ? `<button type="button" class="sf-btn sf-quiet" data-sf="k-add">${icon('plus', 14)}Agregar conocimiento</button>` : ''}</fieldset>
-        <fieldset class="sf-field"><legend>Herramientas</legend>${tools.length ? `<div class="sf-checks">${tools.map((tool) => `<label class="sf-check"><input type="checkbox" name="toolIds" value="${esc(tool.id)}" ${toolIds.has(tool.id) ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>${esc(tool.name)} <span class="sf-risk is-${esc(tool.risk)}">${esc(riskLabels[tool.risk] || tool.risk)}</span></span></label>`).join('')}</div>` : `<p class="sf-muted">${[...toolIds].length ? esc([...toolIds].join(', ')) : 'Sin herramientas asignadas.'}</p>`}</fieldset>
-        <label class="sf-field"><span>Preferencias que recuerda <small>una por línea</small></span><textarea name="preferences" rows="3" ${editable ? '' : 'readonly'}>${esc((config.memory?.preferences || []).join('\n'))}</textarea></label>
+        <label class="sf-field"><span>${esc(tx('agent.form.prompt'))}</span><textarea name="systemPrompt" rows="10" ${editable ? '' : 'readonly'}>${esc(config.systemPrompt || '')}</textarea></label>
+        <div class="sf-grid-2"><label class="sf-field"><span>${esc(tx('agent.form.model'))} <small>${esc(tx('agent.form.optional'))}</small></span><input type="text" name="model" maxlength="120" value="${esc(roomModel)}" placeholder="${esc(tx('agent.form.modelHint'))}" ${editable ? '' : 'readonly'}></label>
+        <label class="sf-field"><span>${esc(tx('agent.form.temperature'))} <output>${esc(config.temperature ?? 0.7)}</output></span><input type="range" name="temperature" min="0" max="2" step="0.1" value="${esc(config.temperature ?? 0.7)}" ${editable ? '' : 'disabled'}></label></div>
+        <fieldset class="sf-field"><legend>${esc(tx('agent.form.knowledge'))}</legend><div class="sf-knowledge-list">${(config.knowledge || []).map((item) => knowledgeRow(item, view.files)).join('') || ''}</div>${editable ? `<button type="button" class="sf-btn sf-quiet" data-sf="k-add">${icon('plus', 14)}${esc(tx('agent.form.addKnowledge'))}</button>` : ''}</fieldset>
+        <fieldset class="sf-field"><legend>${esc(tx('agent.form.tools'))}</legend>${tools.length ? `<div class="sf-checks">${tools.map((tool) => `<label class="sf-check"><input type="checkbox" name="toolIds" value="${esc(tool.id)}" ${toolIds.has(tool.id) ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>${esc(tool.name)} <span class="sf-risk is-${esc(tool.risk)}">${esc(tx(riskLabels[tool.risk] || tool.risk))}</span></span></label>`).join('')}</div>` : `<p class="sf-muted">${[...toolIds].length ? esc([...toolIds].join(', ')) : esc(tx('agent.form.noTools'))}</p>`}</fieldset>
+        <label class="sf-field"><span>${esc(tx('agent.form.memory'))} <small>${esc(tx('agent.form.memoryHint'))}</small></span><textarea name="preferences" rows="3" ${editable ? '' : 'readonly'}>${esc((config.memory?.preferences || []).join('\n'))}</textarea></label>
         <p class="sf-error" role="alert" hidden></p>
-        ${editable ? `<div class="sf-actions sf-sticky"><button type="submit" class="sf-btn sf-primary">${icon('check', 14)}Guardar configuración</button></div>` : ''}</form>`;
+        ${editable ? `<div class="sf-actions sf-sticky"><button type="submit" class="sf-btn sf-primary">${icon('check', 14)}${esc(tx('agent.form.save'))}</button></div>` : ''}</form>`;
       view.toolsAvailable = Boolean(toolsRes);
       view.config = config;
       view.roomModel = roomModel;
@@ -886,8 +889,8 @@
       agents = agentsFromRoom();
     }
     if (!alive()) return;
-    body.innerHTML = `<p class="sf-muted" data-focus>Cada agente trabaja con su prompt de sistema, su conocimiento especializado y las herramientas que le asignes en esta sala.</p>
-      <ul class="sf-rows">${agents.map((a) => `<li><button type="button" class="sf-row" data-sf="ag-open" data-id="${esc(a.id)}" ${unavailable ? 'disabled' : ''}>${ctx.avatar(a.id, 30)}<span><strong>${esc(a.name || person(a.id).name)}</strong><small>${esc(a.role || person(a.id).role || '')}</small></span>${unavailable ? '' : icon('chevron-right', 14)}</button></li>`).join('') || '<li class="sf-muted">No hay agentes en esta sala. Convocá uno desde Invitar.</li>'}</ul>
+    body.innerHTML = `<p class="sf-muted" data-focus>${esc(tx('agent.form.intro'))}</p>
+      <ul class="sf-rows">${agents.map((a) => `<li><button type="button" class="sf-row" data-sf="ag-open" data-id="${esc(a.id)}" ${unavailable ? 'disabled' : ''}>${ctx.avatar(a.id, 30)}<span><strong>${esc(a.name || person(a.id).name)}</strong><small>${esc(a.role || person(a.id).role || '')}</small></span>${unavailable ? '' : icon('chevron-right', 14)}</button></li>`).join('') || `<li class="sf-muted">${esc(tx('agent.form.none'))}</li>`}</ul>
       ${unavailable ? notice('Configuración no disponible todavía', 'El runtime de agentes todavía no expone la configuración en este servidor.', 'clock') : ''}`;
   }
 
@@ -913,7 +916,7 @@
     const roomModel = String(data.get('model') || '').trim();
     if (roomModel !== view.roomModel) payload.model = roomModel || null;
     const error = form.querySelector('.sf-error');
-    if (!Object.keys(payload).length) { error.hidden = true; ctx.toast('No hay cambios para guardar'); return; }
+    if (!Object.keys(payload).length) { error.hidden = true; ctx.toast(tx('agent.form.noChanges')); return; }
     const submit = form.querySelector('[type=submit]');
     submit.disabled = true;
     try {
@@ -921,7 +924,7 @@
       view.config = res?.config || res || { ...view.config, ...next };
       view.roomModel = roomModel;
       error.hidden = true;
-      ctx.toast('Configuración guardada');
+      ctx.toast(tx('agent.form.saved'));
     } catch (issue) {
       error.hidden = false;
       error.textContent = issue.message;
@@ -1102,7 +1105,43 @@
     }
   }
 
-  const renderers = { workspace: renderWorkspace, soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive };
+  async function renderWhatsapp(body, alive) {
+    if (!ctx.live) {
+      body.innerHTML = notice(tx('nav.whatsapp'), offlineText, 'messages-square');
+      return;
+    }
+    const data = await ctx.api.api.get(`/rooms/${room().id}/whatsapp`);
+    if (!alive()) return;
+    const messages = data.messages || [];
+    const contacts = [];
+    for (const message of messages) if (message.direction === 'in' && !contacts.some((item) => item.contactKey === message.contactKey)) contacts.push(message);
+    body.innerHTML = `<p class="sf-muted" data-focus>${esc(tx('wa.intro'))}</p>
+      <form class="sf-form" data-sf-form="wa-in"><h3>${esc(tx('wa.simulate'))}</h3>
+        <label class="sf-field"><span>${esc(tx('wa.from'))}</span><input name="from" required maxlength="24" placeholder="+54 11 5555 1234"></label>
+        <label class="sf-field"><span>${esc(tx('wa.name'))}</span><input name="name" maxlength="80" placeholder="Ana"></label>
+        <label class="sf-field"><span>${esc(tx('wa.text'))}</span><textarea name="text" required rows="3" maxlength="2000"></textarea></label>
+        <button class="sf-btn sf-primary" type="submit">${esc(tx('wa.receive'))}</button>
+      </form>
+      <ul class="sf-rows">${messages.map((message) => `<li class="sf-card"><strong>${esc(message.contactLabel)}</strong> <small>${esc(tx(message.direction === 'in' ? 'wa.in' : 'wa.out'))}</small><p>${esc(message.text)}</p></li>`).join('') || `<li class="sf-muted">${esc(tx('wa.empty'))}</li>`}</ul>
+      ${contacts.length ? `<form class="sf-form" data-sf-form="wa-reply"><label class="sf-field"><span>${esc(tx('wa.replyTo'))}</span><select name="contactKey">${contacts.map((message) => `<option value="${esc(message.contactKey)}">${esc(message.contactLabel)}</option>`).join('')}</select></label><label class="sf-field"><span>${esc(tx('wa.reply'))}</span><textarea name="text" required rows="2" maxlength="1000"></textarea></label><button class="sf-btn" type="submit">${esc(tx('wa.send'))}</button></form>` : ''}`;
+  }
+
+  async function saveWhatsapp(form, kind) {
+    const data = new FormData(form);
+    const path = kind === 'in' ? 'inbound' : 'reply';
+    const body = kind === 'in'
+      ? { from: String(data.get('from') || ''), name: String(data.get('name') || ''), text: String(data.get('text') || '') }
+      : { contactKey: String(data.get('contactKey') || ''), text: String(data.get('text') || '') };
+    try {
+      await ctx.api.api.post(`/rooms/${room().id}/whatsapp/${path}`, body);
+      ctx.toast(tx(kind === 'in' ? 'wa.received' : 'wa.sent'));
+      load();
+    } catch (error) {
+      ctx.toast(error.message || tx('wa.empty'));
+    }
+  }
+
+  const renderers = { workspace: renderWorkspace, soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive, whatsapp: renderWhatsapp };
 
   // --- Eventos del cajón -------------------------------------------------------------
 
@@ -1190,6 +1229,8 @@
       if (form.dataset.sfForm === 'agent') saveAgent(form);
       if (form.dataset.sfForm === 'meet-settings') saveMeetSettings(form);
       if (form.dataset.sfForm === 'schedule') saveSchedule(form);
+      if (form.dataset.sfForm === 'wa-in') saveWhatsapp(form, 'in');
+      if (form.dataset.sfForm === 'wa-reply') saveWhatsapp(form, 'reply');
     });
     drawer.addEventListener('input', (event) => {
       const form = event.target.closest('[data-sf-form="schedule"]');
@@ -1246,7 +1287,7 @@
 
   function hintMarkup(title, steps) {
     const items = steps.map(([name, text]) => `<li><strong>${hintEscape(name)}.</strong> ${hintEscape(text)}</li>`).join('');
-    return `<span class="section-hint"><button type="button" class="hint-i" aria-label="Instructivo: ${hintEscape(title)}" aria-expanded="false"><span aria-hidden="true">i</span></button><template class="hint-source"><strong>${hintEscape(title)}</strong><ol>${items}</ol></template></span>`;
+    return `<span class="section-hint"><button type="button" class="hint-i" aria-label="${hintEscape(tx('hint.label'))}: ${hintEscape(title)}" aria-expanded="false"><span aria-hidden="true">i</span></button><template class="hint-source"><strong>${hintEscape(title)}</strong><ol>${items}</ol></template></span>`;
   }
 
   let hintFloat = null;
@@ -1313,46 +1354,35 @@
     hintHideTimer = setTimeout(() => { if (!hintPinned) hideHintCard(); }, 140);
   }
 
+  function hintSteps(prefix, count) {
+    return Array.from({ length: count }, (_, index) => {
+      const n = index + 1;
+      return [tx(prefix + '.' + n + '.lead'), tx(prefix + '.' + n + '.body')];
+    });
+  }
+
   function mountStaticHints() {
+    const lang = document.documentElement.lang || 'es';
+    if (mountStaticHints.lang === lang && document.querySelector('.section-hint')) return;
+    mountStaticHints.lang = lang;
+    if (hintFloat) hintFloat.hidden = true;
+    hintPinned = null;
+    hintHover = null;
+    document.querySelectorAll('.section-hint').forEach((node) => node.remove());
+    document.getElementById('side-hint')?.remove();
     const place = (host, position, title, steps) => {
-      if (!host || host.querySelector('.section-hint')) return;
+      if (!host) return;
       host.insertAdjacentHTML(position, hintMarkup(title, steps));
     };
-    place(document.querySelector('.chat-tabs'), 'beforeend', 'Qué hay en esta columna', [
-      ['Conversación', 'El hilo de la sala. Con @ nombrás a una persona o a un agente'],
-      ['Archivos', 'La pieza vigente y los archivos compartidos'],
-      ['Reunión', 'La llamada de la sala. En escritorio queda acá y la mesa sigue a la derecha'],
-      ['Mesa', 'En el teléfono abre la mesa de trabajo. En escritorio la mesa ya está a la derecha']
-    ]);
-    place(document.getElementById('send')?.parentElement, 'beforeend', 'Cómo escribir en la sala', [
-      ['Adjuntar', 'Sumás un archivo a este mensaje. Si pegás una imagen, se adjunta sola'],
-      ['Micrófono', 'Dictás el mensaje. Tocá de nuevo para cortar'],
-      ['Altavoz', 'Lee en voz alta las respuestas nuevas de los agentes'],
-      ['@', 'Nombrás a alguien de la sala. Si es un agente, el pedido le llega a esa persona'],
-      ['Enviar', 'Publica el mensaje en la conversación. Enter también envía. Shift + Enter baja de línea']
-    ]);
+    place(document.querySelector('.chat-tabs'), 'beforeend', tx('hint.column.title'), hintSteps('hint.column', 4));
+    place(document.getElementById('send')?.parentElement, 'beforeend', tx('hint.write.title'), hintSteps('hint.write', 5));
     const send = document.getElementById('send');
     const composerHint = send?.parentElement?.querySelector('.section-hint');
     if (send && composerHint) send.before(composerHint);
-    place(document.querySelector('.meet-dock-actions'), 'beforeend', 'Durante la reunión', [
-      ['Ver chat', 'Volvés a la conversación sin cortar la llamada'],
-      ['Otra pestaña', 'Abrís la reunión afuera de Ágora'],
-      ['Salir', 'Dejás la llamada']
-    ]);
+    place(document.querySelector('.meet-dock-actions'), 'beforeend', tx('hint.meet.title'), hintSteps('hint.meet', 3));
     const search = document.querySelector('.sidebar .search');
-    if (search && !document.getElementById('side-hint')) {
-      search.insertAdjacentHTML('afterend', `<div class="side-hint" id="side-hint">${hintMarkup('Cómo está armado el espacio', [
-        ['Departamentos', 'Salas estables. El Soul dice cómo se trabaja ahí'],
-        ['Proyectos', 'Salas con un entregable en la mesa'],
-        ['El +', 'Crea una sala de ese tipo'],
-        ['Entrar', 'Elegí una sala. El logo de Ágora vuelve a Agentic Office']
-      ])}</div>`);
-    }
-    place(document.querySelector('.home-actions'), 'beforeend', 'Por dónde empezar', [
-      ['Ver las salas', 'Baja a la lista. Cada sala es un tema de trabajo'],
-      ['Guía breve', 'Qué es Ágora y cómo se usa, en corto'],
-      ['La barra de la izquierda', 'Ahí elegís la sala. El logo vuelve a esta oficina']
-    ]);
+    if (search) search.insertAdjacentHTML('afterend', `<div class="side-hint" id="side-hint">${hintMarkup(tx('hint.space.title'), hintSteps('hint.space', 4))}</div>`);
+    place(document.querySelector('.home-actions'), 'beforeend', tx('hint.start.title'), hintSteps('hint.start', 3));
   }
 
   const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)');
@@ -1431,6 +1461,7 @@
     closeMenu,
     /** La sala visible cambió o se volvió a dibujar. */
     update() {
+      mountStaticHints();
       if (!ctx) return;
       const r = room();
       document.getElementById('room-menu').classList.toggle('is-disabled', !r);

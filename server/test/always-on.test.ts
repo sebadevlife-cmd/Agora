@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeTool } from "../src/modules/tools/service.ts";
-import { drainInbox, inferOutcome, isStall, planNeedsWatch, planUpdates, rescueStalls, splitBuildTasks } from "../src/modules/always-on/service.ts";
+import { agreesToWork, drainInbox, inferOutcome, isStall, parsePauseDecision, planNeedsWatch, planUpdates, rescueStalls, splitBuildTasks, watchAgreement, watchPause } from "../src/modules/always-on/service.ts";
 import { newId } from "../src/lib/ids.ts";
 import { runtimeOf } from "../src/modules/jobs/runtime.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
@@ -103,6 +103,10 @@ describe("always-on", () => {
     expect(tasks.backend.some((line) => line.includes("opacador"))).toBe(true);
     expect(tasks.frontend.some((line) => line.includes("A2UI"))).toBe(true);
     expect(tasks.backend.some((line) => line.includes("Auditoría"))).toBe(true);
+    expect(agreesToWork("ok hagámoslo")).toBe(true);
+    expect(agreesToWork("Dale, arranquemos con el reel.")).toBe(true);
+    expect(agreesToWork("ok")).toBe(false);
+    expect(agreesToWork("se me ocurre un video sobre la oficina agéntica")).toBe(false);
     expect(planNeedsWatch(["Tarea: Implementar el opacador — en curso", "Avance: sigue en el backend"])).toBe(true);
     expect(planNeedsWatch(["Tarea: Implementar el opacador — listo"])).toBe(false);
     const updates = planUpdates(
@@ -131,5 +135,75 @@ describe("always-on", () => {
       [`sentinel:${stallId}`]
     );
     expect(claimed[0]?.status).toBe("claimed");
+  });
+
+  it("un sí sin tareas despierta a quien venía armando el trabajo", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.tecnologia!;
+    const agentId = t.seed.agents.teo!;
+    const later = new Date(Date.now() + 5 * 60_000);
+    const agreedAt = new Date(later.getTime() - 3 * 60_000);
+    const humanId = newId();
+    await t.db.query(
+      `INSERT INTO message (id, room_id, author_type, author_id, text, created_at)
+       VALUES ($1, $2, 'agent', $3, 'Dejé el guion del reel. Quedo a la espera de la revisión.', $4)`,
+      [newId(), roomId, agentId, new Date(agreedAt.getTime() - 60_000)]
+    );
+    await t.db.query(
+      `INSERT INTO message (id, room_id, author_type, author_id, text, created_at)
+       VALUES ($1, $2, 'human', $3, 'ok hagámoslo', $4)`,
+      [humanId, roomId, t.seed.users.seba, agreedAt]
+    );
+    expect(await watchAgreement(runtime, later)).toBe(1);
+    expect(await watchAgreement(runtime, later)).toBe(0);
+    const inbox = await t.db.query<{ summary: string; detail: string }>(
+      "SELECT summary, detail FROM agent_inbox WHERE idempotency_key = $1",
+      [`acuerdo:${humanId}`]
+    );
+    expect(inbox[0]?.summary).toBe("Acuerdo sin plan");
+    expect(inbox[0]?.detail).toContain("Tarea:");
+  });
+
+  it("a los 3 minutos un modelo decide una sola vez por pausa", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.producto!;
+    const later = new Date(Date.now() + 20 * 60_000);
+    const spoken = new Date(later.getTime() - 4 * 60_000);
+    await t.db.query(
+      `INSERT INTO message (id, room_id, author_type, author_id, text, created_at)
+       VALUES ($1, $2, 'agent', $3, 'Voy a aplicar el ajuste y vuelvo con el resultado.', $4)`,
+      [newId(), roomId, t.seed.agents.teo, spoken]
+    );
+    let calls = 0;
+    const decide = async () => {
+      calls += 1;
+      return { decision: "wake" as const, reason: "prometió el ajuste y no volvió", wakes: [{ name: "teo", instruction: "Aplicá el ajuste y dejá el resultado." }] };
+    };
+    for (let i = 0; i < 8; i += 1) await watchPause(runtime, later, decide);
+    const inbox = await t.db.query<{ summary: string; status: string }>(
+      "SELECT summary, status FROM agent_inbox WHERE room_id = $1 AND summary = 'Centinela de pausa'",
+      [roomId]
+    );
+    expect(inbox[0], `llamadas al modelo: ${calls}`).toMatchObject({ summary: "Centinela de pausa", status: "pending" });
+    const reviewed = calls;
+    await watchPause(runtime, later, decide);
+    expect(calls).toBe(reviewed);
+
+    const again = new Date(later.getTime() + 60_000);
+    await t.db.query(
+      `INSERT INTO message (id, room_id, author_type, author_id, text, created_at)
+       VALUES ($1, $2, 'human', $3, '¿y?', $4)`,
+      [newId(), roomId, t.seed.users.seba, again]
+    );
+    expect(await watchPause(runtime, new Date(again.getTime() + 60_000), decide)).toBe(0);
+    expect(await watchPause(runtime, new Date(again.getTime() + 4 * 60_000), decide)).toBe(1);
+    expect(calls).toBe(reviewed + 1);
+  });
+
+  it("si el modelo deja la sala dormida, nadie se despierta", () => {
+    const parsed = parsePauseDecision('{"decision":"sleep","reason":"espera la aprobación de Seba","wakes":[]}');
+    expect(parsed.decision).toBe("sleep");
+    expect(parsePauseDecision("no es json").decision).toBe("sleep");
+    expect(parsePauseDecision('{"decision":"wake","reason":"falta el ajuste","wakes":[{"name":"Quique","instruction":"Corré la prueba."}]}').wakes[0]?.name).toBe("Quique");
   });
 });

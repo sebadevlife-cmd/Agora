@@ -71,3 +71,4 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer;bo
   html.sidebar-collapsed .sidebar.sidebar-hold { flex-basis: 202px; }
 }
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+.locale-switch{display:flex;gap:4px;padding:0 8px 8px}.locale-switch button{flex:1;min-height:28px;border-radius:6px;color:var(--side-muted);font-size:12px;font-weight:650}.locale-switch button[aria-pressed="true"]{background:var(--blue);color:var(--white)}
