@@ -1131,19 +1131,27 @@
       body.innerHTML = notice(tx('nav.whatsapp'), offlineText, 'messages-square');
       return;
     }
-    const [link, data] = await Promise.all([
+    const [link, data, leadData] = await Promise.all([
       ctx.api.api.get(`/rooms/${room().id}/whatsapp/link`),
-      ctx.api.api.get(`/rooms/${room().id}/whatsapp`)
+      ctx.api.api.get(`/rooms/${room().id}/whatsapp`),
+      ctx.api.api.get(`/rooms/${room().id}/whatsapp/leads`).catch(() => ({ leads: [] }))
     ]);
     if (!alive()) return;
     const messages = data.messages || [];
+    const leads = leadData.leads || [];
+    const leadByPhone = new Map(leads.map((lead) => [lead.phone, lead]));
     const threads = new Map();
     for (const message of messages) {
-      const current = threads.get(message.contactKey) || { key: message.contactKey, name: '', phone: '', messages: [] };
+      const current = threads.get(message.contactKey) || { key: message.contactKey, name: '', phone: '', course: '', messages: [] };
       current.messages.push(message);
       if (message.name) current.name = message.name;
       if (message.phone) current.phone = message.phone;
       threads.set(message.contactKey, current);
+    }
+    for (const conversation of threads.values()) {
+      const lead = leadByPhone.get(conversation.phone);
+      if (lead?.name && !conversation.name) conversation.name = lead.name;
+      if (lead?.course) conversation.course = lead.course;
     }
     const conversations = [...threads.values()].sort((a, b) => String(a.messages.at(-1)?.createdAt || '').localeCompare(String(b.messages.at(-1)?.createdAt || '')) * -1);
     const narrow = window.matchMedia('(max-width: 800px)').matches;
@@ -1151,7 +1159,7 @@
     if (selectedKey) view.waContact = selectedKey;
     const selected = selectedKey ? threads.get(selectedKey) : null;
     const status = link.status || 'disconnected';
-    const stamp = waStamp(link, messages);
+    const stamp = `${waStamp(link, messages)}:${leads.filter((lead) => lead.status === 'pending').length}:${leads.length}`;
     const statusText = tx(status === 'connected' ? 'wa.connected' : status === 'starting' ? 'wa.starting' : 'wa.disconnected');
     const unnamed = waText('wa.unnamed', 'Sin nombre', 'No name');
     const noNumber = waText('wa.noNumber', 'Sin número', 'No number');
@@ -1169,10 +1177,13 @@
     const canAnswer = Boolean(selected?.messages.some((message) => message.direction === 'in'));
     const replyForm = canAnswer ? `<form class="sf-form" data-sf-form="wa-reply"><input type="hidden" name="contactKey" value="${esc(selected.key)}"><label class="sf-field"><span>${esc(tx('wa.reply'))}</span><textarea name="text" required rows="2" maxlength="1000"></textarea></label><button class="sf-btn sf-primary" type="submit">${esc(tx('wa.send'))}</button></form>` : '';
     const thread = selected ? `<header class="wa-thread-head"><button type="button" class="sf-btn wa-back" data-sf="wa-back">${esc(waText('wa.back', 'Volver', 'Back'))}</button><strong>${esc(selected.name || unnamed)}</strong><span>${esc(selected.phone ? `+${selected.phone}` : noNumber)}</span></header><div class="wa-bubbles">${selected.messages.map((message) => `<div class="wa-bubble ${message.direction === 'in' ? 'in' : 'out'}">${esc(message.text)}<time>${esc(waWhen(message.createdAt))}</time></div>`).join('')}</div>${replyForm}` : `<p class="sf-muted wa-empty">${esc(waText('wa.choose', 'Elige una conversación.', 'Choose a conversation.'))}</p>`;
-    const person = selected ? `<aside class="wa-person"><strong>${esc(selected.name || unnamed)}</strong><span>${esc(selected.phone ? `+${selected.phone}` : noNumber)}</span></aside>` : '<aside class="wa-person"></aside>';
+    const person = selected ? `<aside class="wa-person"><strong>${esc(selected.name || unnamed)}</strong><span>${esc(selected.phone ? `+${selected.phone}` : noNumber)}</span>${selected.course ? `<small>${esc(waText('wa.course', 'Curso de interés', 'Course of interest'))}</small><span>${esc(selected.course)}</span>` : ''}</aside>` : '<aside class="wa-person"></aside>';
+    const pending = leads.filter((lead) => lead.status === 'pending').length;
+    const reactivate = status === 'connected' ? `<details class="wa-reactivate"><summary>${esc(waText('wa.reactivate', 'Reactivar leads', 'Reactivate leads'))}${pending ? ` · ${pending}` : ''}</summary><form class="sf-form" data-sf-form="wa-reactivate"><p class="sf-muted">${esc(waText('wa.reactivateHelp', 'Una línea por persona: teléfono, nombre y curso de interés. En el mensaje puedes usar {nombre} y {curso}.', 'One line per person: phone, name and course of interest. In the message you can use {nombre} and {curso}.'))}</p><label class="sf-field"><span>${esc(waText('wa.reactivateList', 'Lista', 'List'))}</span><textarea name="list" required rows="5" maxlength="20000" placeholder="34600000000, Ana Ruiz, Diseño de interiores"></textarea></label><label class="sf-field"><span>${esc(waText('wa.reactivateMessage', 'Mensaje', 'Message'))}</span><textarea name="text" required rows="3" maxlength="1000" placeholder="Hola {nombre}, te escribo por el curso de {curso}. Si quieres retomarlo, responde a este mensaje."></textarea></label><button class="sf-btn sf-primary" type="submit">${esc(waText('wa.reactivateSend', 'Enviar reactivación', 'Send reactivation'))}</button></form></details>` : '';
     body.innerHTML = `<p class="sf-muted" data-focus data-wa-stamp="${esc(stamp)}">${esc(link.detail || statusText)}</p>
       ${pairForm}
       <div class="sf-actions">${status === 'connected' ? `<button type="button" class="sf-btn" data-sf="wa-disconnect">${esc(tx('wa.disconnect'))}</button>` : ''}</div>
+      ${reactivate}
       <div class="wa-inbox"${selected ? ' data-open="true"' : ''}>
         <div class="wa-list" aria-label="${esc(waText('wa.conversations', 'Conversaciones', 'Conversations'))}">${list}</div>
         <section class="wa-chat">${thread}</section>
@@ -1188,16 +1199,18 @@
     if (panel !== 'whatsapp') return;
     waWatch = setInterval(async () => {
       if (panel !== 'whatsapp' || !drawer?.open || !ctx?.live) return;
-      const drafting = drawer.querySelector('[data-sf-form="wa-reply"], [data-sf-form="wa-pair"]');
+      const drafting = drawer.querySelector('[data-sf-form="wa-reply"], [data-sf-form="wa-pair"], [data-sf-form="wa-reactivate"]');
       if (drafting && drafting.contains(document.activeElement)) return;
       const current = drawer.querySelector('[data-wa-stamp]')?.dataset.waStamp;
       try {
-        const [link, data] = await Promise.all([
+        const [link, data, leadData] = await Promise.all([
           ctx.api.api.get(`/rooms/${room().id}/whatsapp/link`),
-          ctx.api.api.get(`/rooms/${room().id}/whatsapp`)
+          ctx.api.api.get(`/rooms/${room().id}/whatsapp`),
+          ctx.api.api.get(`/rooms/${room().id}/whatsapp/leads`).catch(() => ({ leads: [] }))
         ]);
         const messages = data.messages || [];
-        const stamp = waStamp(link, messages);
+        const leads = leadData.leads || [];
+        const stamp = `${waStamp(link, messages)}:${leads.filter((lead) => lead.status === 'pending').length}:${leads.length}`;
         if (stamp !== current) load();
       } catch { /* el siguiente ciclo reintenta */ }
     }, 3000);
@@ -1220,10 +1233,14 @@
     try {
       if (kind === 'reply') {
         for (const contactKey of keys) await ctx.api.api.post(`/rooms/${room().id}/whatsapp/reply`, { contactKey, text });
+      } else if (kind === 'reactivate') {
+        const result = await ctx.api.api.post(`/rooms/${room().id}/whatsapp/reactivate`, { list: String(data.get('list') || ''), text });
+        const queued = waText('wa.reactivateQueued', 'Quedaron {n} mensajes en la cola. Salen de a uno.', '{n} messages are queued. They go out one by one.');
+        ctx.toast(queued.replace('{n}', String(result.queued ?? 0)));
       } else {
         await ctx.api.api.post(`/rooms/${room().id}/whatsapp/${path}`, body);
       }
-      if (kind !== 'pair') ctx.toast(tx(kind === 'in' ? 'wa.received' : 'wa.sent'));
+      if (kind !== 'pair' && kind !== 'reactivate') ctx.toast(tx(kind === 'in' ? 'wa.received' : 'wa.sent'));
       load();
     } catch (error) {
       ctx.toast(error.message || tx('wa.empty'));
@@ -1333,6 +1350,7 @@
       if (form.dataset.sfForm === 'wa-in') saveWhatsapp(form, 'in');
       if (form.dataset.sfForm === 'wa-reply') saveWhatsapp(form, 'reply');
       if (form.dataset.sfForm === 'wa-pair') saveWhatsapp(form, 'pair');
+      if (form.dataset.sfForm === 'wa-reactivate') saveWhatsapp(form, 'reactivate');
     });
     drawer.addEventListener('input', (event) => {
       const form = event.target.closest('[data-sf-form="schedule"]');

@@ -158,9 +158,52 @@ export async function rememberContact(q: Queryable, input: {
     `UPDATE whatsapp_message
      SET contact_name = CASE WHEN $4 <> '' AND contact_name = '' THEN $4 ELSE contact_name END,
          contact_phone = CASE WHEN $5 <> '' AND contact_phone = '' THEN $5 ELSE contact_phone END
-     WHERE org_id = $1 AND room_id = $2 AND contact_key = $3`,
+     WHERE org_id = $1 AND room_id = $2
+       AND (contact_key = $3 OR ($5 <> '' AND contact_phone = $5))`,
     [input.orgId, input.roomId, input.contactKey, name, phone]
   );
+}
+
+export interface LeadInput {
+  phone: string;
+  name: string;
+  course: string;
+}
+
+/** Una línea por persona: teléfono, nombre, curso. La primera fila puede ser el encabezado. */
+export function parseLeadList(raw: string): { leads: LeadInput[]; skipped: number } {
+  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const header = Boolean(lines[0] && /tel[eé]fono|phone|nombre|name|curso|course/i.test(lines[0]) && !/\d{8,}/.test(lines[0]));
+  const leads: LeadInput[] = [];
+  const seen = new Set<string>();
+  let skipped = 0;
+  for (const line of lines.slice(header ? 1 : 0)) {
+    const cells = line.split(/[;\t]/);
+    const cols = (cells.length > 1 ? cells : line.split(",")).map((cell) => cell.trim());
+    const phone = (cols[0] ?? "").replace(/\D/g, "");
+    if (!/^\d{8,15}$/.test(phone) || seen.has(phone)) {
+      skipped += 1;
+      continue;
+    }
+    seen.add(phone);
+    leads.push({
+      phone,
+      name: (cols[1] ?? "").slice(0, 80),
+      course: cols.slice(2).join(", ").slice(0, 120)
+    });
+  }
+  return { leads, skipped };
+}
+
+export function fillLeadMessage(template: string, lead: LeadInput): string {
+  return template
+    .replaceAll("{nombre}", lead.name)
+    .replaceAll("{name}", lead.name)
+    .replaceAll("{curso}", lead.course)
+    .replaceAll("{course}", lead.course)
+    .replaceAll("{telefono}", lead.phone)
+    .replaceAll("{phone}", lead.phone)
+    .trim();
 }
 
 export async function listLidKeys(q: Queryable, orgId: string, roomId: string): Promise<string[]> {
@@ -232,4 +275,128 @@ async function insert(q: Queryable, input: {
   if (row) return row;
   const [existing] = await q.query<MessageRow>("SELECT * FROM whatsapp_message WHERE id = $1", [id]);
   return existing!;
+}
+
+export interface WhatsappLead {
+  id: string;
+  phone: string;
+  name: string;
+  course: string;
+  status: "pending" | "sent" | "failed";
+  detail: string;
+  createdAt: string;
+}
+
+interface LeadRow {
+  id: string;
+  org_id: string;
+  room_id: string;
+  phone: string;
+  name: string;
+  course: string;
+  message: string;
+  status: "pending" | "sent" | "failed";
+  detail: string;
+  created_at: Date;
+}
+
+const toLead = (row: LeadRow): WhatsappLead => ({
+  id: row.id,
+  phone: row.phone,
+  name: row.name,
+  course: row.course,
+  status: row.status,
+  detail: row.detail,
+  createdAt: new Date(row.created_at).toISOString()
+});
+
+export async function listLeads(q: Queryable, actor: Actor, roomId: string): Promise<WhatsappLead[]> {
+  const { room: current } = await room(q, actor, roomId, "read");
+  const rows = await q.query<LeadRow>(
+    `SELECT * FROM whatsapp_lead WHERE org_id = $1 AND room_id = $2 ORDER BY created_at DESC LIMIT 100`,
+    [current.org_id, current.id]
+  );
+  return rows.map(toLead);
+}
+
+export async function queueReactivation(
+  q: Queryable,
+  actor: Actor,
+  roomId: string,
+  input: { list: string; text: string }
+): Promise<{ queued: number; skipped: number }> {
+  const { room: current } = await room(q, actor, roomId, "write");
+  if (link.status(current.id).status !== "connected") {
+    throw badRequest("whatsapp_offline", "Conecta WhatsApp antes de reactivar.");
+  }
+  const template = input.text.trim();
+  if (!template) throw badRequest("whatsapp_empty", "Escribe el mensaje.");
+  if (template.length > 1000) throw badRequest("whatsapp_reply", "La respuesta supera los 1000 caracteres.");
+  const parsed = parseLeadList(input.list);
+  if (!parsed.leads.length) throw badRequest("whatsapp_leads", "No hay teléfonos válidos en la lista.");
+  if (parsed.leads.length > 100) throw badRequest("whatsapp_leads", "La lista supera las 100 personas. Divídela y envía de a una parte.");
+  for (const lead of parsed.leads) {
+    const message = fillLeadMessage(template, lead);
+    if (!message) continue;
+    await q.query(
+      `INSERT INTO whatsapp_lead (id, org_id, room_id, phone, name, course, message, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending')`,
+      [newId(), current.org_id, current.id, lead.phone, lead.name, lead.course, message]
+    );
+    if (lead.name) {
+      await rememberContact(q, { orgId: current.org_id, roomId: current.id, contactKey: `${lead.phone}@s.whatsapp.net`, name: lead.name, phone: lead.phone });
+    }
+  }
+  resumeReactivation(q);
+  return { queued: parsed.leads.length, skipped: parsed.skipped };
+}
+
+let draining: Promise<void> | null = null;
+
+export function resumeReactivation(q: Queryable): void {
+  draining = (draining ?? Promise.resolve()).then(() => drainReactivation(q)).catch(() => undefined);
+}
+
+async function drainReactivation(q: Queryable): Promise<void> {
+  for (;;) {
+    const [lead] = await q.query<LeadRow>(
+      `SELECT * FROM whatsapp_lead WHERE status = 'pending' ORDER BY created_at LIMIT 1`
+    );
+    if (!lead) return;
+    if (link.status(lead.room_id).status !== "connected") return;
+    const [chat] = await q.query<{ contact_key: string }>(
+      `SELECT contact_key FROM whatsapp_message
+       WHERE org_id = $1 AND room_id = $2 AND contact_phone = $3
+       ORDER BY created_at DESC LIMIT 1`,
+      [lead.org_id, lead.room_id, lead.phone]
+    );
+    const jid = chat?.contact_key ?? `${lead.phone}@s.whatsapp.net`;
+    try {
+      const sentId = await link.sendText(lead.room_id, jid, lead.message);
+      const hidden = opacify(lead.message);
+      await insert(q, {
+        id: sentId ? `wa:${jid}:${sentId}` : undefined,
+        orgId: lead.org_id,
+        roomId: lead.room_id,
+        contactKey: jid,
+        contactLabel: lead.name || "Contacto",
+        contactName: lead.name,
+        contactPhone: lead.phone,
+        direction: "out",
+        text: hidden.text,
+        redactions: hidden.redactions,
+        status: "sent"
+      });
+      await q.query(
+        `UPDATE whatsapp_lead SET status = 'sent', sent_at = now(), detail = '' WHERE id = $1`,
+        [lead.id]
+      );
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "";
+      if (code === "whatsapp_offline") return;
+      const detail = error instanceof Error ? error.message.slice(0, 200) : "No se pudo enviar.";
+      await q.query(`UPDATE whatsapp_lead SET status = 'failed', detail = $2 WHERE id = $1`, [lead.id, detail]);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
 }

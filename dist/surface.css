@@ -139,7 +139,11 @@ dialog.sf-drawer[data-panel=whatsapp] .sf-body{display:flex;flex-direction:colum
 .wa-person{padding:16px;background:var(--panel)}
 .wa-person strong,.wa-person span{display:block}
 .wa-person strong{font-size:16px}
-.wa-person span{margin-top:6px;font-size:14px;color:var(--secondary)}
+.wa-person span,.wa-person small{margin-top:6px;font-size:14px;color:var(--secondary)}
+.wa-person small{display:block;font-size:11.5px;color:var(--quiet);text-transform:uppercase;letter-spacing:.04em}
+.wa-reactivate{flex:none;margin:0 0 12px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--panel)}
+.wa-reactivate summary{cursor:pointer;font-weight:650}
+.wa-reactivate textarea{min-height:72px}
 .wa-empty{padding:16px}
 @media(max-width:980px){
   .wa-inbox{grid-template-columns:240px minmax(0,1fr)}
