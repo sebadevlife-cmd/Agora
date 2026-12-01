@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { canReply, contactLabel, opacify } from "../src/modules/whatsapp/opacify.ts";
+import { fillLeadMessage, parseLeadList } from "../src/modules/whatsapp/service.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
 
 let t: TestContext;
@@ -56,6 +57,16 @@ describe("comunicador de WhatsApp", () => {
     expect(listed.statusCode).toBe(200);
     expect(listed.json().messages).toHaveLength(2);
     expect(JSON.stringify(listed.json())).not.toContain("55551234");
+  });
+
+  it("lee una lista de leads y arma el mensaje con el nombre y el curso", () => {
+    const parsed = parseLeadList("teléfono,nombre,curso\n+34 611 000 111, Ana Ruiz, Diseño de interiores\nno-es-un-teléfono\n34611000222;Luis;Fotografía");
+    expect(parsed.skipped).toBe(1);
+    expect(parsed.leads).toEqual([
+      { phone: "34611000111", name: "Ana Ruiz", course: "Diseño de interiores" },
+      { phone: "34611000222", name: "Luis", course: "Fotografía" }
+    ]);
+    expect(fillLeadMessage("Hola {nombre}, retomamos {curso}.", parsed.leads[0]!)).toBe("Hola Ana Ruiz, retomamos Diseño de interiores.");
   });
 
   it("empieza desconectado, sin código, hasta que alguien pulsa conectar", async () => {

@@ -285,6 +285,7 @@ async function openSocket(link: Session): Promise<void> {
         void (async () => {
           try {
             rememberNames(link, event.chats ?? [], event.contacts ?? []);
+            for (const contact of event.contacts ?? []) await rememberContactName(link, contact.id, contact.name || contact.notify);
             for (const mapping of event.lidPnMappings ?? []) await rememberPhone(link, mapping.lid, mapping.pn);
             await ingest(link, latest(event.messages ?? [], 40));
             await resolveKnownLids(link);
@@ -294,10 +295,17 @@ async function openSocket(link: Session): Promise<void> {
         })();
       });
     });
-    sock.ev.on("contacts.upsert", (contacts: { id?: string; name?: string; notify?: string }[]) => {
-      if (generation !== link.generation) return;
+    const learnContacts = (contacts: { id?: string; name?: string; notify?: string }[]) => {
       rememberNames(link, [], contacts);
       for (const contact of contacts) void rememberContactName(link, contact.id, contact.name || contact.notify);
+    };
+    sock.ev.on("contacts.upsert", (contacts: { id?: string; name?: string; notify?: string }[]) => {
+      if (generation !== link.generation) return;
+      learnContacts(contacts);
+    });
+    sock.ev.on("contacts.update", (contacts: { id?: string; name?: string; notify?: string }[]) => {
+      if (generation !== link.generation) return;
+      learnContacts(contacts);
     });
     sock.ev.on("lid-mapping.update", (mapping: { lid?: string; pn?: string }) => {
       if (generation !== link.generation) return;
@@ -429,9 +437,12 @@ async function rememberPhone(link: Session, lid?: string, pn?: string) {
 
 async function rememberContactName(link: Session, jid?: string, name?: string) {
   const clean = (name ?? "").trim();
-  if (!jid || !clean) return;
+  if (!jid || !clean || clean === "Contacto") return;
+  link.names.set(jid, clean.slice(0, 80));
+  const phone = phoneFromJid(jid);
+  if (phone) link.names.set(phone, clean.slice(0, 80));
   const { rememberContact } = await import("./service.ts");
-  await rememberContact(link.db, { orgId: link.orgId, roomId: link.roomId, contactKey: jid, name: clean.slice(0, 80) });
+  await rememberContact(link.db, { orgId: link.orgId, roomId: link.roomId, contactKey: jid, name: clean.slice(0, 80), phone });
 }
 
 function readStoredPhones(dir: string): Map<string, string> {
@@ -495,7 +506,8 @@ function address(key?: LooseKey | null): string | undefined {
 }
 
 function displayName(link: Session, jid: string, pushName?: string): string {
-  const known = link.names.get(jid) || "";
+  const phone = link.phones.get(jid) || phoneFromJid(jid);
+  const known = link.names.get(jid) || (phone ? link.names.get(phone) || "" : "");
   if (jid.endsWith("@g.us")) return known.slice(0, 80);
   const raw = (known || pushName || "").trim();
   if (!raw || raw === "Contacto") return "";
