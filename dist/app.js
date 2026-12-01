@@ -616,7 +616,10 @@
       const payload=event.data?.payload||{},job=payload.job,key=job?.id;
       const inferenceUnavailable=inferenceFailures.has((payload.error||job?.error)?.code);
       if(key){
-        const absence=absenceLines[key.charCodeAt(key.length-1)%absenceLines.length];
+        const code=(payload.error||job?.error)?.code;
+        const quota=code==="llm_provider_quota"||code==="llm_rate_limit";
+        const en=M.me?.locale==="en";
+        const absence=quota?(en?"can't reply: that model account is out of quota.":"no puede responder: la cuenta de ese modelo se quedó sin cuota."):absenceLines[key.charCodeAt(key.length-1)%absenceLines.length];
         if(type==="agent.job_started")trackAgentJob(key,id,job.agentId);
         if(type==="agent.job_progress"){
           if(payload.retrying && inferenceUnavailable)trackAgentJob(key,id,job.agentId,absence);

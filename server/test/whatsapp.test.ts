@@ -41,6 +41,8 @@ describe("comunicador de WhatsApp", () => {
     const received = inbound.json().message;
     expect(received.text).not.toMatch(/5555|ana@estudio/);
     expect(received.contactLabel).toBe("Ana Ruiz ···1234");
+    expect(received.name).toBe("Ana Ruiz");
+    expect(received.phone).toBe("");
     expect(received.card).toMatchObject({ type: "a2ui.card", surface: "whatsapp", direction: "in" });
 
     const cold = await seba.post(`/rooms/${roomId}/whatsapp/reply`, { contactKey: "no-existe-contacto", text: "hola" });
@@ -54,5 +56,14 @@ describe("comunicador de WhatsApp", () => {
     expect(listed.statusCode).toBe(200);
     expect(listed.json().messages).toHaveLength(2);
     expect(JSON.stringify(listed.json())).not.toContain("55551234");
+  });
+
+  it("empieza desconectado, sin código, hasta que alguien pulsa conectar", async () => {
+    const seba = t.as(await t.login("seba"));
+    const roomId = t.seed.rooms.tecnologia!;
+    const link = await seba.get(`/rooms/${roomId}/whatsapp/link`);
+    expect(link.statusCode).toBe(200);
+    expect(link.json()).toMatchObject({ status: "disconnected", saved: false });
+    expect(link.json().qr).toBeUndefined();
   });
 });

@@ -32,6 +32,7 @@
   const needsDecision = (step) => step.status === 'waiting' && (step.type === 'human_approval' || (step.type === 'tool_call' && step.approvalId));
 
   let ctx = null;
+  let waWatch = 0;
   let drawer = null;
   let panel = null;
   let panelRoom = null;
@@ -120,6 +121,7 @@
     if (!drawer.open) drawer.showModal();
     drawer.querySelector('#sf-heading').focus({ preventScroll: true });
     load();
+    armWhatsappWatch();
   }
 
   function close() {
@@ -127,6 +129,8 @@
   }
 
   function onClosed() {
+    clearInterval(waWatch);
+    waWatch = 0;
     document.querySelectorAll('.rm-item').forEach((button) => button.setAttribute('aria-expanded', 'false'));
     panel = null;
     view = {};
@@ -1105,36 +1109,121 @@
     }
   }
 
+  function waText(key, es, en) {
+    const value = tx(key);
+    if (value !== key) return value;
+    return document.documentElement.lang === 'en' ? en : es;
+  }
+
+  function waStamp(link, messages) {
+    const known = messages.reduce((count, message) => count + (message.phone ? 1 : 0) + (message.name ? 1 : 0), 0);
+    return `${link.status || 'disconnected'}:${link.code || ''}:${messages.length}:${messages.at(-1)?.id || ''}:${known}`;
+  }
+
+  function waWhen(iso) {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+
   async function renderWhatsapp(body, alive) {
     if (!ctx.live) {
       body.innerHTML = notice(tx('nav.whatsapp'), offlineText, 'messages-square');
       return;
     }
-    const data = await ctx.api.api.get(`/rooms/${room().id}/whatsapp`);
+    const [link, data] = await Promise.all([
+      ctx.api.api.get(`/rooms/${room().id}/whatsapp/link`),
+      ctx.api.api.get(`/rooms/${room().id}/whatsapp`)
+    ]);
     if (!alive()) return;
     const messages = data.messages || [];
-    const contacts = [];
-    for (const message of messages) if (message.direction === 'in' && !contacts.some((item) => item.contactKey === message.contactKey)) contacts.push(message);
-    body.innerHTML = `<p class="sf-muted" data-focus>${esc(tx('wa.intro'))}</p>
-      <form class="sf-form" data-sf-form="wa-in"><h3>${esc(tx('wa.simulate'))}</h3>
-        <label class="sf-field"><span>${esc(tx('wa.from'))}</span><input name="from" required maxlength="24" placeholder="+54 11 5555 1234"></label>
-        <label class="sf-field"><span>${esc(tx('wa.name'))}</span><input name="name" maxlength="80" placeholder="Ana"></label>
-        <label class="sf-field"><span>${esc(tx('wa.text'))}</span><textarea name="text" required rows="3" maxlength="2000"></textarea></label>
-        <button class="sf-btn sf-primary" type="submit">${esc(tx('wa.receive'))}</button>
-      </form>
-      <ul class="sf-rows">${messages.map((message) => `<li class="sf-card"><strong>${esc(message.contactLabel)}</strong> <small>${esc(tx(message.direction === 'in' ? 'wa.in' : 'wa.out'))}</small><p>${esc(message.text)}</p></li>`).join('') || `<li class="sf-muted">${esc(tx('wa.empty'))}</li>`}</ul>
-      ${contacts.length ? `<form class="sf-form" data-sf-form="wa-reply"><label class="sf-field"><span>${esc(tx('wa.replyTo'))}</span><select name="contactKey">${contacts.map((message) => `<option value="${esc(message.contactKey)}">${esc(message.contactLabel)}</option>`).join('')}</select></label><label class="sf-field"><span>${esc(tx('wa.reply'))}</span><textarea name="text" required rows="2" maxlength="1000"></textarea></label><button class="sf-btn" type="submit">${esc(tx('wa.send'))}</button></form>` : ''}`;
+    const threads = new Map();
+    for (const message of messages) {
+      const current = threads.get(message.contactKey) || { key: message.contactKey, name: '', phone: '', messages: [] };
+      current.messages.push(message);
+      if (message.name) current.name = message.name;
+      if (message.phone) current.phone = message.phone;
+      threads.set(message.contactKey, current);
+    }
+    const conversations = [...threads.values()].sort((a, b) => String(a.messages.at(-1)?.createdAt || '').localeCompare(String(b.messages.at(-1)?.createdAt || '')) * -1);
+    const narrow = window.matchMedia('(max-width: 800px)').matches;
+    const selectedKey = threads.has(view.waContact) ? view.waContact : (narrow ? '' : conversations[0]?.key || '');
+    if (selectedKey) view.waContact = selectedKey;
+    const selected = selectedKey ? threads.get(selectedKey) : null;
+    const status = link.status || 'disconnected';
+    const stamp = waStamp(link, messages);
+    const statusText = tx(status === 'connected' ? 'wa.connected' : status === 'starting' ? 'wa.starting' : 'wa.disconnected');
+    const unnamed = waText('wa.unnamed', 'Sin nombre', 'No name');
+    const noNumber = waText('wa.noNumber', 'Sin número', 'No number');
+    const pairForm = status === 'connected' ? '' : `<form class="sf-form" data-sf-form="wa-pair"><label class="sf-field"><span>${esc(tx('wa.phone'))}</span><input name="phone" required inputmode="tel" maxlength="20" placeholder="34600000000" autocomplete="tel"></label><button class="sf-btn sf-primary" type="submit">${esc(tx('wa.pair'))}</button></form>${link.code ? `<p class="wa-code">${esc(link.code)}</p><p class="sf-muted">${esc(tx('wa.pairHelp'))}</p>` : ''}`;
+    const list = conversations.map((conversation) => {
+      const last = conversation.messages.at(-1);
+      const name = conversation.name || unnamed;
+      const phone = conversation.phone ? `+${conversation.phone}` : noNumber;
+      return `<button type="button" class="wa-item" data-sf="wa-open" data-id="${esc(conversation.key)}" aria-current="${conversation.key === selectedKey}">
+        <span class="wa-top"><strong>${esc(name)}</strong><small>${esc(waWhen(last?.createdAt))}</small></span>
+        <small>${esc(phone)}</small>
+        <span class="wa-preview">${esc(last?.text || '')}</span>
+      </button>`;
+    }).join('') || `<p class="sf-muted">${esc(tx('wa.empty'))}</p>`;
+    const canAnswer = Boolean(selected?.messages.some((message) => message.direction === 'in'));
+    const replyForm = canAnswer ? `<form class="sf-form" data-sf-form="wa-reply"><input type="hidden" name="contactKey" value="${esc(selected.key)}"><label class="sf-field"><span>${esc(tx('wa.reply'))}</span><textarea name="text" required rows="2" maxlength="1000"></textarea></label><button class="sf-btn sf-primary" type="submit">${esc(tx('wa.send'))}</button></form>` : '';
+    const thread = selected ? `<header class="wa-thread-head"><button type="button" class="sf-btn wa-back" data-sf="wa-back">${esc(waText('wa.back', 'Volver', 'Back'))}</button><strong>${esc(selected.name || unnamed)}</strong><span>${esc(selected.phone ? `+${selected.phone}` : noNumber)}</span></header><div class="wa-bubbles">${selected.messages.map((message) => `<div class="wa-bubble ${message.direction === 'in' ? 'in' : 'out'}">${esc(message.text)}<time>${esc(waWhen(message.createdAt))}</time></div>`).join('')}</div>${replyForm}` : `<p class="sf-muted wa-empty">${esc(waText('wa.choose', 'Elige una conversación.', 'Choose a conversation.'))}</p>`;
+    const person = selected ? `<aside class="wa-person"><strong>${esc(selected.name || unnamed)}</strong><span>${esc(selected.phone ? `+${selected.phone}` : noNumber)}</span></aside>` : '<aside class="wa-person"></aside>';
+    body.innerHTML = `<p class="sf-muted" data-focus data-wa-stamp="${esc(stamp)}">${esc(link.detail || statusText)}</p>
+      ${pairForm}
+      <div class="sf-actions">${status === 'connected' ? `<button type="button" class="sf-btn" data-sf="wa-disconnect">${esc(tx('wa.disconnect'))}</button>` : ''}</div>
+      <div class="wa-inbox"${selected ? ' data-open="true"' : ''}>
+        <div class="wa-list" aria-label="${esc(waText('wa.conversations', 'Conversaciones', 'Conversations'))}">${list}</div>
+        <section class="wa-chat">${thread}</section>
+        ${person}
+      </div>`;
+    const bubbles = body.querySelector('.wa-bubbles');
+    if (bubbles) bubbles.scrollTop = bubbles.scrollHeight;
+  }
+
+  function armWhatsappWatch() {
+    clearInterval(waWatch);
+    waWatch = 0;
+    if (panel !== 'whatsapp') return;
+    waWatch = setInterval(async () => {
+      if (panel !== 'whatsapp' || !drawer?.open || !ctx?.live) return;
+      const drafting = drawer.querySelector('[data-sf-form="wa-reply"], [data-sf-form="wa-pair"]');
+      if (drafting && drafting.contains(document.activeElement)) return;
+      const current = drawer.querySelector('[data-wa-stamp]')?.dataset.waStamp;
+      try {
+        const [link, data] = await Promise.all([
+          ctx.api.api.get(`/rooms/${room().id}/whatsapp/link`),
+          ctx.api.api.get(`/rooms/${room().id}/whatsapp`)
+        ]);
+        const messages = data.messages || [];
+        const stamp = waStamp(link, messages);
+        if (stamp !== current) load();
+      } catch { /* el siguiente ciclo reintenta */ }
+    }, 3000);
   }
 
   async function saveWhatsapp(form, kind) {
     const data = new FormData(form);
-    const path = kind === 'in' ? 'inbound' : 'reply';
-    const body = kind === 'in'
-      ? { from: String(data.get('from') || ''), name: String(data.get('name') || ''), text: String(data.get('text') || '') }
-      : { contactKey: String(data.get('contactKey') || ''), text: String(data.get('text') || '') };
+    const path = kind === 'in' ? 'inbound' : kind === 'pair' ? 'pair' : 'reply';
+    const text = String(data.get('text') || '');
+    const keys = kind === 'reply' ? data.getAll('contactKey').map(String).filter(Boolean) : [];
+    if (kind === 'reply' && !keys.length) {
+      ctx.toast(tx('wa.replyTo'));
+      return;
+    }
+    const body = kind === 'pair'
+      ? { phone: String(data.get('phone') || '') }
+      : kind === 'in'
+        ? { from: String(data.get('from') || ''), name: String(data.get('name') || ''), text }
+        : null;
     try {
-      await ctx.api.api.post(`/rooms/${room().id}/whatsapp/${path}`, body);
-      ctx.toast(tx(kind === 'in' ? 'wa.received' : 'wa.sent'));
+      if (kind === 'reply') {
+        for (const contactKey of keys) await ctx.api.api.post(`/rooms/${room().id}/whatsapp/reply`, { contactKey, text });
+      } else {
+        await ctx.api.api.post(`/rooms/${room().id}/whatsapp/${path}`, body);
+      }
+      if (kind !== 'pair') ctx.toast(tx(kind === 'in' ? 'wa.received' : 'wa.sent'));
       load();
     } catch (error) {
       ctx.toast(error.message || tx('wa.empty'));
@@ -1203,6 +1292,18 @@
         case 'k-remove': button.closest('.sf-knowledge').remove(); break;
         case 'drive-folder': view.folder = button.dataset.has ? button.dataset.id : null; await load(); break;
         case 'local-open': { const m = r.messages.find((x) => x.id === button.dataset.id); if (m?.attachment) ctx.openLocalFile(m.attachment); break; }
+        case 'wa-open': view.waContact = button.dataset.id; await load(); break;
+        case 'wa-back': view.waContact = ''; await load(); break;
+        case 'wa-connect': {
+          const done = await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/whatsapp/connect`, {}));
+          if (done !== undefined) load();
+          break;
+        }
+        case 'wa-disconnect': {
+          const done = await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/whatsapp/disconnect`, {}));
+          if (done !== undefined) { ctx.toast(tx('wa.disconnected')); load(); }
+          break;
+        }
         case 'mc-ptt': break;
         default:
           if (action.startsWith('drive-')) driveAction(action, button);
@@ -1231,6 +1332,7 @@
       if (form.dataset.sfForm === 'schedule') saveSchedule(form);
       if (form.dataset.sfForm === 'wa-in') saveWhatsapp(form, 'in');
       if (form.dataset.sfForm === 'wa-reply') saveWhatsapp(form, 'reply');
+      if (form.dataset.sfForm === 'wa-pair') saveWhatsapp(form, 'pair');
     });
     drawer.addEventListener('input', (event) => {
       const form = event.target.closest('[data-sf-form="schedule"]');

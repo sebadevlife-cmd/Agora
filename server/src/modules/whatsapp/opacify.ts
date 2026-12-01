@@ -17,6 +17,13 @@ export function contactKey(phone: string): string {
   return createHash("sha256").update(digits).digest("hex").slice(0, 24);
 }
 
+/** Dígitos de un JID de WhatsApp, si el identificador es un teléfono. */
+export function phoneFromJid(jid: string): string {
+  if (!jid.endsWith("@s.whatsapp.net")) return "";
+  const digits = jid.split("@")[0]?.split(":")[0] ?? "";
+  return /^\d{8,15}$/.test(digits) ? digits : "";
+}
+
 export function contactLabel(name: string, phone: string): string {
   const digits = phone.replace(/\D/g, "");
   const tail = digits.slice(-4);

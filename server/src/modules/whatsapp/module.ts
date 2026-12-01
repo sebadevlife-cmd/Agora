@@ -9,8 +9,9 @@ const inboundBody = z.object({
   name: z.string().trim().max(80).optional(),
   text: z.string().trim().min(1).max(2000)
 });
+const pairBody = z.object({ phone: z.string().trim().min(8).max(20) });
 const replyBody = z.object({
-  contactKey: z.string().trim().min(8).max(64),
+  contactKey: z.string().trim().min(8).max(128),
   text: z.string().trim().min(1).max(1000)
 });
 
@@ -18,9 +19,27 @@ export default defineModule({
   name: "whatsapp",
   order: 120,
   async routes(api, { db }) {
+    void service.resumeSaved(db);
     api.get("/rooms/:roomId/whatsapp", async (request) => {
       const { roomId } = roomParams.parse(request.params);
       return { messages: await service.listMessages(db, actorOf(request), roomId) };
+    });
+    api.get("/rooms/:roomId/whatsapp/link", async (request) => {
+      const { roomId } = roomParams.parse(request.params);
+      return service.linkStatus(db, actorOf(request), roomId);
+    });
+    api.post("/rooms/:roomId/whatsapp/connect", async (request) => {
+      const { roomId } = roomParams.parse(request.params);
+      return service.startLink(db, actorOf(request), roomId);
+    });
+    api.post("/rooms/:roomId/whatsapp/pair", async (request) => {
+      const { roomId } = roomParams.parse(request.params);
+      const body = pairBody.parse(request.body);
+      return service.pairLink(db, actorOf(request), roomId, body.phone);
+    });
+    api.post("/rooms/:roomId/whatsapp/disconnect", async (request) => {
+      const { roomId } = roomParams.parse(request.params);
+      return service.stopLink(db, actorOf(request), roomId);
     });
     api.post("/rooms/:roomId/whatsapp/inbound", async (request, reply) => {
       const { roomId } = roomParams.parse(request.params);
