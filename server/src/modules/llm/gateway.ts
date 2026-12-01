@@ -195,7 +195,7 @@ function modelFit(info: OrgModel, task: TaskType, preferred: boolean): number {
 async function automaticCandidates(runtime: Runtime, res: Resolution, needs: ModelNeeds, task: TaskType) {
   const groups = await Promise.all(res.conns.filter(conn => !connectionRestriction(conn, needs)).map(async conn => {
     const inventory = await connectionInventory(runtime, conn);
-    return inventory.models.flatMap(found => {
+    const ranked = inventory.models.flatMap(found => {
       const known = findModel(res.catalog, conn.kind, found.id);
       const isCustom = known.source === "override" || known.source === "custom" && res.catalog.includes(known);
       const embedding = found.capabilities?.embeddings || guessModel(conn.kind, found.id).type === "embedding";
@@ -212,7 +212,11 @@ async function automaticCandidates(runtime: Runtime, res: Resolution, needs: Mod
           (needs.json && !info.capabilities.json) || (needs.budget?.hard && !free)) return [];
       const candidate: ConnectedCandidate = { type: "conn", ref: `${conn.id}/${found.id}`, conn, model: found.id, info, free };
       return [{ candidate, score: modelFit(info, task, found.id === (conn.defaults.model ?? getKind(conn.kind)?.defaultModel)) }];
-    }).sort((a, b) => b.score - a.score || a.candidate.model.localeCompare(b.candidate.model)).slice(0, 3);
+    }).sort((a, b) => b.score - a.score || a.candidate.model.localeCompare(b.candidate.model));
+    const primary = ranked.slice(0, 3);
+    const spare = ranked.filter((item) => /gemma|flash-latest|flash-8b|2\.0-flash/i.test(item.candidate.model)
+      && !primary.some((picked) => picked.candidate.ref === item.candidate.ref)).slice(0, 2);
+    return [...primary, ...spare];
   }));
   return groups.flat().sort((a, b) => b.score - a.score).map(({ candidate }) => candidate);
 }
@@ -427,9 +431,9 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
         model: candidate.model, status: "error", errorKind: error.kind, inputTokens: 0, outputTokens: 0, latencyMs, costUsd: 0,
         fallbackIndex: index, pseudonymized: usePii
       });
-      runtime.log.warn({ provider: info.id, model: candidate.model, kind: error.kind }, "El proveedor de modelos falló; probamos el siguiente.");
+      runtime.log.warn({ provider: info.id, model: candidate.model, kind: error.kind, detail: error.detail.slice(0, 180) }, "El proveedor de modelos falló; probamos el siguiente.");
       lastError = error;
-      if (candidate.type === "conn" && ["auth", "provider_quota"].includes(error.kind)) failedConnections.add(info.id);
+      if (candidate.type === "conn" && error.kind === "auth") failedConnections.add(info.id);
       if (error.retryable) lastRetryable = error;
     }
   }

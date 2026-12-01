@@ -9,6 +9,9 @@ node_modules/
 # Server build output
 server/dist/
 
+# Sesión de WhatsApp vinculado. No se versiona.
+server/.data/wa-auth/
+
 # Coverage
 coverage/
 *.lcov

@@ -347,6 +347,9 @@ describe("Gemini (nativo)", () => {
     const limited = await failure(adapterFor("gemini").chat(c(), { model: "m", messages: [{ role: "user", content: "x" }] }));
     expect(limited).toMatchObject({ kind: "rate_limit" });
     expect(limited.retryAfterMs).toBe(12_000);
+    server.handle((req, res) => json(res, 429, { error: { message: "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits." } }));
+    const spent = await failure(adapterFor("gemini").chat(c(), { model: "m", messages: [{ role: "user", content: "x" }] }));
+    expect(spent).toMatchObject({ kind: "provider_quota", retryable: false, statusCode: 422 });
   });
 });
 
