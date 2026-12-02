@@ -1,5 +1,7 @@
+import { resolve } from "node:path";
 import { buildApp } from "./app.ts";
-import { loadConfig, loadDotEnv } from "./lib/config.ts";
+import { startLogicalBackups } from "./lib/backup.ts";
+import { loadConfig, loadDotEnv, serverRoot } from "./lib/config.ts";
 import { createDb } from "./lib/db.ts";
 import { migrate } from "./lib/migrate.ts";
 
@@ -17,6 +19,12 @@ if (config.env !== "production") {
 }
 
 const app = await buildApp({ config, db });
+const backups = startLogicalBackups(db, {
+  directory: resolve(serverRoot, ".data/backups"),
+  intervalMs: Number(process.env.BACKUP_INTERVAL_MS),
+  disabled: process.env.BACKUP_DISABLED === "1",
+  log: (line) => app.log.info(line)
+});
 if (!config.databaseUrl) app.log.info(`Sin DATABASE_URL: usando PGlite en ${config.pgliteDir}`);
 if (factorySpecialists) app.log.info(`Especialistas de AI Factory listos: ${factorySpecialists}.`);
 if (config.env !== "production") {
@@ -31,6 +39,7 @@ async function shutdown(signal: string) {
   stopping = true;
   app.log.info(`${signal} recibido, cerrando la API.`);
   await app.close();
+  await backups.stop();
   await db.close();
   process.exit(0);
 }
@@ -41,6 +50,7 @@ try {
   await app.listen({ host: config.host, port: config.port });
 } catch (error) {
   app.log.error(error);
+  await backups.stop();
   await db.close();
   process.exit(1);
 }

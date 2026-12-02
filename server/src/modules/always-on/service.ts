@@ -6,6 +6,7 @@ import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
+import { agentWakes } from "../desk/ownership.ts";
 import { registerContextProvider } from "../agents/context.ts";
 import { runAgent } from "../agents/runtime.ts";
 import { registerJobHandler, type JobRow } from "../jobs/queue.ts";
@@ -28,6 +29,7 @@ export function memoryPath(path: string): string {
 }
 
 const STALL = /usé \d+ herramientas|no alcancé a dejar la conclusión|no pude dejar una respuesta escrita|enseguida|en un rato|te (lo )?comparto|en un momento te comparto|ya vuelvo|manos a la obra|seguimos en contacto|seguimos coordinados|avanzamos con el desarrollo/i;
+const PAUSE_QUIET = "500 seconds";
 const SENTINEL_CAP = 3;
 
 /** Un mensaje que promete seguir o admite que no cerró. */
@@ -357,10 +359,8 @@ export function splitBuildTasks(text: string): { backend: string[]; frontend: st
     const back = BACK.test(folded);
     if (front && !back) frontend.push(line);
     else if (back && !front) backend.push(line);
-    else {
-      backend.push(line);
-      frontend.push(line);
-    }
+    // Una tarea que no es de interfaz ni de servidor se queda con quien la escribió.
+    // Repartirla a los dos hacía que un relevamiento se contara como construcción.
   }
   return { backend, frontend };
 }
@@ -449,21 +449,51 @@ function reportStatus(text: string): "bloqueado" | "listo" | "en curso" | null {
   return null;
 }
 
+const MINUTE_LABEL = /(?:^|\s)(?:tarea|avance|acci[oó]n|decisi[oó]n|acuerdo)\s*:\s*/i;
+
+/** Saca minutas citadas para que un avance no vuelva a publicar Tarea:/Avance: adentro. */
+function statusNote(text: string): string {
+  return text
+    .replace(new RegExp(MINUTE_LABEL.source, "gi"), " ")
+    .replace(/\s+[-—–]\s+(?:pendiente|en curso|en revision|listo|hecho|bloqueado|bloqueada)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[a-z0-9.-]+\s+[-—–]\s+/i, "")
+    .slice(0, 160);
+}
+
+function taskBody(line: string): string {
+  return line.replace(/^tarea\s*:\s*/i, "").replace(/\s+[-—–]\s+(pendiente|en curso|listo|hecho|bloqueado|bloqueada)\b.*$/i, "").trim();
+}
+
+function lineStatus(line: string): ReturnType<typeof reportStatus> {
+  const hit = line.match(/\s+[-—–]\s+(pendiente|en curso|listo|hecho|bloqueado|bloqueada)\b/i);
+  return hit ? reportStatus(hit[1]!) : null;
+}
+
 /** Cruza cada tarea del plan con un reporte del chat y devuelve las líneas que hay que publicar. */
 export function planUpdates(taskLines: string[], reports: { slug: string; text: string }[]): string[] {
   const updates: string[] = [];
+  const seen = new Set<string>();
   for (const line of taskLines) {
     if (!/^tarea\s*:/i.test(line.trim())) continue;
-    const body = line.replace(/^tarea\s*:\s*/i, "").replace(/\s+[-—–]\s+(pendiente|en curso|listo|hecho|bloqueado|bloqueada)\b.*$/i, "").trim();
+    const body = taskBody(line);
+    const key = topicalWords(body).join(" ");
+    if (!body || seen.has(key)) continue;
     const words = topicalWords(body);
     const report = reports.find((item) => {
-      const shared = words.filter((word) => topicalWords(item.text).includes(word));
+      const note = statusNote(item.text);
+      const shared = words.filter((word) => topicalWords(note).includes(word));
       return shared.length >= 2;
     });
     const status = report ? reportStatus(report.text) : null;
     if (!report || !status) continue;
+    const already = taskLines.some((item) => /^tarea\s*:/i.test(item.trim()) && taskBody(item) === body && lineStatus(item) === status);
+    if (already) continue;
+    seen.add(key);
+    const note = statusNote(report.text);
     updates.push(`Tarea: ${body} — ${status}`);
-    updates.push(`Avance: ${report.slug} — ${report.text.replace(/\s+/g, " ").trim().slice(0, 160)}`);
+    if (note && !MINUTE_LABEL.test(note)) updates.push(`Avance: ${report.slug} — ${note}`);
   }
   return updates;
 }
@@ -493,7 +523,7 @@ export async function watchCoordination(runtime: Runtime, now = new Date()): Pro
     [now]
   );
   let watched = 0;
-  const bucket = Math.floor(now.getTime() / 300_000);
+  const bucket = Math.floor(now.getTime() / 150_000);
   for (const room of rooms) {
     const recent = await runtime.db.query<{ id: string; text: string; slug: string; agent_id: string; created_at: Date }>(
       `SELECT m.id, m.text, a.slug, a.id AS agent_id, m.created_at
@@ -503,6 +533,33 @@ export async function watchCoordination(runtime: Runtime, now = new Date()): Pro
         ORDER BY m.created_at DESC LIMIT 12`,
       [room.room_id, now]
     );
+    const owned = await agentWakes(runtime.db, room.room_id);
+    if (owned.length) {
+      for (const wake of owned) {
+        const [busy] = await runtime.db.query(
+          `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running', 'waiting')`,
+          [room.room_id, wake.agentId, BUSY]
+        );
+        if (busy) continue;
+        const [prior] = await runtime.db.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM agent_inbox
+            WHERE room_id = $1 AND agent_id = $2 AND summary = 'Tu tarea' AND created_at >= $3::timestamptz - interval '2 hours'`,
+          [room.room_id, wake.agentId, now]
+        );
+        if ((prior?.n ?? 0) >= 6) continue;
+        const actor: Actor = { orgId: room.org_id, principal: { type: "agent", id: wake.agentId } };
+        const saved = await enqueueInbox(runtime.db, actor, room.room_id, wake.agentId, {
+          source: "schedule",
+          summary: "Tu tarea",
+          detail: `Tu tarea activa es «${wake.title}». Seguí solo esa hasta dejarla en verde o bloqueada. No tomes una tarea de otra skill ni marques listo sin evidencia. Si hace falta otra skill, escribí «Parte:» con esa parte concreta y, después de una barra, «${wake.title}». No escribas «lo que falta».`,
+          idempotencyKey: `desk:${wake.agentId}:${bucket}`
+        });
+        if (saved.created) watched += 1;
+      }
+      continue;
+    }
+    const [deskRow] = await runtime.db.query("SELECT 1 FROM desk_task WHERE room_id = $1 LIMIT 1", [room.room_id]);
+    if (deskRow) continue;
     const lines = recent.flatMap((row) => row.text.split("\n"));
     if (!planNeedsWatch(lines)) continue;
     const [plan] = await runtime.db.query<{ id: string; text: string; slug: string; agent_id: string; created_at: Date }>(
@@ -625,22 +682,25 @@ export interface PauseWake {
 }
 
 export interface PauseDecision {
-  decision: "wake" | "sleep";
+  decision: "wake" | "ask" | "sleep";
   reason: string;
   wakes: PauseWake[];
 }
 
 const PAUSE_CRITERIA = [
-  "Despertá a un agente solo si tiene un paso concreto sin hacer:",
+  "Si un paso, un envío o una promesa no tiene un mensaje posterior que lo confirme, la decisión es ask. No des por hecho que «avanzo con el envío» ya lo hizo.",
+  "En ask nombrá a quien prometió el paso. La instrucción es la pregunta: si ya está hecho, que cierre en silencio y no escriba en la sala.",
+  "Usá wake solo cuando el paso falta y hay que hacerlo ya, no para preguntar.",
+  "Despertá así si:",
   "1. Una persona preguntó o pidió algo y nadie contestó después.",
-  "2. Un agente prometió un resultado (voy a, en un momento, quedó armando, apenas termine, traigo el resultado) y no lo trajo.",
-  "3. Hay una tarea pendiente o en curso y quien la tiene no dejó un avance.",
-  "4. Hubo un sí para arrancar y no quedaron líneas «Tarea:» ni un flujo en curso.",
-  "5. El último mensaje asigna un paso a un agente y ese agente no contestó.",
+  "2. Hay una tarea pendiente y quien la tiene no dejó un avance.",
+  "3. Hubo un sí para arrancar y no quedaron líneas «Tarea:» ni un flujo en curso.",
+  "4. El último mensaje asigna un paso a un agente y ese agente no contestó.",
   "Dejá la sala dormida si:",
   "1. El último mensaje cierra el tema, o solo espera un sí de una persona (marca, publicar, gastar, merge).",
-  "2. No hay pregunta abierta, ni tarea abierta, ni promesa sin cumplir.",
-  "3. Despertar sería repetir el diagnóstico o saludar.",
+  "2. El resultado ya quedó escrito después de la promesa.",
+  "3. No hay pregunta abierta, ni tarea abierta, ni promesa sin confirmar.",
+  "4. Despertar sería repetir el diagnóstico o saludar.",
   "Como mucho dos agentes. La instrucción dice el paso, no un resumen del chat."
 ].join("\n");
 
@@ -664,8 +724,9 @@ export function parsePauseDecision(text: string): PauseDecision {
         return name && instruction ? [{ name: name.slice(0, 80), instruction: instruction.slice(0, 700) }] : [];
       }).slice(0, 2)
       : [];
+    const decision = raw.decision === "wake" && wakes.length ? "wake" : raw.decision === "ask" && wakes.length ? "ask" : "sleep";
     return {
-      decision: raw.decision === "wake" && wakes.length ? "wake" : "sleep",
+      decision,
       reason: String(raw.reason ?? "").trim().slice(0, 400),
       wakes
     };
@@ -674,7 +735,22 @@ export function parsePauseDecision(text: string): PauseDecision {
   }
 }
 
-async function pauseContext(runtime: Runtime, orgId: string, roomId: string): Promise<string> {
+/** Separa el texto que se repite del tramo nuevo. Sin tramo nuevo no hace falta llamar al modelo. */
+export function pauseDelta(previous: string | undefined, sample: string): { unchanged: boolean; delta: string } {
+  if (previous === undefined) return { unchanged: false, delta: sample };
+  if (previous === sample) return { unchanged: true, delta: "" };
+  const prevLines = previous.split("\n");
+  const nextLines = sample.split("\n");
+  let shared = 0;
+  while (shared < prevLines.length && shared < nextLines.length && prevLines[shared] === nextLines[shared]) shared += 1;
+  const delta = nextLines.slice(shared).join("\n");
+  return { unchanged: delta.length === 0, delta };
+}
+
+const pauseSamples = new Map<string, string>();
+const PAUSE_SPLIT = "\n---muestra---\n";
+
+async function pauseParts(runtime: Runtime, orgId: string, roomId: string): Promise<{ stable: string; sample: string }> {
   const rows = await runtime.db.query<{ author_type: "human" | "agent"; author_id: string; text: string }>(
     "SELECT author_type, author_id, text FROM message WHERE room_id = $1 ORDER BY created_at DESC LIMIT 10",
     [roomId]
@@ -702,12 +778,26 @@ async function pauseContext(runtime: Runtime, orgId: string, roomId: string): Pr
   );
   const soul = (await getSoulContext(runtime.db, { orgId, roomId })).slice(0, 1800);
   const pieceText = pieces.map((piece) => `- ${piece.title} (${piece.type}) ${piece.content}`).join("\n").slice(0, 1800);
-  return [
-    `Agentes de la sala: ${agents.map((agent) => `${agent.name} [${agent.slug}] ${agent.role}`).join("; ") || "ninguno"}`,
-    soul ? `Soul:\n${soul}` : "Soul: vacío",
-    pieceText ? `Proyecto y piezas:\n${pieceText}` : "Proyecto y piezas: vacío",
-    `Últimos mensajes:\n${chat || "Sin mensajes."}`
-  ].join("\n\n");
+  return {
+    stable: [
+      `Agentes de la sala: ${agents.map((agent) => `${agent.name} [${agent.slug}] ${agent.role}`).join("; ") || "ninguno"}`,
+      soul ? `Soul:\n${soul}` : "Soul: vacío",
+      pieceText ? `Proyecto y piezas:\n${pieceText}` : "Proyecto y piezas: vacío"
+    ].join("\n\n"),
+    sample: chat || "Sin mensajes."
+  };
+}
+
+/** Prefiere conexiones cuya última prueba respondió. Si ninguna tiene prueba, deja la cadena como está. */
+async function reachableRefs(runtime: Runtime, orgId: string, refs: string[]): Promise<string[]> {
+  const rows = await runtime.db.query<{ id: string }>(
+    `SELECT id FROM llm_provider WHERE org_id = $1 AND enabled AND coalesce(last_test->>'ok', '') = 'true'`,
+    [orgId]
+  );
+  if (!rows.length) return refs;
+  const healthy = new Set(rows.map((row) => row.id));
+  const preferred = refs.filter((ref) => healthy.has(ref.split("/")[0] ?? ""));
+  return preferred.length ? preferred : refs;
 }
 
 async function decidePause(runtime: Runtime, orgId: string, roomId: string, context: string): Promise<PauseDecision> {
@@ -715,22 +805,26 @@ async function decidePause(runtime: Runtime, orgId: string, roomId: string, cont
   const chain = selectChain(routing, {
     taskType: "general", configModelInherited: true, envDefault: runtime.env.defaultModel
   });
+  const refs = await reachableRefs(runtime, orgId, chain.refs);
+  const splitAt = context.indexOf(PAUSE_SPLIT);
+  const stable = splitAt >= 0 ? context.slice(0, splitAt) : "";
+  const delta = splitAt >= 0 ? context.slice(splitAt + PAUSE_SPLIT.length) : context;
   const result = await complete(runtime, {
-    orgId, roomId, taskType: "general", refs: chain.refs, routing,
+    orgId, roomId, taskType: "general", refs, routing,
     request: {
       temperature: 0.1,
       maxTokens: 500,
       responseFormat: { type: "json" },
-      system: `${PAUSE_CRITERIA}\n\nRespondé solo JSON: {"decision":"wake"|"sleep","reason":"...","wakes":[{"name":"slug o nombre","instruction":"el paso"}]}`,
-      messages: [{ role: "user", content: context }]
+      system: `${PAUSE_CRITERIA}\n\n${stable}\n\nRespondé solo JSON: {"decision":"wake"|"ask"|"sleep","reason":"...","wakes":[{"name":"slug o nombre","instruction":"el paso"}]}`,
+      messages: [{ role: "user", content: delta || "Sin mensajes nuevos." }]
     }
   });
   return parsePauseDecision(result.response.text);
 }
 
 /**
- * Tres minutos después del último mensaje, una sola vez por pausa, un modelo
- * lee la sala y decide si despierta a alguien o la deja dormida.
+ * Quinientos segundos después del último mensaje, una sola vez por pausa, un modelo
+ * lee solo lo que cambió desde la muestra anterior. Si no cambió, no lo llama.
  */
 export async function watchPause(
   runtime: Runtime,
@@ -745,7 +839,7 @@ export async function watchPause(
         WHERE m.created_at >= $1::timestamptz - interval '6 hours'
         ORDER BY m.room_id, m.created_at DESC
      ) latest
-     WHERE created_at <= $1::timestamptz - interval '3 minutes'
+     WHERE created_at <= $1::timestamptz - interval '${PAUSE_QUIET}'
        AND NOT EXISTS (
          SELECT 1 FROM agent_inbox i
           WHERE i.org_id = latest.org_id AND i.idempotency_key = 'pausa:' || latest.id::text
@@ -767,7 +861,12 @@ export async function watchPause(
     if (!host) continue;
     let decision: PauseDecision;
     try {
-      decision = await decide(runtime, room.org_id, room.room_id, await pauseContext(runtime, room.org_id, room.room_id));
+      const parts = await pauseParts(runtime, room.org_id, room.room_id);
+      const diff = pauseDelta(pauseSamples.get(room.room_id), parts.sample);
+      decision = diff.unchanged
+        ? { decision: "sleep", reason: "sin cambios en la muestra", wakes: [] }
+        : await decide(runtime, room.org_id, room.room_id, `${parts.stable}${PAUSE_SPLIT}${diff.delta}`);
+      pauseSamples.set(room.room_id, parts.sample);
     } catch (error) {
       runtime.log.warn?.({ err: error, roomId: room.room_id }, "El centinela de pausa no pudo consultar al modelo");
       continue;
@@ -777,11 +876,14 @@ export async function watchPause(
        VALUES ($1, $2, $3, $4, 'schedule', 'Pausa revisada', $5, $6, 'done', 'agent', $4)
        ON CONFLICT (org_id, idempotency_key) DO NOTHING
        RETURNING id`,
-      [newId(), room.org_id, room.room_id, host.id, decision.reason.slice(0, 4000), key]
+      [newId(), room.org_id, room.room_id, host.id, `${decision.decision}\n${decision.reason}`.slice(0, 4000), key]
     );
     if (!marked.length) continue;
     watched += 1;
-    if (decision.decision !== "wake") continue;
+    if (decision.decision === "sleep") {
+      await publishPulse(runtime.db, room.org_id, room.room_id);
+      continue;
+    }
     const staff = await runtime.db.query<{ id: string; name: string; slug: string }>(
       `SELECT a.id, a.name, a.slug FROM room_membership m
          JOIN agent a ON a.id = m.principal_id AND a.archived_at IS NULL
@@ -798,24 +900,99 @@ export async function watchPause(
       );
       if (busy) continue;
       const actor: Actor = { orgId: room.org_id, principal: { type: "agent", id: agent.id } };
+      const detail = decision.decision === "ask"
+        ? [
+          "Revisión privada del centinela. No la cuentes en la sala.",
+          "Si el paso ya está hecho, cerrá con session.deliver silent.",
+          "Si no está hecho y la persona ya lo pidió, hacelo ahora y dejá solo el resultado.",
+          "Si falta un dato de la persona, session.deliver confirm con una sola pregunta.",
+          wake.instruction
+        ].join("\n")
+        : [`Motivo: ${decision.reason}`, wake.instruction, "Hacé ese paso y dejá el resultado. Si falta una tarea en la mesa, escribila como «Tarea: …»."].join("\n");
       await enqueueInbox(runtime.db, actor, room.room_id, agent.id, {
         source: "schedule",
         summary: "Centinela de pausa",
-        detail: [`Motivo: ${decision.reason}`, wake.instruction, "Hacé ese paso y dejá el resultado. Si falta una tarea en la mesa, escribila como «Tarea: …»."].join("\n"),
+        detail,
         idempotencyKey: `pausa:${room.id}:${agent.id}`
       });
     }
+    await publishPulse(runtime.db, room.org_id, room.room_id);
   }
   return watched;
 }
+
+export type PulseState = "active" | "asking" | "recent" | "paused" | "idle";
+
+/** Traduce colas, la última respuesta y la revisión de pausa al testigo de la sala. */
+export function pulseState(input: {
+  jobs: number;
+  asking: number;
+  decision: string;
+  reviewedAt: number | null;
+  lastMessageAt: number | null;
+  lastAgentAt?: number | null;
+  now?: number;
+}): PulseState {
+  const reviewed = input.reviewedAt ?? 0;
+  const last = input.lastMessageAt ?? 0;
+  const quiet = last <= reviewed + 2000;
+  if (input.asking > 0 && input.jobs <= input.asking) return "asking";
+  if (input.jobs > 0) return "active";
+  if (quiet && input.decision === "wake") return "asking";
+  if (quiet && reviewed) return "paused";
+  const agentAt = input.lastAgentAt ?? 0;
+  const now = input.now ?? 0;
+  if (agentAt && now >= agentAt && now - agentAt < 20_000) return "recent";
+  return "idle";
+}
+
+export async function roomPulse(q: Queryable, roomId: string): Promise<{ state: PulseState; at: string | null; agentAt: string | null }> {
+  const [row] = await q.query<{ jobs: number; asking: number; decision: string | null; reviewed_at: Date | null; last_message_at: Date | null; last_agent_at: Date | null }>(
+    `SELECT
+       (SELECT count(*)::int FROM job WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting')) AS jobs,
+       (SELECT count(*)::int FROM agent_inbox WHERE room_id = $1 AND status IN ('pending', 'claimed') AND summary = 'Centinela de pausa') AS asking,
+       (SELECT split_part(detail, chr(10), 1) FROM agent_inbox WHERE room_id = $1 AND summary = 'Pausa revisada' ORDER BY created_at DESC LIMIT 1) AS decision,
+       (SELECT created_at FROM agent_inbox WHERE room_id = $1 AND summary = 'Pausa revisada' ORDER BY created_at DESC LIMIT 1) AS reviewed_at,
+       (SELECT max(created_at) FROM message WHERE room_id = $1) AS last_message_at,
+       (SELECT max(created_at) FROM message WHERE room_id = $1 AND author_type = 'agent') AS last_agent_at`,
+    [roomId]
+  );
+  const reviewedAt = row?.reviewed_at ? new Date(row.reviewed_at).getTime() : null;
+  const agentAt = row?.last_agent_at ? new Date(row.last_agent_at).getTime() : null;
+  return {
+    state: pulseState({
+      jobs: Number(row?.jobs ?? 0),
+      asking: Number(row?.asking ?? 0),
+      decision: row?.decision ?? "",
+      reviewedAt,
+      lastMessageAt: row?.last_message_at ? new Date(row.last_message_at).getTime() : null,
+      lastAgentAt: agentAt,
+      now: Date.now()
+    }),
+    at: reviewedAt ? new Date(reviewedAt).toISOString() : null,
+    agentAt: agentAt ? new Date(agentAt).toISOString() : null
+  };
+}
+
+async function publishPulse(q: Queryable, orgId: string, roomId: string) {
+  await emit(q, {
+    orgId, roomId, type: "room.pulse", payload: await roomPulse(q, roomId), actor: { type: "system", id: null }
+  });
+}
+
+const SENTINEL_EVERY_MS = 150_000;
+let lastSentinelPass = 0;
 
 /** Temporizadores vencidos entran a la bandeja; cada agente tiene como mucho una sesión abierta. */
 export async function drainInbox(runtime: Runtime, now = new Date()): Promise<{ fired: number; claimed: number; rescued: number }> {
   const rescued = await rescueStalls(runtime, now);
   await handOffBuild(runtime, now);
-  await watchCoordination(runtime, now);
-  await watchAgreement(runtime, now);
   await watchPause(runtime, now);
+  if (now.getTime() - lastSentinelPass >= SENTINEL_EVERY_MS) {
+    lastSentinelPass = now.getTime();
+    await watchCoordination(runtime, now);
+    await watchAgreement(runtime, now);
+  }
   const fired = await fireTimers(runtime.db, now);
   const claimed = await claimInbox(runtime, now);
   return { fired, claimed, rescued };
@@ -890,6 +1067,7 @@ async function deliverWake(tx: Db, job: JobRow, inboxId: string, text: string) {
     orgId: job.org_id, roomId: job.room_id, type: AlwaysOnEvents.delivered,
     payload: { inboxId, agentId: job.agent_id, outcome, messageId }, actor: actor.principal
   });
+  if (job.room_id) await publishPulse(tx, job.org_id, job.room_id);
   return { outcome, messageId };
 }
 

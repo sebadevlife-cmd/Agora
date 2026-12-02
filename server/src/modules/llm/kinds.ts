@@ -19,6 +19,8 @@ export interface OpenAiQuirks {
   /** response_format json_schema; si no, json_object + instrucción en el system. */
   jsonSchema?: boolean;
   streamUsage?: boolean;
+  /** true: todo el chat va a /v1/responses. false: nunca. undefined: sólo Codex y GPT-6 Luna. */
+  responses?: boolean;
 }
 
 export interface ProviderKind {
@@ -59,7 +61,7 @@ const kinds: ProviderKind[] = [
   {
     kind: "gemini", displayName: "Google Gemini (AI Studio)", protocol: "gemini", locality: "cloud",
     defaultBaseUrl: "https://generativelanguage.googleapis.com", requiresKey: true, envPrefix: "GEMINI",
-    defaultModel: "gemini-4-hydrogen", defaultEmbeddingModel: "gemini-embedding-2",
+    defaultModel: "gemini-flash-latest", defaultEmbeddingModel: "gemini-embedding-2",
     docsUrl: "https://aistudio.google.com/docs/models", verified: VERIFIED
   },
   {

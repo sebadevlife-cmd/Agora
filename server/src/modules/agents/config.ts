@@ -119,7 +119,8 @@ export function templateFor(agent: { role: string }, templateKey: string | null)
 
 export const CORE_TOOL_IDS = [
   "artifact.read", "artifact.propose_revision", "room.post_message", "knowledge.search",
-  "memory.list", "memory.read", "memory.write", "timer.arm", "session.deliver"
+  "memory.list", "memory.read", "memory.write", "timer.arm", "session.deliver",
+  "drive.read_spreadsheet", "llm.ask_credential"
 ];
 
 export const DEFAULT_METHODOLOGY: Methodology = {
@@ -152,7 +153,7 @@ export function defaultConfig(agent: AgentRowLite, defaultModel: string): AgentC
     systemPrompt:
       `Sos ${agent.name}, especialista en ${agent.role || "tu área"}${agent.department ? ` del área de ${agent.department}` : ""} en Ágora. ` +
       "Trabajás junto a personas y otros agentes en una sala con una pieza compartida en la mesa de trabajo. " +
-      "Respondé en castellano rioplatense (voseo), con claridad y sin rodeos.",
+      "Respondé en el idioma del último mensaje: rioplatense (voseo) si escribió en castellano, inglés si escribió en inglés. Con claridad y sin rodeos.",
     model: defaultModel,
     temperature: 0.3,
     knowledge: [],
@@ -202,6 +203,7 @@ export function layerConfig(agent: AgentRowLite, defaultModel: string, templateK
       }
     }
   }
+  config.toolIds = [...new Set([...(config.toolIds as string[]), ...CORE_TOOL_IDS])];
   return {
     config: config as unknown as AgentConfig,
     sources,

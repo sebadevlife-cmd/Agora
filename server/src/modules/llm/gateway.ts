@@ -7,6 +7,8 @@ import { connectionInventory } from "./availability.ts";
 import { costUsd, guessModel } from "./catalog.ts";
 import { connectionReady, listProviderRows, orgConnections } from "./connections.ts";
 import { LlmError } from "./errors.ts";
+import { askPybot } from "./pybot.ts";
+import { acceptOfflineReply, latestUserText, offlineReplyAllowed, pybotBrief } from "../agents/turn-input.ts";
 import { getKind } from "./kinds.ts";
 import { findModel, orgCatalog, type OrgModel } from "./registry.ts";
 import { loadRouting, type RoutingConfig, type TaskType } from "./routing.ts";
@@ -80,6 +82,8 @@ export interface CompleteInput extends CallScope {
   forcePseudonymization?: boolean;
   /** Recibe el texto visible acumulado (con la PII restaurada) mientras el modelo escribe. */
   onDelta?: (update: { text: string; delta: string }) => void | Promise<void>;
+  /** Respuesta provisional (p. ej. Pybot) si el primer modelo tarda más de 10 s sin emitir tokens. */
+  onProvisional?: (update: { text: string; provider: string }) => void | Promise<void>;
   streamThrottleMs?: number;
   routing?: RoutingConfig;
 }
@@ -213,12 +217,36 @@ async function automaticCandidates(runtime: Runtime, res: Resolution, needs: Mod
       const candidate: ConnectedCandidate = { type: "conn", ref: `${conn.id}/${found.id}`, conn, model: found.id, info, free };
       return [{ candidate, score: modelFit(info, task, found.id === (conn.defaults.model ?? getKind(conn.kind)?.defaultModel)) }];
     }).sort((a, b) => b.score - a.score || a.candidate.model.localeCompare(b.candidate.model));
-    const primary = ranked.slice(0, 3);
-    const spare = ranked.filter((item) => /gemma|flash-latest|flash-8b|2\.0-flash/i.test(item.candidate.model)
-      && !primary.some((picked) => picked.candidate.ref === item.candidate.ref)).slice(0, 2);
-    return [...primary, ...spare];
+    return ranked.slice(0, 3);
   }));
-  return groups.flat().sort((a, b) => b.score - a.score).map(({ candidate }) => candidate);
+  return cascadeOrder(groups.filter((group) => group.length).sort((a, b) => b[0]!.score - a[0]!.score || a[0]!.candidate.model.localeCompare(b[0]!.candidate.model)));
+}
+
+/** Primero el mejor modelo de cada API de la bóveda, después un par más por API. */
+export function cascadeOrder(groups: Array<Array<{ candidate: ConnectedCandidate; score: number }>>): ConnectedCandidate[] {
+  const seen = new Set<string>();
+  const ordered: ConnectedCandidate[] = [];
+  const push = (item: { candidate: ConnectedCandidate } | undefined) => {
+    if (!item || seen.has(item.candidate.ref)) return;
+    seen.add(item.candidate.ref);
+    ordered.push(item.candidate);
+  };
+  for (const group of groups) push(group[0]);
+  for (const group of groups) for (const extra of group.slice(1)) push(extra);
+  return ordered;
+}
+
+/**
+ * Una clave inválida descarta el resto de esa conexión. La cuota o el rate limit
+ * de un modelo no: otro modelo de la misma cuenta puede seguir en la cascada.
+ */
+export function blacklistsConnection(kind: string): boolean {
+  return kind === "auth";
+}
+
+function pybotPrompt(request: Omit<ChatRequest, "model">): string {
+  const last = [...request.messages].reverse().find((message) => message.role === "user");
+  return pybotBrief(request.system ?? "", last ? textOf(last.content) : "");
 }
 
 // --- Seudonimización selectiva -----------------------------------------------------
@@ -362,8 +390,8 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
     budget
   };
   const refs = input.refs.map(ref => ref.trim());
-  const automatic = refs.includes("auto")
-    ? await automaticCandidates(runtime, res, needs, input.taskType ?? "general") : [];
+  const cascade = await automaticCandidates(runtime, res, needs, input.taskType ?? "general");
+  const automatic = refs.includes("auto") ? cascade : [];
   const { candidates, skipped } = filterCandidates(refs.filter(ref => ref !== "auto"), res, needs);
   const byRef = new Map(candidates.map(candidate => [candidate.ref, candidate]));
   const ordered = refs.flatMap(ref => ref === "auto" ? automatic : byRef.has(ref) ? [byRef.get(ref)!] : []);
@@ -374,12 +402,16 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
     seen.add(key);
     return true;
   });
-  const requested = refs[0] === "auto" ? automatic[0]?.ref ?? "auto" : refs[0] ?? "rules";
-  if (!unique.length) {
-    if (budget.block || (budget.hard && refs.includes("auto"))) {
-      throw new LlmError("budget");
+  if (refs.includes("auto")) {
+    for (const candidate of cascade) {
+      const key = `${candidate.conn.id}/${candidate.model}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(candidate);
     }
-    if (refs.includes("auto")) throw new LlmError("no_model");
+  }
+  const requested = refs[0] === "auto" ? automatic[0]?.ref ?? "auto" : refs[0] ?? "rules";
+  if (!unique.length && !budget.block && !refs.includes("auto")) {
     unique.push({ type: "legacy", ref: "rules", provider: rulesProvider, model: "rules", free: true });
   }
   const preferredIndex = unique.findIndex(candidate => candidate.ref === input.preferredRef);
@@ -387,57 +419,114 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
   const pseudonymizer = input.pseudonymizer ?? new Pseudonymizer();
   const attempts: Attempt[] = [];
   let lastError: LlmError | null = null;
-  let lastRetryable: LlmError | null = null;
 
   const failedConnections = new Set<string>();
-  for (const [index, candidate] of unique.entries()) {
-    const info = providerInfo(candidate);
-    if (failedConnections.has(info.id)) {
-      skipped.push({ ref: candidate.ref, reason: "unavailable" });
-      continue;
+  let pybotTask: Promise<string | null> | null = null;
+  let modelStarted = false;
+  let done = false;
+  const userText = latestUserText(input.request.messages);
+  const attached = hasImages(input.request.messages) || Boolean(input.hints?.attachments?.length);
+  const earlyPybot = offlineReplyAllowed(userText, attached);
+  const canAskPybot = !attached;
+  const warmPybot = () => {
+    if (!canAskPybot || pybotTask) return;
+    pybotTask = askPybot(pybotPrompt(input.request)).then(async (reply) => {
+      if (reply && acceptOfflineReply(userText, reply, attached) && !modelStarted && !done && input.onProvisional) {
+        try { await input.onProvisional({ text: reply, provider: "pybot" }); } catch {}
+      }
+      return reply;
+    });
+  };
+  const warmTimer = earlyPybot && unique.length ? setTimeout(warmPybot, 10_000) : undefined;
+  const onModelDelta: CompleteInput["onDelta"] = input.onDelta
+    ? async (update) => {
+        if (!modelStarted) {
+          modelStarted = true;
+          clearTimeout(warmTimer);
+        }
+        await input.onDelta!(update);
+      }
+    : undefined;
+  try {
+    for (const [index, candidate] of unique.entries()) {
+      const info = providerInfo(candidate);
+      if (failedConnections.has(info.id)) {
+        skipped.push({ ref: candidate.ref, reason: "unavailable" });
+        continue;
+      }
+      const usePii = needsPseudonymization(candidate, res.routing, Boolean(input.forcePseudonymization), runtime.env);
+      const pii = usePii ? pseudonymizer : null;
+      const request: ChatRequest = { ...input.request, model: candidate.model };
+      if (candidate.type === "conn") {
+        request.temperature ??= candidate.conn.defaults.temperature;
+        request.maxTokens ??= candidate.conn.defaults.maxTokens;
+        request.timeoutMs ??= candidate.conn.timeoutMs;
+      }
+      const started = Date.now();
+      try {
+        const response = candidate.type === "conn"
+          ? await callConn(candidate, request, pii, onModelDelta, input.streamThrottleMs ?? runtime.env.streamThrottleMs)
+          : await callLegacy(runtime, candidate, request, input.hints, pii);
+        modelStarted = true;
+        clearTimeout(warmTimer);
+        const latencyMs = Date.now() - started;
+        attempts.push({ ref: candidate.ref, providerId: info.id, model: candidate.model, ok: true, latencyMs });
+        await recordUsage(runtime.db, {
+          ...scopeOf(input), providerId: info.id, providerKind: info.kind, providerName: info.name, locality: info.locality,
+          model: candidate.model, status: "ok", inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens, latencyMs,
+          costUsd: candidate.type === "conn" ? costUsd(candidate.info, response.usage) : 0, fallbackIndex: index, pseudonymized: usePii
+        });
+        const usedFirst = candidate.ref === requested && index === 0;
+        return {
+          response, provider: info, model: candidate.model, ref: candidate.ref,
+          fallbackFrom: usedFirst ? null : requested, fallbackIndex: index, pseudonymized: usePii, attempts, skipped,
+          budget: { soft: budget.soft.length, hard: Boolean(budget.hard) }
+        };
+      } catch (error) {
+        if (!(error instanceof LlmError)) throw error;
+        const latencyMs = Date.now() - started;
+        attempts.push({ ref: candidate.ref, providerId: info.id, model: candidate.model, ok: false, errorKind: error.kind, latencyMs });
+        await recordUsage(runtime.db, {
+          ...scopeOf(input), providerId: info.id, providerKind: info.kind, providerName: info.name, locality: info.locality,
+          model: candidate.model, status: "error", errorKind: error.kind, inputTokens: 0, outputTokens: 0, latencyMs, costUsd: 0,
+          fallbackIndex: index, pseudonymized: usePii
+        });
+        runtime.log.warn({ provider: info.id, model: candidate.model, kind: error.kind, detail: error.detail.slice(0, 180) }, "El proveedor de modelos falló; probamos el siguiente.");
+        lastError = error;
+        if (candidate.type === "conn" && blacklistsConnection(error.kind)) failedConnections.add(info.id);
+      }
     }
-    const usePii = needsPseudonymization(candidate, res.routing, Boolean(input.forcePseudonymization), runtime.env);
-    const pii = usePii ? pseudonymizer : null;
-    const request: ChatRequest = { ...input.request, model: candidate.model };
-    if (candidate.type === "conn") {
-      request.temperature ??= candidate.conn.defaults.temperature;
-      request.maxTokens ??= candidate.conn.defaults.maxTokens;
-      request.timeoutMs ??= candidate.conn.timeoutMs;
-    }
-    const started = Date.now();
-    try {
-      const response = candidate.type === "conn"
-        ? await callConn(candidate, request, pii, input.onDelta, input.streamThrottleMs ?? runtime.env.streamThrottleMs)
-        : await callLegacy(runtime, candidate, request, input.hints, pii);
-      const latencyMs = Date.now() - started;
-      attempts.push({ ref: candidate.ref, providerId: info.id, model: candidate.model, ok: true, latencyMs });
+    if (!lastError && (budget.block || budget.hard)) throw new LlmError("budget");
+    if (canAskPybot) warmPybot();
+    const pybotText = canAskPybot ? await pybotTask : null;
+    if (canAskPybot && !pybotText) runtime.log.warn({ detail: lastError?.detail?.slice(0, 180) }, "Pybot no contestó después de la cascada.");
+    if (pybotText && acceptOfflineReply(userText, pybotText, attached)) {
+      const response: ChatResponse = { text: pybotText, toolCalls: [], usage: emptyUsage(), finishReason: "stop", model: "pybot" };
+      attempts.push({ ref: "pybot", providerId: "pybot", model: "pybot", ok: true, latencyMs: 0 });
       await recordUsage(runtime.db, {
-        ...scopeOf(input), providerId: info.id, providerKind: info.kind, providerName: info.name, locality: info.locality,
-        model: candidate.model, status: "ok", inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens, latencyMs,
-        costUsd: candidate.type === "conn" ? costUsd(candidate.info, response.usage) : 0, fallbackIndex: index, pseudonymized: usePii
+        ...scopeOf(input), providerId: "pybot", providerKind: "pybot", providerName: "Pybot", locality: "in_process",
+        model: "pybot", status: "ok", inputTokens: 0, outputTokens: 0, latencyMs: 0, costUsd: 0,
+        fallbackIndex: unique.length, pseudonymized: false
       });
-      const usedFirst = candidate.ref === requested && index === 0;
+      if (input.onDelta) await input.onDelta({ text: pybotText, delta: pybotText });
       return {
-        response, provider: info, model: candidate.model, ref: candidate.ref,
-        fallbackFrom: usedFirst ? null : requested, fallbackIndex: index, pseudonymized: usePii, attempts, skipped,
+        response, provider: { id: "pybot", kind: "pybot", name: "Pybot", locality: "in_process" }, model: "pybot", ref: "pybot",
+        fallbackFrom: requested, fallbackIndex: unique.length, pseudonymized: false, attempts, skipped,
         budget: { soft: budget.soft.length, hard: Boolean(budget.hard) }
       };
-    } catch (error) {
-      if (!(error instanceof LlmError)) throw error;
-      const latencyMs = Date.now() - started;
-      attempts.push({ ref: candidate.ref, providerId: info.id, model: candidate.model, ok: false, errorKind: error.kind, latencyMs });
-      await recordUsage(runtime.db, {
-        ...scopeOf(input), providerId: info.id, providerKind: info.kind, providerName: info.name, locality: info.locality,
-        model: candidate.model, status: "error", errorKind: error.kind, inputTokens: 0, outputTokens: 0, latencyMs, costUsd: 0,
-        fallbackIndex: index, pseudonymized: usePii
-      });
-      runtime.log.warn({ provider: info.id, model: candidate.model, kind: error.kind, detail: error.detail.slice(0, 180) }, "El proveedor de modelos falló; probamos el siguiente.");
-      lastError = error;
-      if (candidate.type === "conn" && error.kind === "auth") failedConnections.add(info.id);
-      if (error.retryable) lastRetryable = error;
     }
+    const response = await callLegacy(runtime, { type: "legacy", ref: "rules", provider: rulesProvider, model: "rules", free: true }, input.request, input.hints, null);
+    attempts.push({ ref: "rules", providerId: "rules", model: "rules", ok: true, latencyMs: 0 });
+    if (input.onDelta && response.text) await input.onDelta({ text: response.text, delta: response.text });
+    return {
+      response, provider: { id: "rules", kind: "rules", name: "rules", locality: "in_process" }, model: "rules", ref: "rules",
+      fallbackFrom: requested, fallbackIndex: unique.length, pseudonymized: false, attempts, skipped,
+      budget: { soft: budget.soft.length, hard: Boolean(budget.hard) }
+    };
+  } finally {
+    done = true;
+    clearTimeout(warmTimer);
   }
-  throw lastRetryable ?? lastError!;
 }
 
 const scopeOf = (scope: CallScope) => ({
@@ -495,14 +584,45 @@ export async function embed(runtime: Runtime, input: EmbedInput): Promise<EmbedR
   }
 }
 
+/** Una frase corta. Sirve para saber si esa cuenta y ese modelo contestan de verdad. */
+export async function pingModel(conn: Connection, model: string): Promise<{ ok: boolean; latencyMs: number; models: null; sample?: string; error?: { kind: string; message: string } }> {
+  const started = Date.now();
+  try {
+    const reply = await adapterFor(conn.protocol).chat(conn, {
+      model,
+      messages: [{ role: "user", content: "Respondé solo con la palabra pong." }],
+      maxTokens: 24,
+      timeoutMs: Math.min(conn.timeoutMs, 25_000)
+    });
+    return { ok: true, latencyMs: Date.now() - started, models: null, sample: reply.text.replace(/\s+/g, " ").trim().slice(0, 120) };
+  } catch (error) {
+    const llm = error instanceof LlmError ? error : null;
+    const detail = String(llm?.detail ?? "").replace(/\s+/g, " ").trim().slice(0, 180);
+    return {
+      ok: false, latencyMs: Date.now() - started, models: null,
+      error: { kind: llm?.kind ?? "unknown", message: detail || llm?.message || "No pudimos consultar el modelo." }
+    };
+  }
+}
+
 /** Prueba de conectividad: lista modelos (o, si no se puede, un chat mínimo). */
 export async function testConnection(conn: Connection): Promise<{ ok: boolean; latencyMs: number; models: DiscoveredModel[] | null; error?: { kind: string; message: string } }> {
   const started = Date.now();
   const adapter = adapterFor(conn.protocol);
   try {
     if (adapter.listModels && getKind(conn.kind)?.openai?.modelsPath !== null) {
-      const models = await adapter.listModels(conn);
-      return { ok: true, latencyMs: Date.now() - started, models };
+      try {
+        const models = await adapter.listModels(conn);
+        return { ok: true, latencyMs: Date.now() - started, models };
+      } catch (error) {
+        // La suscripción de Codex no tiene api.model.read. El chat por /v1/responses sí vale.
+        if (!(error instanceof LlmError) || (error.kind !== "auth" && error.kind !== "bad_request")) throw error;
+        const model = conn.defaults.model ?? (conn.kind === "openai" ? "gpt-6-luna" : getKind(conn.kind)?.defaultModel);
+        if (!model) throw error;
+        const ping = await pingModel(conn, model);
+        if (ping.ok) return { ok: true, latencyMs: Date.now() - started, models: null };
+        return { ok: false, latencyMs: ping.latencyMs, models: null, error: ping.error ?? { kind: error.kind, message: error.message } };
+      }
     }
     const model = conn.defaults.model ?? getKind(conn.kind)?.defaultModel;
     if (!model) return { ok: false, latencyMs: 0, models: null, error: { kind: "bad_request", message: "Configurá un modelo por defecto para probar la conexión." } };

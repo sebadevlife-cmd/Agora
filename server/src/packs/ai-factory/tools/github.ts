@@ -22,7 +22,7 @@ export async function githubFor(ctx: ToolContext): Promise<GitHubApi> {
 
 export function connectionRequest(repo?: string): string {
   const where = repo ? ` para ${repo}` : "";
-  return `GitHub no está conectado${where}. Si hace falta el remoto, usá github.connect: abre el navegador en esta máquina y la persona confirma ahí. No pidas un token ni lo pegues en el chat. Si esa tool dice que falta el CLI, el otro camino es Administración → Bóveda, secreto github.token, y reiniciar Ágora.`;
+  return `GitHub no está conectado${where}. Si hace falta el remoto, usá github.connect: abre el navegador en esta máquina y la persona confirma ahí. No pidas un token ni lo pegues en el chat. Si esa tool dice que falta el CLI, el otro camino es Administración → Conectores → GitHub, y reiniciar Ágora.`;
 }
 
 export function parseGhLogin(output: string): { url?: string; code?: string } {
@@ -309,7 +309,7 @@ registerTool({
     }
     const bin = await findGh();
     if (!bin) {
-      throw badRequest("gh_missing", "En esta máquina no está el CLI de GitHub. Cargá github.token en Administración → Bóveda y reiniciá Ágora, o instalá GitHub CLI.");
+      throw badRequest("gh_missing", "En esta máquina no está el CLI de GitHub. Cargá el token en Administración → Conectores → GitHub y reiniciá Ágora, o instalá GitHub CLI.");
     }
     const child = spawn(bin, GH_LOGIN_ARGS, { shell: false, windowsHide: true });
     const pending: PendingLogin = { child, output: "" };
@@ -341,7 +341,7 @@ registerTool({
       return { data: { connected: true }, summary: "GitHub quedó conectado. El token está en la bóveda y no hace falta pegarlo." };
     }
     if (child.exitCode !== null) {
-      return { data: { connected: false }, summary: "No pude iniciar el login de GitHub en esta máquina. El otro camino es Administración → Bóveda, secreto github.token, y reiniciar Ágora." };
+      return { data: { connected: false }, summary: "No pude iniciar el login de GitHub en esta máquina. El otro camino es Administración → Conectores → GitHub, y reiniciar Ágora." };
     }
     return { data: { connected: false, pending: true, ...parseGhLogin(pending.output) }, summary: loginHint(pending.output) };
   }

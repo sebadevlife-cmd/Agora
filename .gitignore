@@ -12,6 +12,15 @@ server/dist/
 # Sesión de WhatsApp vinculado. No se versiona.
 server/.data/wa-auth/
 
+# Copias lógicas de la base local. No se versionan.
+server/.data/backups/
+
+# Entorno local de Pybot. No se versiona.
+server/.data/pybot-venv/
+
+# Entorno local de Pybot. No se versiona.
+server/.data/pybot-venv/
+
 # Coverage
 coverage/
 *.lcov

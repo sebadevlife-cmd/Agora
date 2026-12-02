@@ -1,6 +1,6 @@
-import { LlmError } from "../errors.ts";
+import { classifyHttpError, LlmError } from "../errors.ts";
 import { getKind, type OpenAiQuirks } from "../kinds.ts";
-import { readSse, requestJson, requestStream, trimSlash } from "../http.ts";
+import { readSse, requestJson, requestStream, scrubber, trimSlash } from "../http.ts";
 import {
   decodeToolName, emptyUsage, encodeToolName, parseArgs,
   type Adapter, type ChatMessage, type ChatRequest, type ChatResponse, type Connection, type ContentPart, type DiscoveredModel,
@@ -140,13 +140,246 @@ export function parseChat(data: any, model: string): ChatResponse {
   };
 }
 
-async function* stream(conn: Connection, request: ChatRequest): AsyncGenerator<StreamEvent> {
-  const response = await requestStream(conn, {
-    url: url(conn, quirksOf(conn).chatPath ?? "/chat/completions", request.model),
-    headers: headers(conn),
-    body: buildBody(conn, request, true),
+/**
+ * Codex y GPT-6 Luna no completan un turno con tools en /v1/chat/completions:
+ * el plan de ChatGPT/Codex responde en /v1/responses. El resto de los
+ * OpenAI-compatibles (GLM, Ollama, la API de plataforma) sigue en chat.
+ */
+export function usesResponses(conn: Connection, model: string): boolean {
+  if (conn.kind !== "openai") return false;
+  const forced = quirksOf(conn).responses;
+  if (forced === false) return false;
+  if (forced === true) return true;
+  return /codex/i.test(model) || /^gpt-6-luna(?:$|[-.])/i.test(model);
+}
+
+const needsResponses = (error: unknown) =>
+  error instanceof LlmError && `${error.detail} ${error.message}`.includes("v1/responses");
+
+function instructions(request: ChatRequest, q: OpenAiQuirks): string {
+  let system = request.system ?? "";
+  for (const message of request.messages) if (message.role === "system") system += `${system ? "\n\n" : ""}${message.content}`;
+  if (request.responseFormat?.type === "json_schema" && !q.jsonSchema) {
+    system += `\n\nRespondé únicamente con JSON válido (json) que cumpla este esquema:\n${JSON.stringify(request.responseFormat.schema)}`;
+  } else if (request.responseFormat?.type === "json" && !/json/i.test(system)) {
+    system += "\n\nRespondé únicamente con un objeto JSON válido.";
+  }
+  return system.trim();
+}
+
+function responseInput(request: ChatRequest): unknown[] {
+  const items: unknown[] = [];
+  for (const message of request.messages) {
+    if (message.role === "system") continue;
+    if (message.role === "tool") {
+      items.push({ type: "function_call_output", call_id: message.toolCallId, output: message.content });
+    } else if (message.role === "assistant") {
+      if (message.content) items.push({ role: "assistant", content: message.content });
+      for (const call of message.toolCalls ?? []) {
+        items.push({ type: "function_call", call_id: call.id, name: encodeToolName(call.name), arguments: JSON.stringify(call.args ?? {}) });
+      }
+    } else if (typeof message.content === "string") {
+      items.push({ role: "user", content: message.content });
+    } else {
+      items.push({
+        role: "user",
+        content: message.content.map((item) => item.type === "text"
+          ? { type: "input_text", text: item.text }
+          : { type: "input_image", image_url: item.data ? `data:${item.mediaType};base64,${item.data}` : item.url })
+      });
+    }
+  }
+  return items;
+}
+
+export function buildResponsesBody(conn: Connection, request: ChatRequest, stream: boolean): Record<string, unknown> {
+  const q = quirksOf(conn);
+  const body: Record<string, unknown> = { model: request.model, input: responseInput(request), store: false };
+  const system = instructions(request, q);
+  if (system) body.instructions = system;
+  if (request.temperature !== undefined && !(q.noTemperature?.test(request.model))) {
+    body.temperature = q.temperatureRange
+      ? Math.min(q.temperatureRange[1], Math.max(q.temperatureRange[0], request.temperature))
+      : request.temperature;
+  }
+  if (request.maxTokens) body.max_output_tokens = request.maxTokens;
+  if (request.tools?.length) {
+    body.tools = request.tools.map((tool) => ({
+      type: "function", name: encodeToolName(tool.name), description: tool.description, parameters: tool.parameters
+    }));
+    if (request.toolChoice) {
+      body.tool_choice = typeof request.toolChoice === "string"
+        ? request.toolChoice
+        : { type: "function", name: encodeToolName(request.toolChoice.name) };
+    }
+  }
+  if (request.responseFormat) {
+    body.text = {
+      format: request.responseFormat.type === "json_schema" && q.jsonSchema
+        ? { type: "json_schema", name: request.responseFormat.name, schema: request.responseFormat.schema, strict: request.responseFormat.strict ?? false }
+        : { type: "json_object" }
+    };
+  }
+  if (request.reasoningEffort) body.reasoning = { effort: request.reasoningEffort };
+  if (stream) body.stream = true;
+  Object.assign(body, (conn.options.extraBody as Record<string, unknown>) ?? {}, request.extra ?? {});
+  for (const param of q.stripParams ?? []) delete body[param];
+  return body;
+}
+
+export function parseResponses(data: any, model: string): ChatResponse {
+  const output: any[] = Array.isArray(data?.output) ? data.output : [];
+  let text = "";
+  let reasoning = "";
+  const toolCalls: ToolCall[] = [];
+  for (const item of output) {
+    if (item?.type === "message") {
+      for (const part of item.content ?? []) if (part?.type === "output_text" || part?.type === "text") text += String(part.text ?? "");
+    } else if (item?.type === "reasoning") {
+      for (const part of item.summary ?? item.content ?? []) reasoning += String(part.text ?? "");
+    } else if (item?.type === "function_call") {
+      toolCalls.push({
+        id: String(item.call_id ?? item.id ?? `call_${toolCalls.length}`),
+        name: decodeToolName(String(item.name ?? "")),
+        args: parseArgs(item.arguments)
+      });
+    }
+  }
+  const usage = data?.usage ?? {};
+  const incomplete = data?.incomplete_details?.reason ?? data?.status;
+  return {
+    text,
+    toolCalls,
+    ...(reasoning ? { reasoning } : {}),
+    usage: {
+      inputTokens: Number(usage.input_tokens ?? 0),
+      outputTokens: Number(usage.output_tokens ?? 0),
+      ...(usage.output_tokens_details?.reasoning_tokens ? { reasoningTokens: Number(usage.output_tokens_details.reasoning_tokens) } : {}),
+      ...(usage.input_tokens_details?.cached_tokens ? { cachedInputTokens: Number(usage.input_tokens_details.cached_tokens) } : {})
+    },
+    finishReason: toolCalls.length ? "tool_calls" : incomplete === "max_output_tokens" || incomplete === "length" ? "length" : "stop",
+    model: String(data?.model ?? model)
+  };
+}
+
+/** El access_token de Codex (empieza con eyJ) no tiene api.responses.write en api.openai.com. La suscripción habla con el backend de ChatGPT. */
+function subscriptionCall(conn: Connection): { url: string; headers: Record<string, string> } | null {
+  const token = conn.apiKey?.trim() ?? "";
+  if (conn.kind !== "openai" || !token.startsWith("eyJ")) return null;
+  let account = "";
+  try {
+    const payload = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8"));
+    const auth = payload?.["https://api.openai.com/auth"] ?? {};
+    account = String(auth.chatgpt_account_id ?? auth.chatgpt_account_user_id ?? "");
+  } catch {
+    account = "";
+  }
+  return {
+    url: "https://chatgpt.com/backend-api/codex/responses",
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(account ? { "ChatGPT-Account-Id": account } : {}),
+      "OpenAI-Beta": "responses=v1",
+      originator: "agora"
+    }
+  };
+}
+
+function responseTarget(conn: Connection): { url: string; headers: Record<string, string> } {
+  return subscriptionCall(conn) ?? { url: url(conn, "/responses"), headers: headers(conn) };
+}
+
+async function responsesChat(conn: Connection, request: ChatRequest): Promise<ChatResponse> {
+  const target = responseTarget(conn);
+  const data = await requestJson(conn, {
+    url: target.url,
+    headers: target.headers,
+    body: buildResponsesBody(conn, request, false),
     timeoutMs: request.timeoutMs
   });
+  if (data?.error || data?.status === "failed") throw classifyHttpError(400, data, null, scrubber(conn), conn.kind);
+  return parseResponses(data, request.model);
+}
+
+async function* stream(conn: Connection, request: ChatRequest): AsyncGenerator<StreamEvent> {
+  if (usesResponses(conn, request.model)) {
+    yield* streamResponses(conn, request);
+    return;
+  }
+  let response: Response;
+  try {
+    response = await requestStream(conn, {
+      url: url(conn, quirksOf(conn).chatPath ?? "/chat/completions", request.model),
+      headers: headers(conn),
+      body: buildBody(conn, request, true),
+      timeoutMs: request.timeoutMs
+    });
+  } catch (error) {
+    if (!needsResponses(error)) throw error;
+    yield* streamResponses(conn, request);
+    return;
+  }
+  yield* streamChatEvents(response, conn, request);
+}
+
+async function* streamResponses(conn: Connection, request: ChatRequest): AsyncGenerator<StreamEvent> {
+  const target = responseTarget(conn);
+  const response = await requestStream(conn, {
+    url: target.url,
+    headers: target.headers,
+    body: buildResponsesBody(conn, request, true),
+    timeoutMs: request.timeoutMs
+  });
+  let text = "";
+  let reasoning = "";
+  let finalData: any = null;
+  const calls = new Map<string, { id: string; name: string; args: string }>();
+  for await (const message of readSse(response, conn.kind)) {
+    if (message.data === "[DONE]") break;
+    let chunk: any;
+    try {
+      chunk = JSON.parse(message.data);
+    } catch {
+      continue;
+    }
+    const type = message.event !== "message" ? message.event : String(chunk.type ?? "");
+    if (type === "error" || chunk.error) throw classifyHttpError(400, chunk, null, scrubber(conn), conn.kind);
+    if (type === "response.output_text.delta" && typeof chunk.delta === "string" && chunk.delta) {
+      text += chunk.delta;
+      yield { type: "text", delta: chunk.delta };
+    } else if ((type === "response.reasoning_text.delta" || type === "response.reasoning_summary_text.delta") && typeof chunk.delta === "string" && chunk.delta) {
+      reasoning += chunk.delta;
+      yield { type: "reasoning", delta: chunk.delta };
+    } else if (type === "response.output_item.added" && chunk.item?.type === "function_call") {
+      const id = String(chunk.item.call_id ?? chunk.item.id ?? `call_${calls.size}`);
+      calls.set(id, { id, name: String(chunk.item.name ?? ""), args: "" });
+    } else if (type === "response.function_call_arguments.delta" && typeof chunk.delta === "string") {
+      const id = String(chunk.call_id ?? chunk.item_id ?? [...calls.keys()].at(-1) ?? "");
+      const current = calls.get(id) ?? { id: id || `call_${calls.size}`, name: "", args: "" };
+      current.args += chunk.delta;
+      calls.set(current.id, current);
+    } else if (type === "response.output_item.done" && chunk.item?.type === "function_call") {
+      const id = String(chunk.item.call_id ?? chunk.item.id ?? `call_${calls.size}`);
+      calls.set(id, { id, name: String(chunk.item.name ?? calls.get(id)?.name ?? ""), args: String(chunk.item.arguments ?? calls.get(id)?.args ?? "") });
+    } else if (type === "response.completed" || type === "response.incomplete" || type === "response.failed") {
+      finalData = chunk.response ?? chunk;
+    }
+  }
+  if (finalData?.error || finalData?.status === "failed") throw classifyHttpError(400, finalData, null, scrubber(conn), conn.kind);
+  const parsed = finalData ? parseResponses(finalData, request.model) : null;
+  const toolCalls = parsed?.toolCalls.length ? parsed.toolCalls : [...calls.values()].map((call) => ({
+    id: call.id, name: decodeToolName(call.name), args: parseArgs(call.args)
+  }));
+  for (const call of toolCalls) yield { type: "tool_call", call };
+  const done = parsed ?? {
+    text, toolCalls, ...(reasoning ? { reasoning } : {}), usage: emptyUsage(),
+    finishReason: finish(null, toolCalls.length > 0), model: request.model
+  };
+  if (!parsed && reasoning && !done.reasoning) done.reasoning = reasoning;
+  yield { type: "done", response: done };
+}
+
+async function* streamChatEvents(response: Response, conn: Connection, request: ChatRequest): AsyncGenerator<StreamEvent> {
   let text = "";
   let reasoning = "";
   let usage = emptyUsage();
@@ -204,13 +437,19 @@ async function* stream(conn: Connection, request: ChatRequest): AsyncGenerator<S
 export const openAiAdapter: Adapter = {
   protocol: "openai",
   async chat(conn, request) {
-    const data = await requestJson(conn, {
-      url: url(conn, quirksOf(conn).chatPath ?? "/chat/completions", request.model),
-      headers: headers(conn),
-      body: buildBody(conn, request, false),
-      timeoutMs: request.timeoutMs
-    });
-    return parseChat(data, request.model);
+    if (usesResponses(conn, request.model)) return responsesChat(conn, request);
+    try {
+      const data = await requestJson(conn, {
+        url: url(conn, quirksOf(conn).chatPath ?? "/chat/completions", request.model),
+        headers: headers(conn),
+        body: buildBody(conn, request, false),
+        timeoutMs: request.timeoutMs
+      });
+      return parseChat(data, request.model);
+    } catch (error) {
+      if (!needsResponses(error)) throw error;
+      return responsesChat(conn, request);
+    }
   },
   stream,
   async embed(conn, request) {

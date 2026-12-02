@@ -101,6 +101,12 @@ function defaultReply(hints: RulesHints): string {
   if (/\b(arquitectura|analiz|diagnost|adr|especif|diseno tecnico)\b/.test(text)) {
     return "Con el modelo local no puedo analizar la arquitectura. Cuando haya un modelo en el ruteo técnico, desarrollo el mapa de límites, las decisiones ya tomadas y un solo ADR candidato. Mientras tanto no invento el análisis ni abro una spec.";
   }
+  if (/^(?:hola|buen[oa]s(?:\s+dias|\s+tardes|\s+noches)?)[!.\s]*$/.test(text)) {
+    return "Hola. Decime qué hay que hacer y lo hacemos.";
+  }
+  if (/\bwhatsapp\b/.test(text) && /\d{8,}/.test(hints.instruction)) {
+    return "No llegué a un modelo que pueda enviar el WhatsApp. No lo mandé. Cuando la cascada responda, una prueba a un número que ya pediste sale directo, sin hipótesis ni aprobación.";
+  }
   return artifact.type === "poster"
     ? "Podemos probar un color o ajustar el texto del cartel. Decime, por ejemplo, «cambiá el color a verde»."
     : "Podemos editar el título o sumar un punto al documento. Probá con «agregá un punto: revisar el borrador con el equipo».";

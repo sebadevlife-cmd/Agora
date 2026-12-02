@@ -1,7 +1,7 @@
 window.openAgoraAdmin = function openAdmin(){
  const api=window.AgoraApi.api,d=document.createElement("dialog");
  d.className="ag-dialog ag-admin";d.setAttribute("aria-labelledby","admin-title");
- d.innerHTML=`<div class="ag-shell"><header class="ag-head"><div><h2 id="admin-title">Administración</h2><p>Empresa, Soul, bóveda y proveedores de la organización</p></div><button class="ag-close" aria-label="Cerrar">×</button></header><nav class="admin-tabs" role="tablist"><button type="button" data-tab="company" aria-selected="true">Empresa</button><button type="button" data-tab="vault" aria-selected="false">Bóveda</button><button type="button" data-tab="models" aria-selected="false">Modelos</button></nav><div class="admin-panel" data-panel="company"><div class="admin-split"><form id="company" class="ag-form"><h3>Datos de la empresa</h3><label class="ag-field">Nombre<input name="name" required maxlength="120"></label><label class="ag-field">Qué hace<textarea name="summary" rows="3" maxlength="1000"></textarea></label><h3>Soul de la organización</h3><p class="admin-note">Las salas lo heredan hasta que escriben el suyo. Los agentes lo leen en cada respuesta.</p><label class="ag-field">Propósito<textarea name="purpose" rows="2" maxlength="1000"></textarea></label><label class="ag-field">Principios <small>uno por línea</small><textarea name="principles" rows="4"></textarea></label><label class="ag-field">Rituales <small>nombre | cadencia | qué hacemos</small><textarea name="rituals" rows="3"></textarea></label><label class="ag-field">Definición de terminado <small>una condición por línea</small><textarea name="qualityBar" rows="3"></textarea></label><label class="ag-field">Tono y voz<textarea name="voice" rows="2" maxlength="1000"></textarea></label><label class="ag-field">Cómo decidimos <small>una regla por línea</small><textarea name="decisionRules" rows="3"></textarea></label><label class="ag-field">Manifiesto<textarea name="markdown" rows="6" maxlength="40000"></textarea></label><div class="ag-actions"><button class="ag-primary">Guardar empresa</button></div></form><div class="ag-form"><h3>Conocimiento de la empresa</h3><p class="admin-note">Pegá un texto o subí un documento. Los agentes lo buscan por palabras en cualquier sala. De un PDF se guarda el archivo; para que lo citen, pegá el texto.</p><form id="org-text" class="ag-form"><label class="ag-field">Título<input name="title" required maxlength="200"></label><label class="ag-field">Texto<textarea name="body" required rows="6" maxlength="80000" placeholder="Pegá o escribí el texto de la empresa"></textarea></label><div class="ag-actions"><button class="ag-primary">Guardar texto</button></div></form><form id="org-file"><label class="ag-field">Documento<input type="file" name="file"></label><div class="ag-actions"><button class="ag-primary">Subir documento</button></div></form><div id="org-docs" class="admin-scroll"></div></div></div></div><div class="admin-panel" data-panel="models" hidden><div class="ag-form"><label class="ag-field">Conexiones<select id="connections"></select></label><button class="muted-btn" id="probe">Probar conexión</button><button class="muted-btn" id="refresh-models">Actualizar modelos disponibles</button><button class="muted-btn" id="discover-local">Detectar servidores locales</button><form id="provider" class="ag-form"><h3>Conectar proveedor</h3><label class="ag-field">Proveedor<select name="kind"></select></label><label class="ag-field">Nombre de la conexión<input required name="name" maxlength="80"></label><label class="ag-field">URL del servicio<input type="url" name="url"></label><label class="ag-field">Clave API<input type="password" name="key" autocomplete="new-password"></label><div class="ag-actions"><button class="ag-primary">Guardar conexión</button></div></form><form id="routing" class="ag-form"><h3>Modelos para los agentes</h3><label class="ag-field">Modelo principal<select name="primary"></select></label><label class="ag-field">Modelo de respaldo<select name="fallback"></select></label><label class="ag-field">Agregar modelo manual de la conexión seleccionada<input name="manual" placeholder="Identificador exacto del modelo"></label><button type="button" class="muted-btn" id="add-model">Agregar modelo a la lista</button><small>En modo automático, cada agente ordena los modelos según su especialidad y prueba el siguiente si falla. Las preferencias explícitas de cada agente tienen prioridad.</small><div class="ag-actions"><button type="submit" class="ag-primary">Guardar selección</button></div></form></div></div><div class="admin-panel" data-panel="vault" hidden><form id="vault" class="ag-form"><h3>Bóveda</h3><p class="admin-note">El valor se guarda cifrado y no vuelve a mostrarse. No lo pegues en el chat. Para que la sala AI Factory use <code>github.token</code>, guardalo acá y reiniciá Ágora.</p><label class="ag-field">Nombre<input name="name" required maxlength="63" pattern="[a-z0-9][a-z0-9_.-]{0,62}" placeholder="github.token" list="vault-names" autocomplete="off"></label><datalist id="vault-names"><option value="github.token"></option><option value="git.token"></option><option value="n8n.api_key"></option><option value="deploy.hook_url"></option><option value="deploy.token"></option><option value="ssh.private_key"></option></datalist><label class="ag-field">Para qué es<input name="description" maxlength="300" placeholder="Token de GitHub de la fábrica"></label><label class="ag-field">Valor<input type="password" name="value" required autocomplete="new-password" maxlength="16384"></label><div class="ag-actions"><button class="ag-primary">Guardar secreto</button></div></form><div id="vault-list" class="admin-scroll"></div></div><p role="status" aria-live="polite"></p></div>`;
+ d.innerHTML=`<div class="ag-shell"><header class="ag-head"><div><h2 id="admin-title">Administración</h2><p>Empresa, salas, conectores, bóveda y proveedores de la organización</p></div><button class="ag-close" aria-label="Cerrar">×</button></header><nav class="admin-tabs" role="tablist"><button type="button" data-tab="company" aria-selected="true">Empresa</button><button type="button" data-tab="rooms" aria-selected="false">Salas</button><button type="button" data-tab="connectors" aria-selected="false">Conectores</button><button type="button" data-tab="vault" aria-selected="false">Bóveda</button><button type="button" data-tab="models" aria-selected="false">Modelos</button></nav><div class="admin-panel" data-panel="company"><div class="admin-split"><form id="company" class="ag-form"><h3>Datos de la empresa</h3><label class="ag-field">Nombre<input name="name" required maxlength="120"></label><label class="ag-field">Qué hace<textarea name="summary" rows="3" maxlength="1000"></textarea></label><h3>Soul de la organización</h3><p class="admin-note">Las salas lo heredan hasta que escriben el suyo. Los agentes lo leen en cada respuesta.</p><label class="ag-field">Propósito<textarea name="purpose" rows="2" maxlength="1000"></textarea></label><label class="ag-field">Principios <small>uno por línea</small><textarea name="principles" rows="4"></textarea></label><label class="ag-field">Rituales <small>nombre | cadencia | qué hacemos</small><textarea name="rituals" rows="3"></textarea></label><label class="ag-field">Definición de terminado <small>una condición por línea</small><textarea name="qualityBar" rows="3"></textarea></label><label class="ag-field">Tono y voz<textarea name="voice" rows="2" maxlength="1000"></textarea></label><label class="ag-field">Cómo decidimos <small>una regla por línea</small><textarea name="decisionRules" rows="3"></textarea></label><label class="ag-field">Manifiesto<textarea name="markdown" rows="6" maxlength="40000"></textarea></label><div class="ag-actions"><button class="ag-primary">Guardar empresa</button></div></form><div class="ag-form"><h3>Conocimiento de la empresa</h3><p class="admin-note">Pegá un texto o subí un documento. Los agentes lo buscan por palabras en cualquier sala. De un PDF se guarda el archivo; para que lo citen, pegá el texto.</p><form id="org-text" class="ag-form"><label class="ag-field">Título<input name="title" required maxlength="200"></label><label class="ag-field">Texto<textarea name="body" required rows="6" maxlength="80000" placeholder="Pegá o escribí el texto de la empresa"></textarea></label><div class="ag-actions"><button class="ag-primary">Guardar texto</button></div></form><form id="org-file"><label class="ag-field">Documento<input type="file" name="file"></label><div class="ag-actions"><button class="ag-primary">Subir documento</button></div></form><div id="org-docs" class="admin-scroll"></div></div></div></div><div class="admin-panel" data-panel="rooms" hidden><div class="ag-form"><h3>Salas</h3><p class="admin-note">Eliminar borra la conversación, la mesa y los archivos de esa sala. No se puede deshacer.</p><div id="admin-rooms" class="admin-scroll"></div></div></div><div class="admin-panel" data-panel="models" hidden><div class="ag-form"><label class="ag-field">Conexiones<select id="connections"></select></label><button class="muted-btn" id="probe">Probar conexión</button><button class="muted-btn" id="refresh-models">Actualizar modelos disponibles</button><button class="muted-btn" id="discover-local">Detectar servidores locales</button><form id="provider" class="ag-form"><h3>Conectar proveedor</h3><label class="ag-field">Proveedor<select name="kind"></select></label><label class="ag-field">Nombre de la conexión<input required name="name" maxlength="80"></label><label class="ag-field">URL del servicio<input type="url" name="url"></label><label class="ag-field">Clave API<input type="password" name="key" autocomplete="new-password"></label><div class="ag-actions"><button class="ag-primary">Guardar conexión</button></div></form><form id="routing" class="ag-form"><h3>Modelos para los agentes</h3><label class="ag-field">Modelo principal<select name="primary"></select></label><label class="ag-field">Modelo de respaldo<select name="fallback"></select></label><label class="ag-field">Agregar modelo manual de la conexión seleccionada<input name="manual" placeholder="Identificador exacto del modelo"></label><button type="button" class="muted-btn" id="add-model">Agregar modelo a la lista</button><small>En modo automático, cada agente ordena los modelos según su especialidad y prueba el siguiente si falla. Las preferencias explícitas de cada agente tienen prioridad.</small><div class="ag-actions"><button type="submit" class="ag-primary">Guardar selección</button></div></form></div></div><div class="admin-panel" data-panel="connectors" hidden><div class="ag-form"><h3>Conectores</h3><p class="admin-note">Cada credencial entra cifrada a la bóveda y no vuelve a mostrarse. No la pegues en el chat. Los modelos de lenguaje se cargan en Modelos.</p><div id="admin-connectors" class="connector-groups"></div></div></div><div class="admin-panel" data-panel="vault" hidden><form id="vault" class="ag-form"><h3>Bóveda</h3><p class="admin-note">El valor se guarda cifrado y no vuelve a mostrarse. Los servicios de la app se cargan en Conectores. Acá quedan los secretos que no tienen tarjeta.</p><label class="ag-field">Nombre<input name="name" required maxlength="63" pattern="[a-z0-9][a-z0-9_.-]{0,62}" placeholder="github.token" list="vault-names" autocomplete="off"></label><datalist id="vault-names"><option value="github.token"></option><option value="git.token"></option><option value="n8n.api_key"></option><option value="deploy.hook_url"></option><option value="deploy.token"></option><option value="ssh.private_key"></option></datalist><label class="ag-field">Para qué es<input name="description" maxlength="300" placeholder="Token de GitHub de la fábrica"></label><label class="ag-field">Valor<input type="password" name="value" required autocomplete="new-password" maxlength="16384"></label><div class="ag-actions"><button class="ag-primary">Guardar secreto</button></div></form><div id="vault-list" class="admin-scroll"></div></div><p role="status" aria-live="polite"></p></div>`;
  document.body.append(d);d.showModal();
  const q=s=>d.querySelector(s),form=q("#provider"),routing=q("#routing"),selector=q("#connections"),status=q("[role=status]");
  const kind=form.elements.kind;let kinds,providers,settings,serverDefault; const modelsByConnection=new Map();
@@ -45,7 +45,7 @@ window.openAgoraAdmin = function openAdmin(){
  }
  kind.onchange=()=>{defaults();form.elements.key.value="";const p=matching();if(p?.kind===kind.value){selector.value=p.id;model();}syncMode();};
  form.elements.name.oninput=syncMode;selector.onchange=()=>{defaults();model();};
- q("#probe").onclick=()=>run(async()=>{const {result}=await api.post(`/model-providers/${encodeURIComponent(selector.value)}/test`);if(result.ok&&Array.isArray(result.models)){modelsByConnection.set(selector.value,result.models);renderModels();}return result.ok?`Conexión verificada en ${result.latencyMs} ms. ${result.models===null?"El proveedor no devolvió una lista de modelos.":result.models.length+" modelos detectados."}`:`Falló la prueba (${result.error?.kind||"proveedor"}). ${result.error?.kind==="rate_limit"?"Esperá antes de reintentar.":result.error?.kind==="provider_quota"?"Revisá el saldo o el plan de tu cuenta.":"Revisá la configuración del proveedor."}`;});
+ q("#probe").onclick=()=>run(async()=>{const {result}=await api.post(`/model-providers/${encodeURIComponent(selector.value)}/test`);if(result.ok&&Array.isArray(result.models)){modelsByConnection.set(selector.value,result.models);renderModels();}return result.ok?`Conexión verificada en ${result.latencyMs} ms. ${result.models===null?"El proveedor no devolvió una lista de modelos.":result.models.length+" modelos detectados."}`:`Falló la prueba (${result.error?.kind||"proveedor"}). ${result.error?.message||"Revisá la configuración del proveedor."}`;});
  form.onsubmit=e=>{e.preventDefault();run(async()=>{const fields=form.elements;const key=fields.key.value.trim();const existing=matching();if(existing&&existing.kind!==kind.value)throw Error("Ese nombre corresponde a otro proveedor. Elegí otro nombre.");const payload={kind:kind.value,name:fields.name.value.trim(),...(fields.url.value&&{baseUrl:fields.url.value}),...(key&&{apiKey:key})};const {provider}=existing?await api.put("/model-providers/"+encodeURIComponent(existing.id),payload):await api.post("/model-providers",payload);fields.key.value="";await refresh(provider.id);try{const {result}=await api.post("/model-providers/"+encodeURIComponent(provider.id)+"/test");if(result.ok&&Array.isArray(result.models)){modelsByConnection.set(provider.id,result.models);renderModels();return "Conexión guardada. Modelos detectados: "+result.models.length+".";}return result.ok?"Conexión guardada. El proveedor no devolvió una lista; podés agregar un modelo manualmente.":"Conexión guardada. La detección falló: "+(result.error?.kind||"error del proveedor")+". Probá la conexión para volver a intentar.";}catch(error){return "Conexión guardada. No se pudieron detectar modelos: "+error.message;}});};
  routing.onsubmit=e=>{e.preventDefault();run(async()=>{
    const primary=routing.elements.primary.value, fallback=routing.elements.fallback.value;
@@ -120,6 +120,131 @@ window.openAgoraAdmin = function openAdmin(){
   for(const button of q(".admin-tabs").querySelectorAll("[data-tab]"))button.setAttribute("aria-selected",String(button===tab));
   for(const panel of d.querySelectorAll("[data-panel]"))panel.hidden=panel.dataset.panel!==tab.dataset.tab;
   if(tab.dataset.tab==="vault")run(async()=>{await loadSecrets();return "Bóveda al día.";});
+  if(tab.dataset.tab==="rooms")run(async()=>{await loadRooms();return "Salas al día.";});
+  if(tab.dataset.tab==="connectors")run(async()=>{await loadConnectors();return "Conectores al día.";});
+ };
+ async function loadRooms(){
+  const {rooms}=await api.get("/org/rooms");
+  const box=q("#admin-rooms");
+  box.replaceChildren();
+  if(!rooms.length){const note=document.createElement("p");note.className="admin-note";note.textContent="No hay salas.";box.append(note);return;}
+  const ul=document.createElement("ul");ul.className="admin-docs";
+  for(const room of rooms){
+   const li=document.createElement("li");
+   const text=document.createElement("div");
+   const title=document.createElement("strong");title.textContent=room.name;
+   const detail=document.createElement("small");
+   detail.textContent=(room.kind==="department"?"Departamento":"Proyecto")+(room.archivedAt?" · archivada":"");
+   text.append(title,detail);
+   const button=document.createElement("button");
+   button.type="button";button.className="ag-quiet";button.textContent="Eliminar";
+   button.dataset.room=room.id;button.dataset.name=room.name;
+   li.append(text,button);ul.append(li);
+  }
+  box.append(ul);
+ }
+ q("#admin-rooms").onclick=event=>{
+  const button=event.target.closest("[data-room]");
+  if(!button)return;
+  const name=button.dataset.name||"esta sala";
+  if(!window.confirm("¿Eliminar «"+name+"»? Se borra la conversación, la mesa y los archivos. No se puede deshacer."))return;
+  run(async()=>{
+   await api.del("/rooms/"+encodeURIComponent(button.dataset.room));
+   window.dispatchEvent(new CustomEvent("agora-room-deleted",{detail:{id:button.dataset.room}}));
+   await loadRooms();
+   return "Sala eliminada.";
+  });
+ };
+ async function loadConnectors(){
+  const {connectors}=await api.get("/connectors");
+  const root=q("#admin-connectors");
+  root.replaceChildren();
+  let current="";
+  let grid;
+  for(const item of connectors){
+   if(item.group!==current){
+    current=item.group;
+    const section=document.createElement("section");
+    const heading=document.createElement("h3");
+    heading.textContent=item.group;
+    grid=document.createElement("div");
+    grid.className="connector-grid";
+    section.append(heading,grid);
+    root.append(section);
+   }
+   const card=document.createElement("form");
+   card.className="connector-card";
+   card.dataset.connector=item.id;
+   card.dataset.name=item.name;
+   const head=document.createElement("header");
+   const title=document.createElement("strong");
+   title.textContent=item.name;
+   const state=document.createElement("span");
+   state.className="connector-state"+(item.status==="conectado"?" is-on":"");
+   state.textContent=item.status==="conectado"?"Conectado":"Sin conectar";
+   head.append(title,state);
+   const summary=document.createElement("p");
+   summary.textContent=item.summary;
+   card.append(head,summary);
+   for(const field of item.fields){
+    const label=document.createElement("label");
+    label.className="ag-field";
+    label.append(document.createTextNode(field.label));
+    const input=document.createElement(field.multiline?"textarea":"input");
+    if(!field.multiline){input.type="password";input.autocomplete="new-password";}
+    else input.rows=4;
+    input.dataset.secret=field.name;
+    input.dataset.saved=field.saved?"1":"";
+    input.placeholder=field.saved?"Guardado · escribí otro para reemplazar":field.hint;
+    input.maxLength=16384;
+    label.append(input);
+    card.append(label);
+   }
+   const actions=document.createElement("div");
+   actions.className="ag-actions";
+   const save=document.createElement("button");
+   save.className="ag-primary";
+   save.type="submit";
+   save.textContent="Guardar";
+   actions.append(save);
+   if(item.fields.some(field=>field.saved)){
+    const remove=document.createElement("button");
+    remove.type="button";
+    remove.className="ag-quiet";
+    remove.dataset.disconnect=item.id;
+    remove.textContent="Quitar";
+    actions.append(remove);
+   }
+   card.append(actions);
+   grid.append(card);
+  }
+ }
+ q("#admin-connectors").onclick=event=>{
+  const button=event.target.closest("[data-disconnect]");
+  if(!button)return;
+  const card=button.closest("form");
+  const name=card.dataset.name||"este conector";
+  if(!window.confirm("¿Quitar las credenciales de «"+name+"»? Dejan de usarse en las salas."))return;
+  const names=[...card.querySelectorAll("[data-saved='1']")].map(input=>input.dataset.secret);
+  run(async()=>{
+   for(const secret of names)await api.del("/secrets/"+encodeURIComponent(secret));
+   await loadConnectors();
+   return "Conector desconectado.";
+  });
+ };
+ q("#admin-connectors").onsubmit=event=>{
+  event.preventDefault();
+  const card=event.target;
+  run(async()=>{
+   const filled=[...card.querySelectorAll("[data-secret]")].filter(input=>input.value.trim());
+   if(!filled.length)throw Error("Escribí la credencial que querés guardar.");
+   for(const input of filled){
+    await api.put("/secrets/"+encodeURIComponent(input.dataset.secret),{value:input.value,description:card.dataset.name||""});
+    input.value="";
+   }
+   await loadConnectors();
+   return "Conector guardado.";
+  });
  };
  q("#vault").onsubmit=event=>{event.preventDefault();run(async()=>{
   const fields=q("#vault").elements;
@@ -127,7 +252,7 @@ window.openAgoraAdmin = function openAdmin(){
   await api.put("/secrets/"+encodeURIComponent(name),{value:fields.value.value,description:fields.description.value.trim()});
   fields.value.value="";
   await loadSecrets();
-  return name==="github.token"?"Secreto guardado. Reiniciá Ágora para que la sala AI Factory lo use.":"Secreto guardado.";
+  return "Secreto guardado.";
  });};
  q("#vault-list").onclick=event=>{
   const button=event.target.closest("[data-secret]");

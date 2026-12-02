@@ -255,6 +255,37 @@ export async function replyMessage(
   return toDto(row);
 }
 
+/** Un solo WhatsApp a un número que la persona de la sala ya pidió. No abre una campaña. */
+export async function sendDirect(
+  q: Queryable,
+  actor: Actor,
+  roomId: string,
+  input: { to: string; text: string }
+): Promise<{ sent: true; messageId: string | null }> {
+  const { room: current } = await room(q, actor, roomId, "write");
+  const digits = input.to.replace(/\D/g, "");
+  if (digits.length < 8 || digits.length > 15) throw badRequest("whatsapp_phone", "El teléfono tiene que tener entre 8 y 15 dígitos.");
+  const text = input.text.trim();
+  if (!text) throw badRequest("whatsapp_empty", "Escribe el mensaje.");
+  if (link.status(current.id).status !== "connected") throw badRequest("whatsapp_offline", "WhatsApp no está conectado en esta sala.");
+  const jid = `${digits}@s.whatsapp.net`;
+  const sentId = await link.sendText(current.id, jid, text);
+  const hidden = opacify(text);
+  await insert(q, {
+    id: sentId ? `wa:${jid}:${sentId}` : undefined,
+    orgId: current.org_id,
+    roomId: current.id,
+    contactKey: jid,
+    contactLabel: `+${digits}`,
+    contactPhone: digits,
+    direction: "out",
+    text: hidden.text,
+    redactions: hidden.redactions,
+    status: "sent"
+  });
+  return { sent: true, messageId: sentId ?? null };
+}
+
 async function insert(q: Queryable, input: {
   id?: string; orgId: string; roomId: string; contactKey: string; contactLabel: string;
   contactName?: string; contactPhone?: string;

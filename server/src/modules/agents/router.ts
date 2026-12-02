@@ -1,5 +1,6 @@
 import type { Queryable } from "../../lib/db.ts";
 import { loadAgentConfigs } from "./config.ts";
+import { isContinuation } from "./turn-input.ts";
 
 const fold = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -48,6 +49,21 @@ export async function routeMessage(
   });
   if (mentioned) return selected(mentioned, true);
   if (/(?:^|[\s(¿¡,.;:])@[\w-]+/.test(text)) return null;
+
+  if (isContinuation(input.text)) {
+    const [last] = await q.query<{ id: string }>(
+      `SELECT m.author_id AS id
+         FROM message m
+         JOIN room_membership mb ON mb.room_id = m.room_id AND mb.principal_type = 'agent'
+           AND mb.principal_id = m.author_id AND mb.role = 'agent'
+         JOIN agent a ON a.id = m.author_id AND a.org_id = $2 AND a.archived_at IS NULL
+        WHERE m.room_id = $1 AND m.author_type = 'agent'
+        ORDER BY m.seq DESC
+        LIMIT 1`,
+      [input.roomId, input.orgId]
+    );
+    if (last) return selected({ id: last.id, slug: "", name: "", role: "" });
+  }
 
   const configs = await loadAgentConfigs(q, input.orgId, input.roomId, agents.map((agent) => agent.id), input.defaultModel);
   const auto = agents.filter((agent) => configs.get(agent.id)?.config.routing.mode !== "mention");

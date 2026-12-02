@@ -84,14 +84,16 @@
   const uid = () => root.crypto?.randomUUID ? root.crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
 
   const LIVE_EVENTS = [
-    "snapshot", "room.created", "room.archived", "room.member_added", "room.member_removed", "message.created",
+    "snapshot", "room.created", "room.archived", "room.deleted", "room.member_added", "room.member_removed", "message.created",
     "artifact.created", "artifact.revision_created", "soul.updated", "drive.file_added", "drive.file_removed",
     "meet.participant_joined", "meet.participant_left", "meet.started", "meet.finished", "meet.settings_updated",
     "meet.recording_changed", "meet.transcript_segment", "meet.agent_invited", "meet.agent_joined", "meet.agent_left",
     "meet.summary_ready", "meet.guest_link_created",
     "schedule.created", "schedule.updated", "schedule.deleted", "schedule.triggered",
     "agent.job_started", "agent.job_progress", "agent.job_finished", "agent.job_failed",
-    "workflow.run_started", "workflow.step_updated", "workflow.run_finished", "tool.approval_requested"
+    "workflow.run_started", "workflow.step_updated", "workflow.run_finished", "tool.approval_requested",
+    "room.pulse",
+    "desk.updated"
   ];
 
   /**
@@ -211,6 +213,10 @@
       const payload = event.payload || {};
       switch (type) {
         case "message.created": {
+          if (payload.desk) {
+            room.extra = room.extra || {};
+            room.extra.desk = payload.desk;
+          }
           const message = toMessage(payload.message);
           if (room.messages.some((m) => m.id === message.id)) return;
           const pending = room.messages.findIndex((m) => m.pending && m.author === message.author && m.text === message.text);
@@ -245,6 +251,10 @@
         case "room.archived":
           room.archivedAt = payload.room?.archivedAt || new Date().toISOString();
           break;
+        case "room.deleted":
+          disconnect(room.id);
+          state.rooms = state.rooms.filter((item) => item.id !== room.id);
+          break;
         case "soul.updated":
           room.soul = payload.soul;
           break;
@@ -269,6 +279,14 @@
         case "meet.finished":
           room.meet.participants = [];
           room.meet.session = null;
+          break;
+        case "room.pulse":
+          room.extra = room.extra || {};
+          room.extra.pulse = { state: payload.state || "idle", at: payload.at || null, agentAt: payload.agentAt || null };
+          break;
+        case "desk.updated":
+          room.extra = room.extra || {};
+          if (payload.desk) room.extra.desk = payload.desk;
           break;
       }
     }

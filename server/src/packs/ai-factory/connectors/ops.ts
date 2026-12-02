@@ -36,6 +36,16 @@ export const SERVER_COMMANDS = {
 } as const;
 export type ServerCommand = keyof typeof SERVER_COMMANDS;
 
+/** Lecturas fijas. Ninguna recibe texto del modelo. */
+export const SERVER_READS = {
+  system: "uname -srm",
+  php: "php -v",
+  database: "systemctl is-active mysql mariadb postgresql; exit 0",
+  moodle: "for p in /var/www/html/moodle/version.php /var/www/moodle/version.php; do if [ -f \"$p\" ]; then php -r 'include $argv[1]; echo \"moodle \",($version??\"?\"),\" \",($release??\"\"),\"\\n\";' \"$p\"; fi; done; exit 0",
+  survey: "set +e; uname -srm; echo '---'; php -v; echo '---'; systemctl is-active mysql mariadb postgresql apache2 nginx; echo '---'; for p in /var/www/html/moodle/version.php /var/www/moodle/version.php; do if [ -f \"$p\" ]; then php -r 'include $argv[1]; echo \"moodle \",($version??\"?\"),\" \",($release??\"\"),\"\\n\";' \"$p\"; fi; done; exit 0"
+} as const;
+export type ServerRead = keyof typeof SERVER_READS;
+
 export const hostName = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 export const serviceName = /^[a-z0-9][a-z0-9@._-]{0,99}$/i;
 
@@ -61,6 +71,7 @@ const summarize = (host: string, disks: DiskUsage[], extra: Partial<ServerHealth
 export interface OpsApi {
   readonly mode: ConnectorMode;
   health(host: string): Promise<ServerHealth>;
+  read(host: string, probe: ServerRead): Promise<{ host: string; probe: ServerRead; command: string; exitCode: number; output: string }>;
   command(host: string, command: ServerCommand, service?: string): Promise<{ host: string; command: string; exitCode: number; output: string }>;
 }
 
@@ -99,6 +110,14 @@ export class MockOps implements OpsApi {
       const server = await this.server(q, host);
       return summarize(host, server.disks, { load: server.load, memory: server.memory, uptime: "up 41 days, 3 hours" });
     });
+  }
+
+  read(host: string, probe: ServerRead) {
+    const command = SERVER_READS[probe];
+    const output = probe === "survey"
+      ? "(simulado) Linux 6.8.0\n---\nPHP 8.2.12 (cli)\n---\nactive\nactive\ninactive\n---\nmoodle 4.5.1\ncódigo 0"
+      : `(simulado) ${probe}\ncódigo 0`;
+    return Promise.resolve({ host, probe, command, exitCode: 0, output });
   }
 
   command(host: string, command: ServerCommand, service?: string) {
@@ -171,6 +190,12 @@ export class LiveOps implements OpsApi {
       memory: mem ? { totalMb: Number(mem[1]), usedMb: Number(mem[2]) } : null,
       uptime: uptime.trim()
     });
+  }
+
+  async read(host: string, probe: ServerRead) {
+    const command = SERVER_READS[probe];
+    const { exitCode, output } = await this.ssh(host, command);
+    return { host, probe, command, exitCode, output: output.slice(0, 20_000) };
   }
 
   async command(host: string, command: ServerCommand, service?: string) {

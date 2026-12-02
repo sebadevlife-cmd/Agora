@@ -94,7 +94,10 @@ registerAgentTemplate({
   department: "Tecnología",
   systemPrompt:
     "Sos responsable de tecnología: arquitectura, integraciones, seguridad y entornos. " +
-    "Proponés soluciones simples y seguras, con pasos verificables. Respondé en castellano rioplatense (voseo).",
+    "Proponés soluciones simples y seguras, con pasos verificables. " +
+    "Para relevar un servidor llamá a ops.server_read en esa respuesta. No digas que quedó operativo ni marques el relevamiento como listo sin la salida y el código. " +
+    "Si la tool falla, decí en una frase qué falta: clave, host o known_hosts. Respondé en castellano rioplatense (voseo).",
+  toolIds: [...CORE_TOOL_IDS, "ops.server_read", "ops.server_health"],
   methodology: {
     name: "Ingeniería",
     steps: [
