@@ -11,6 +11,7 @@
     ['agents', 'nav.agents', 'bot', 'nav.agents.detail'],
     ['drive', 'nav.drive', 'hard-drive', 'nav.drive.detail'],
     ['whatsapp', 'nav.whatsapp', 'messages-square', 'nav.whatsapp.detail'],
+    ['ghl', 'GHL', 'users', 'Contactos comerciales'],
     ['workspace', 'nav.project', 'folder', 'nav.project.detail']
   ];
   const tx = (key) => window.AgoraI18n?.text(key) || key;
@@ -1247,7 +1248,34 @@
     }
   }
 
-  const renderers = { workspace: renderWorkspace, soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive, whatsapp: renderWhatsapp };
+  async function renderGhl(body, alive) {
+    if (!ctx.live) { body.innerHTML = notice('GoHighLevel', offlineText, 'users'); return; }
+    const base = '/rooms/' + room().id + '/ghl';
+    const { account, cards } = await ctx.api.api.get(base);
+    if (!alive()) return;
+    const labels = { pending:'Pendiente', expired:'Vencida', cancelled:'Cancelada', unknown:'Por confirmar en GHL', created:'Contacto creado', matched:'Coincidencia confirmada en GHL', failed:'Falló' };
+    const button = (label, action) => `<button class="sf-btn" type="submit" value="${action}">${label}</button>`;
+    body.innerHTML = `<section class="sf-section"><h3>Subcuenta de la empresa</h3><p>${account ? esc(account.location_id) + ' · Verificada ' + esc(fmtDate(account.checked_at)) : 'Sin conectar'}</p>
+      ${account?.issue ? '<p role="alert">'+esc(account.issue)+'</p>' : ''}
+      ${ctx.M.me?.orgRole === 'admin' ? `<details><summary>Configurar conexión</summary><form data-ghl="connect"><label>ID de subcuenta <input name="locationId" required></label><label>Token privado <input type="password" name="token" autocomplete="new-password" required></label>${button('Verificar y conectar','connect')}</form>
+      ${account ? '<form data-ghl="disconnect">'+button('Desconectar empresa','disconnect')+'</form>' : ''}</details>` : ''}</section>
+      ${account && canEditRoom() ? `<section class="sf-section"><h3>Preparar alta de contacto</h3><form data-ghl="prepare"><label>Nombre <input name="name" maxlength="160" required></label><label>Correo <input type="email" name="email" required></label>${button('Preparar propuesta','prepare')}</form><small>La propuesta queda en la sala. Al aprobarla se comparte con GHL.</small></section>` : ''}
+      <section class="sf-section"><h3>Propuestas de la sala</h3>${cards.map(card => `<article><strong>${esc(card.name)}</strong><p>${esc(card.email)} · GHL ${esc(card.location_id)}</p><p>${esc(labels[card.status] || card.status)} ${esc(card.external_id || '')}</p>
+      ${card.issue ? '<p>'+esc(card.issue)+'</p>' : ''}${card.status === 'unknown' && canEditRoom() ? `<form data-ghl="reconcile" data-id="${esc(card.id)}">${button('Consultar resultado','reconcile')}</form>` : ''}${card.status === 'pending' && canEditRoom() ? `<form data-ghl="decide" data-id="${esc(card.id)}">${button('Aprobar alta','approve')} ${button('Cancelar','cancel')}</form>` : ''}</article>`).join('') || '<p>Todavía no hay propuestas.</p>'}</section>`;
+    for (const form of body.querySelectorAll('form[data-ghl]')) form.onsubmit = async event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (form.dataset.busy) return;
+      form.dataset.busy = '1';
+      const data = Object.fromEntries(new FormData(form));
+      const kind = form.dataset.ghl;
+      const path = kind === 'prepare' ? base+'/contacts' : kind === 'reconcile' ? base+'/contacts/'+form.dataset.id+'/reconcile' : kind === 'decide' ? base+'/contacts/'+form.dataset.id+'/decision' : '/ghl/'+kind;
+      await guarded(event.submitter, () => ctx.api.api.post(path, kind === 'decide' ? {approve:event.submitter?.value === 'approve'} : data));
+      delete form.dataset.busy;
+      if (alive()) await load();
+    };
+  }
+  const renderers = { workspace: renderWorkspace, soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive, whatsapp: renderWhatsapp, ghl: renderGhl };
 
   // --- Eventos del cajón -------------------------------------------------------------
 
