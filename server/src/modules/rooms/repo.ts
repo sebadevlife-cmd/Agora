@@ -101,6 +101,14 @@ export async function listRoomsFor(
   );
 }
 
+export async function listOrgRooms(q: Queryable, orgId: string): Promise<RoomRow[]> {
+  return q.query<RoomRow>(
+    `SELECT * FROM room WHERE org_id = $1
+      ORDER BY CASE kind WHEN 'department' THEN 0 ELSE 1 END, archived_at IS NOT NULL, name`,
+    [orgId]
+  );
+}
+
 export async function setArchived(q: Queryable, roomId: string, archived: boolean): Promise<RoomRow> {
   const [row] = await q.query<RoomRow>(
     `UPDATE room SET archived_at = CASE WHEN $2::boolean THEN now() ELSE NULL END, updated_at = now()

@@ -3,7 +3,7 @@ import { OUTBOX_CHANNEL } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { armTimer, forgetMemory, peekMemory, remember } from "../always-on/service.ts";
 import { roomReaders } from "../events/presence.ts";
-import type { Queue } from "../jobs/queue.ts";
+import type { JobQueue } from "../jobs/queue.ts";
 import type { Runtime } from "../jobs/runtime.ts";
 import type { MessageDto } from "../messages/service.ts";
 import { learnDecisionRule } from "../soul/service.ts";
@@ -15,17 +15,58 @@ import { mentionedAgents, routeMessage, writableAgents } from "./router.ts";
 
 export const AGENT_REPLY_JOB = "agent.reply";
 
+const MENTION_BURST_LIMIT = 6;
+const AGENT_ONLY_BURST_LIMIT = 2;
+
+async function recentAgentMessagesSinceHuman(q: Queryable, roomId: string): Promise<number> {
+  const [lastHuman] = await q.query<{ seq: string }>(
+    `SELECT seq FROM message WHERE room_id = $1 AND author_type = 'human' ORDER BY seq DESC LIMIT 1`,
+    [roomId]
+  );
+  if (!lastHuman) return Number.POSITIVE_INFINITY;
+  const [count] = await q.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM message
+      WHERE room_id = $1 AND author_type = 'agent' AND seq > $2::bigint`,
+    [roomId, lastHuman.seq]
+  );
+  return count?.n ?? 0;
+}
+
+async function agentHasRunningJob(q: Queryable, roomId: string, agentId: string): Promise<boolean> {
+  const [row] = await q.query(
+    `SELECT 1 FROM job
+      WHERE room_id = $1 AND agent_id = $2 AND kind = $3 AND status = 'running'
+      LIMIT 1`,
+    [roomId, agentId, AGENT_REPLY_JOB]
+  );
+  return Boolean(row);
+}
+
 /** Una mención @agente en un mensaje de otro agente lo despierta una sola vez. */
-async function delegateMention(q: Queryable, queue: Queue, orgId: string, roomId: string, message: MessageDto): Promise<number> {
+async function delegateMention(q: Queryable, queue: JobQueue, orgId: string, roomId: string, message: MessageDto): Promise<number> {
+  // Guarda de ráfaga: después de un mensaje humano se permite una sola vuelta agente-a-agente.
+  // Si ya hay dos o más mensajes de agentes desde el último humano, no encolamos más.
+  const agentMessagesSinceHuman = await recentAgentMessagesSinceHuman(q, roomId);
+  if (agentMessagesSinceHuman >= AGENT_ONLY_BURST_LIMIT) return 0;
+
   const agents = await writableAgents(q, orgId, roomId);
-  const targets = mentionedAgents(message.text, agents).filter((agent) => agent.id !== message.author.id);
+  const running = await q.query<{ agent_id: string }>(
+    `SELECT agent_id FROM job
+      WHERE room_id = $1 AND kind = $2 AND status = 'running' AND agent_id = ANY($3::uuid[])`,
+    [roomId, AGENT_REPLY_JOB, agents.map((agent) => agent.id)]
+  );
+  const runningIds = new Set(running.map((row) => row.agent_id));
+
+  const targets = mentionedAgents(message.text, agents).filter((agent) =>
+    agent.id !== message.author.id && !runningIds.has(agent.id)
+  );
   if (!targets.length) return 0;
   const [recent] = await q.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM job
       WHERE room_id = $1 AND kind = $2 AND idempotency_key LIKE 'mention:%' AND created_at > now() - interval '1 hour'`,
     [roomId, AGENT_REPLY_JOB]
   );
-  if ((recent?.n ?? 0) >= 6) return 0;
+  if ((recent?.n ?? 0) >= MENTION_BURST_LIMIT) return 0;
   let enqueued = 0;
   for (const agent of targets) {
     const { created } = await queue.enqueueTx(q, {
@@ -156,6 +197,8 @@ export class MessageTrigger {
           });
         }
         if (!agent) continue;
+        // No encolar si el agente elegido ya está corriendo un trabajo en la sala (mención a sí mismo / ya en ejecución).
+        if (await agentHasRunningJob(q, row.room_id, agent.id)) continue;
         const actor: Actor = { orgId: row.org_id, principal: message.author };
         const steer = await steerFor(q, actor, row.room_id, agent.id, message);
         const waitMs = agent.direct || !readers.size ? 0 : humanCount === 1

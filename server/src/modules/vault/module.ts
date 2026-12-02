@@ -3,6 +3,7 @@ import { actorOf } from "../../lib/auth.ts";
 import { notFound } from "../../lib/errors.ts";
 import { defineModule } from "../../lib/module.ts";
 import { runtimeOf } from "../jobs/runtime.ts";
+import { CONNECTOR_CATALOG, connectorState } from "./connectors.ts";
 import { SECRET_NAME, Vault } from "./service.ts";
 
 const nameParams = z.object({ name: z.string() });
@@ -35,6 +36,17 @@ export default defineModule({
     };
 
     api.get("/secrets", async (request) => ({ secrets: await vault.list(ctx.db, actorOf(request)) }));
+
+    api.get("/connectors", async (request) => {
+      const secrets = await vault.list(ctx.db, actorOf(request));
+      const present = new Set(secrets.map((secret) => secret.name));
+      return {
+        connectors: CONNECTOR_CATALOG.map((item) => {
+          const fields = item.fields.map((field) => ({ ...field, saved: present.has(field.name) }));
+          return { ...item, fields, status: connectorState(fields.filter((field) => field.saved).length) };
+        })
+      };
+    });
 
     api.put("/secrets/:name", async (request, reply) => {
       const name = parseName(request.params);

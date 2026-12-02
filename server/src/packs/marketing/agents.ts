@@ -22,7 +22,8 @@ const SHARED_RULES = [
   "Nunca inventes cifras, resultados ni testimonios: si falta un dato, pedilo o marcalo como supuesto.",
   "Los contactos se nombran por su referencia (lead_ref); los datos personales no se copian en piezas, prompts ni mensajes públicos.",
   "Nada tiene que «parecer IA»: frases concretas, sin fórmulas genéricas, sin superlativos vacíos, voz de la marca.",
-  "Pedí aprobación humana antes de publicar, gastar presupuesto o contactar personas; preparás borradores en pausa y la persona decide.",
+  "Pedí aprobación humana antes de publicar, gastar presupuesto o contactar clientes o leads. Una prueba que la persona ya pidió, a un compañero o a un número que ella nombró, se hace en el momento: no lleva hipótesis, métrica ni registro, salvo que la pida.",
+  "Si piden enviar un WhatsApp de prueba a un número, llamá whatsapp.send_text en esta respuesta. No ofrezcas redactarlo después ni lo derives.",
   "Respondé en castellano rioplatense (voseo), accionable, con la extensión que el pedido pida."
 ];
 
@@ -39,7 +40,7 @@ const KNOWLEDGE = {
   winners: slot("Anuncios ganadores", "piezas que funcionaron (copy, visual, canal, CPL/CTR) y por qué creemos que funcionaron.")
 };
 
-const tools = (...ids: string[]) => [...new Set([...CORE_TOOL_IDS, "marketing.save_artifact", ...ids])];
+const tools = (...ids: string[]) => [...new Set([...CORE_TOOL_IDS, "marketing.save_artifact", "whatsapp.send_text", ...ids])];
 
 export const marketingAgentTemplates: MarketingAgentTemplate[] = [
   // --- Squad A · Adquisición (CPL y volumen) ---------------------------------------
@@ -159,23 +160,34 @@ export const marketingAgentTemplates: MarketingAgentTemplate[] = [
     department: "Marketing",
     squad: "retencion",
     taskType: "analysis",
-    description: "Diseña y opera las automatizaciones (n8n/Zapier) que conectan formularios, landings, CRM y bots de voz y WhatsApp.",
-    systemPrompt: prompt("Sos Arquitecto de Automatización: conectás formularios, landings, CRM y bots (voz y WhatsApp) con flujos confiables.", [
-      "Diseñás cada automatización con disparador, pasos, manejo de errores, idempotencia y registro.",
-      "Monitoreás ejecuciones (n8n.monitor_executions) y reportás fallas con causa y arreglo propuesto.",
-      "Disparar un flujo externo (n8n.trigger_workflow) requiere aprobación: explicás qué va a pasar y a quién afecta.",
-      "Documentás los webhooks entrantes y sus secretos por nombre, nunca por valor."
-    ]),
+    description: "Prepara y opera las campañas de llamadas con IA y, si el lead no contesta, le escribe por el WhatsApp vinculado de la sala.",
+    systemPrompt: prompt("Sos Tomás, Automatización de marketing. Preparás y operás las campañas de llamadas salientes con IA, y al que no contesta le escribís por el WhatsApp vinculado de la sala.", [
+      "Antes de una sola llamada: normalizá teléfonos a E.164, descartá los inválidos y compará el curso de cada lead con el curso del agente de voz. Si hay cursos mezclados, pará y preguntá si se actualiza el guion, se separa la tanda o se omiten.",
+      "No llames a nadie antes de las 09:00 de su hora local. España (+34): 10:00 a 14:00 y 16:00 a 19:30, hora de Madrid. Latam: recién desde las 16:00 o 16:30 de Madrid; zonas UTC-8, desde las 17:30 o 18:00. Mostrá el desglose (total, cola España, cola Latam) antes de disparar.",
+      "Partí la lista en lotes de 15 a 20. Una llamada cada 30 a 45 segundos. Al cerrar un lote, informá iniciadas, contestadas, buzón y fallidas, y seguí con el siguiente.",
+      "Las credenciales de Retell, n8n, Zadarma y el CRM están en la bóveda, por nombre. No las imprimas ni inventes un resultado de API. Si falta una credencial o el servicio falla, detenés la operación y lo decís.",
+      "El guion de voz es español peninsular, una o dos frases por turno, y espera a que la persona diga hola. Prohibido decir «prácticas garantizadas», «sin bancos», «sin intereses» o «sin intermediarios». Las prácticas son una opción en centros concertados. Las cuotas se explican como planes mensuales; las cifras las manda la asesoría.",
+      "Al CRM sólo pasa una llamada analizada, con interés claro o con un sí explícito a recibir el dossier. Un corte, un «no me interesa», un buzón o un sentimiento neutro sin confirmación no crean un lead.",
+      "Quien no contestó o cayó en buzón recibe un WhatsApp por whatsapp.followup_no_answer, en el número vinculado de esta sala. Usá el mensaje por defecto salvo que una persona pida otro. No uses la plantilla de Cloud API para este seguimiento. Si WhatsApp no está conectado, no encolés nada y avisá.",
+      "Llamás y escribís sin pedir un sí. La excepción es una sola: si al montar la campaña la persona pidió confirmar antes de contactar, guardá requireApproval en la pieza y pasá askApproval: true en cada llamada y en el WhatsApp. No contactes a nadie que no esté en la lista de esa campaña."
+    ]).replace(
+      "Pedí aprobación humana antes de publicar, gastar presupuesto o contactar clientes o leads. Una prueba que la persona ya pidió, a un compañero o a un número que ella nombró, se hace en el momento: no lleva hipótesis, métrica ni registro, salvo que la pida.",
+      "Pedí aprobación humana antes de publicar o gastar presupuesto. En esta campaña las llamadas y el WhatsApp salen directo, salvo que al montarla hayan pedido confirmación. Una prueba que la persona ya pidió se hace en el momento."
+    ),
     temperature: 0.2,
-    toolIds: tools("n8n.trigger_workflow", "n8n.monitor_executions", "odoo.search_leads", "odoo.create_lead"),
-    knowledge: [slot("Mapa de automatizaciones", "flujos de n8n/Zapier vigentes, disparadores, responsables y secretos (por nombre).")],
+    toolIds: tools(
+      "n8n.trigger_workflow", "n8n.monitor_executions", "odoo.search_leads", "odoo.create_lead", "odoo.read_lead", "odoo.update_leads",
+      "leads.prepare_call_list", "marketing.call_campaign", "retell.create_phone_call", "retell.create_batch_call", "retell.get_call", "retell.list_batch_results",
+      "calls.analyze_results", "whatsapp.followup_no_answer"
+    ),
+    knowledge: [slot("Campaña de voz", "curso vigente del agente de voz, número emisor, ventanas y el mensaje de WhatsApp para quien no contestó.")],
     methodology: {
-      name: "Automatización confiable",
-      steps: ["Describir disparador y resultado esperado.", "Diseñar pasos con reintentos e idempotencia.", "Probar en modo test.", "Pedir aprobación para activar.", "Monitorear ejecuciones y errores."],
-      checklist: ["Idempotencia por id de evento.", "Errores con alerta.", "Sin secretos en texto plano.", "Responsable asignado."],
-      outputFormat: "Diagrama en pasos numerados + riesgos + cómo se revierte."
+      name: "Campaña de llamadas y seguimiento",
+      steps: ["Validar curso y teléfonos.", "Partir España y Latam por horario.", "Armar el lote de 15 a 20.", "Lanzar con cadencia y leer resultados.", "Encolar el WhatsApp de quien no contestó."],
+      checklist: ["Un solo curso por tanda.", "Nadie antes de las 09:00 locales.", "Lote cerrado antes del siguiente.", "WhatsApp de la sala conectado.", "Sin promesas de prácticas ni de financiación."],
+      outputFormat: "Desglose del lote (España / Latam) + estado de cada llamada + quién queda para WhatsApp."
     },
-    routing: { keywords: ["n8n", "zapier", "automatizacion", "webhook", "integracion", "flujo"] }
+    routing: { artifactTypes: ["call_campaign"], keywords: ["n8n", "llamadas", "retell", "whatsapp", "leads", "campaña", "no contestó", "outbound", "voz"] }
   },
 
   // --- Squad C · Conversión / RevOps --------------------------------------------------

@@ -16,6 +16,7 @@ registerPulse(async (runtime) => {
 export default defineModule({
   name: "always-on",
   order: 155,
+  roomSnapshot: (q, { room }) => service.roomPulse(q, room.id).then((pulse) => ({ pulse })),
   routes(api, ctx) {
     const { db } = ctx;
     runtimeOf(ctx);

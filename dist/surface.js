@@ -1031,6 +1031,17 @@
       return el;
     };
 
+    const desk = r.extra && r.extra.desk && r.extra.desk.project ? r.extra.desk : null;
+    if (desk) {
+      const owners = section('Responsables');
+      append(owners, 'p', `Proyecto: ${desk.project.title}. Seguimiento: ${desk.project.coordinator.name}.`);
+      if (!desk.tasks.length) append(owners, 'p', 'Todavía no hay tareas con responsable.');
+      for (const task of desk.tasks) {
+        const row = append(owners, 'p', '');
+        row.textContent = `${task.title} — ${task.status}. A cargo de ${task.owner ? task.owner.name : 'nadie todavía'}.`;
+      }
+    }
+
     const minutes = section('Acta de la conversación');
     append(minutes, 'p', 'Ágora toma las líneas del chat que empiezan con «Tarea:», «Acción:», «Acuerdo:» o «Decisión:». Revisá el borrador antes de guardar.');
     const draft = [

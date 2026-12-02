@@ -157,7 +157,7 @@ export async function connectionFromRow(runtime: Runtime, row: ProviderRow): Pro
   }
   return {
     id: row.id, orgId: row.org_id, kind: row.kind, name: row.name, protocol,
-    baseUrl: row.base_url ?? defaultBaseUrl(definition, row.options, protocol), locality: row.locality, apiKey,
+    baseUrl: row.base_url ?? defaultBaseUrl(definition, row.options, protocol), locality: row.locality, apiKey: apiKey?.trim(),
     options: row.options, defaults: row.defaults ?? {}, source: "db", enabled: row.enabled,
     timeoutMs: Number(row.options.timeoutMs ?? runtime.env.modelTimeoutMs)
   };

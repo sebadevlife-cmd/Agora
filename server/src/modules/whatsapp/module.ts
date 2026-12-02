@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { actorOf } from "../../lib/auth.ts";
 import { defineModule } from "../../lib/module.ts";
+import "./tools.ts";
 import * as service from "./service.ts";
 
 const roomParams = z.object({ roomId: z.string() });

@@ -10,11 +10,12 @@ import {
   orgConnections, saveProbe, toProviderDto, updateProvider
 } from "./connections.ts";
 import { discoverLocal } from "./discovery.ts";
-import { testConnection } from "./gateway.ts";
+import { pingModel, testConnection } from "./gateway.ts";
 import { listKinds } from "./kinds.ts";
 import { deleteModelOverride, orgCatalog, upsertModel } from "./registry.ts";
 import { loadRouting, saveRouting, TASK_TYPES } from "./routing.ts";
 import { budgetInput, createBudget, deleteBudget, listBudgets, queryUsage, updateBudget, usageQuery } from "./usage.ts";
+import "./tools.ts";
 import type { DiscoveredModel } from "./types.ts";
 
 const idParams = z.object({ id: z.string().min(1).max(120) });
@@ -138,14 +139,21 @@ export default defineModule({
       const actor = actorOf(request);
       await requireOrgAdmin(db, actor);
       const { id } = idParams.parse(request.params);
+      const probe = z.object({ model: z.string().trim().min(1).max(200).optional() }).parse(request.body ?? {});
       if (id.startsWith("env:")) {
         const conn = envConnections(runtime.env).find((item) => item.id === id);
         if (!conn) throw notFound("No encontramos ese proveedor de modelos.");
-        return { result: await testConnection(conn) };
+        return { result: probe.model ? await pingModel(conn, probe.model) : await testConnection(conn) };
       }
       const row = await findProviderRow(db, actor.orgId, id);
       if (!row) throw notFound("No encontramos ese proveedor de modelos.");
       const conn = await connectionFromRow(runtime, row);
+      if (probe.model) {
+        if (!connectionReady({ ...conn, enabled: true })) {
+          return { result: { ok: false, latencyMs: 0, models: null, error: { kind: "auth", message: "Falta la credencial del proveedor." } } };
+        }
+        return { result: await pingModel(conn, probe.model) };
+      }
       const result = connectionReady({ ...conn, enabled: true })
         ? await testConnection(conn)
         : { ok: false, latencyMs: 0, models: null, error: { kind: "auth", message: "Falta la credencial del proveedor." } };

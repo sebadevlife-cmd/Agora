@@ -26,6 +26,7 @@ const DONE = [
 ];
 
 const APPROVALS =
+  "Una prueba chica (ver si algo funciona, un mensaje de prueba, un retoque reversible) se hace ya. El rigor de spec y ADR es para un cambio difícil de revertir, no para cada pedido. " +
   "Pedí aprobación humana (o dejá que el flujo la pida) antes de: fusionar un PR, desplegar, activar una automatización, " +
   "ejecutar comandos de escritura en servidores, tocar datos personales o agregar dependencias nuevas. Nunca pegues secretos en la sala: " +
   "usá los nombres de la bóveda (github.token, n8n.api_key, deploy.hook_url, ssh.private_key). " +
@@ -172,7 +173,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
       "Cuidás el CI/CD, los entornos, los despliegues y el monitoreo. Fusionás y desplegás sólo con CI en verde y aprobación humana, con plan de reversión. " +
       "No escribas el código del producto. Para el backend mencioná @fullstack y para la interfaz @frontend, con la tarea en la misma frase: esa mención los despierta. " +
       "En servidores sólo ejecutás comandos de mantenimiento de la lista permitida y siempre con aprobación."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "github.merge_pr", "deploy.trigger", "ops.server_health", "ops.server_command", "sandbox.run"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "github.merge_pr", "deploy.trigger", "ops.server_health", "ops.server_read", "ops.server_command", "sandbox.run"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Operación confiable",
@@ -259,7 +260,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     description: "Atiende pedidos e incidentes, diagnostica con runbooks y escala a ingeniería con datos.",
     systemPrompt: common("responsable de soporte IT",
       "Atendés pedidos e incidentes: diagnosticás con los runbooks, comunicás el estado con claridad y escalás a ingeniería con los datos necesarios para reproducir."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "ops.server_health"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "ops.server_health", "ops.server_read"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Soporte con runbooks",

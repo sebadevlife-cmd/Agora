@@ -47,7 +47,7 @@
         <nav id="room-nav" aria-label="Salas"></nav>
         <button class="new-room" data-act="create"><span data-icon="plus"></span><span class="rail-label" data-i18n="nav.createRoom">Crear sala</span></button>
       </div>
-      <div class="side-bottom"><div class="locale-switch" role="group" data-i18n-aria="locale.label" aria-label="Idioma de la interfaz"><button type="button" data-act="locale" data-locale="es" aria-pressed="true">ES</button><button type="button" data-act="locale" data-locale="en" aria-pressed="false">EN</button></div><button class="guide" data-act="about"><span data-icon="circle-help"></span><span class="rail-label" data-i18n="nav.guide">Guía del espacio</span></button><button class="search" data-act="search"><span data-icon="search"></span><span class="rail-label" data-i18n="nav.search">Buscar en el espacio</span><kbd>Ctrl K</kbd></button><div class="workspace-slot"><div id="workspace-pop" hidden></div><button class="workspace" data-act="workspace" aria-expanded="false"><span class="space-mark" data-icon="layers-3"></span><strong>ÁGORA</strong><span class="end" data-icon="chevrons-up-down"></span></button></div><button class="profile" data-act="profile"><span id="profile-avatar"></span><span class="profile-id"><strong>Seba</strong><small>Administrador</small></span><span class="end" data-icon="chevron-down"></span></button></div>
+      <div class="side-bottom"><div id="rail-menu" class="rail-menu" hidden><div class="locale-switch" role="group" data-i18n-aria="locale.label" aria-label="Idioma de la interfaz"><button type="button" data-act="locale" data-locale="es" aria-pressed="true">ES</button><button type="button" data-act="locale" data-locale="en" aria-pressed="false">EN</button></div><button class="guide" data-act="about"><span data-icon="circle-help"></span><span class="rail-label" data-i18n="nav.guide">Guía del espacio</span></button><button class="search" data-act="search"><span data-icon="search"></span><span class="rail-label" data-i18n="nav.search">Buscar en el espacio</span><kbd>Ctrl K</kbd></button><div class="workspace-slot"><div id="workspace-pop" hidden></div><button class="workspace" data-act="workspace" aria-expanded="false"><span class="space-mark" data-icon="layers-3"></span><strong id="workspace-name">ÁGORA</strong><span class="end" data-icon="chevrons-up-down"></span></button></div><button class="guide" data-act="account"><span data-icon="log-out"></span><span class="rail-label" data-i18n="dialog.account.title">Tu cuenta</span></button></div><button class="profile" data-act="profile" aria-expanded="false" aria-controls="rail-menu"><span id="profile-avatar"></span><span class="profile-id"><strong>Seba</strong><small>Administrador</small></span><span class="end" data-icon="chevron-down"></span></button><div id="room-pulse" class="room-pulse" data-state="idle" hidden role="status"><span class="room-pulse-dot" aria-hidden="true"></span><span class="room-pulse-label">Sin procesos</span></div></div>
     </aside>
     <button class="scrim" data-act="menu" aria-label="Cerrar navegación"></button>
     <main class="main">
@@ -66,6 +66,7 @@
               <div class="home-actions">
                 <button type="button" class="home-primary" data-act="home-rooms" data-i18n="home.rooms">Ver las salas</button>
                 <button type="button" class="home-quiet" data-act="about" data-i18n="home.guide">Guía breve</button>
+                <button type="button" class="home-quiet" data-act="setup" data-i18n="home.start">EMPEZAR</button>
               </div>
             </div>
             <section class="home-carousel" aria-roledescription="carrusel" data-i18n-aria="home.carousel" aria-label="Secciones de la oficina" tabindex="0">
@@ -234,16 +235,56 @@
             <div id="messages" class="messages"></div>
           </div>
           <div id="composer-region" class="composer-region">
-            <div id="draft-file"></div><div class="composer"><textarea id="input" data-i18n-aria="chat.placeholder" data-i18n-placeholder="chat.placeholder" aria-label="Escribe un mensaje al equipo…" placeholder="Escribe un mensaje al equipo…" rows="2"></textarea><div class="composer-toolbar"><button class="ib" data-act="attach" data-i18n-title="chat.attach" data-i18n-aria="chat.attach" title="Adjuntar archivo" aria-label="Adjuntar archivo" data-icon="paperclip"></button><button class="ib" id="dictate" data-act="dictate" data-i18n-aria="chat.dictate" title="Dictar" aria-label="Dictar el mensaje" aria-pressed="false" data-icon="mic"></button><button class="ib" id="speak-toggle" data-act="speak-toggle" data-i18n-title="chat.speak" data-i18n-aria="chat.speak" title="Leer las respuestas en voz alta" aria-label="Leer las respuestas en voz alta" aria-pressed="false" data-icon="volume-2"></button><button class="ib mention" data-act="mention" data-i18n-title="chat.mention" data-i18n-aria="chat.mention" title="Mencionar participante" aria-label="Mencionar participante">@</button><div id="mention-pop" class="mention-pop" hidden></div><button class="send" id="send" data-act="send" data-i18n-title="chat.send" data-i18n-aria="chat.send" title="Enviar mensaje" aria-label="Enviar mensaje"><span data-icon="arrow-up"></span></button></div></div>
+            <div id="draft-file"></div><div class="composer"><textarea id="input" data-i18n-aria="chat.placeholder" data-i18n-placeholder="chat.placeholder" aria-label="Escribe un mensaje al equipo…" placeholder="Escribe un mensaje al equipo…" rows="2"></textarea><div class="composer-toolbar"><button class="ib" data-act="credential" title="Cargar credencial" aria-label="Cargar credencial de un modelo" data-icon="key"></button><button class="ib" data-act="attach" data-i18n-title="chat.attach" data-i18n-aria="chat.attach" title="Adjuntar archivo" aria-label="Adjuntar archivo" data-icon="paperclip"></button><button class="ib" id="dictate" data-act="dictate" data-i18n-aria="chat.dictate" title="Dictar" aria-label="Dictar el mensaje" aria-pressed="false" data-icon="mic"></button><button class="ib" id="speak-toggle" data-act="speak-toggle" data-i18n-title="chat.speak" data-i18n-aria="chat.speak" title="Leer las respuestas en voz alta" aria-label="Leer las respuestas en voz alta" aria-pressed="false" data-icon="volume-2"></button><button class="ib mention" data-act="mention" data-i18n-title="chat.mention" data-i18n-aria="chat.mention" title="Mencionar participante" aria-label="Mencionar participante">@</button><div id="mention-pop" class="mention-pop" hidden></div><button class="send" id="send" data-act="send" data-i18n-title="chat.send" data-i18n-aria="chat.send" title="Enviar mensaje" aria-label="Enviar mensaje"><span data-icon="arrow-up"></span></button></div></div>
             <div class="composer-hint"><span data-icon="corner-down-left"></span> <span data-i18n="chat.hint">para enviar</span> <span class="hint-divider">/</span> <span data-i18n="chat.hintLine">Shift + Enter para una nueva línea</span></div>
           </div>
         </section>
         <aside class="work" aria-label="Mesa de trabajo" id="work">
           <div class="work-heading"><span class="work-icon" data-icon="panels-top-left"></span><h2 data-i18n="desk.title">Mesa de trabajo</h2><span class="live"><span></span><span data-i18n="tag.live">En vivo</span></span><button class="ib work-close" data-act="chat" data-i18n-aria="desk.seeChat" aria-label="Ver conversación" data-icon="x"></button></div>
+          <div id="work-active" class="work-active"></div>
           <div class="work-scroll" id="work-body"></div>
         </aside>
       </div>
     </main>
+    <dialog id="setup" class="ag-dialog">
+      <div class="ag-shell">
+        <header class="ag-head"><div><h2 data-i18n="setup.title">Puesta en marcha</h2><p data-i18n="setup.lead">Lo mínimo para que la oficina responda con tu empresa y un proveedor de IA.</p></div><button type="button" class="ag-close" data-act="setup-close" aria-label="Cerrar">×</button></header>
+        <div data-step="1">
+          <form class="ag-form">
+            <label class="ag-field"><span data-i18n="setup.name">Nombre de la empresa</span><input name="name" required maxlength="120" placeholder="Estudio Norte"></label>
+            <label class="ag-field"><span data-i18n="setup.summary">Qué hace</span><textarea name="summary" rows="3" maxlength="1000" placeholder="Acompañamos a pymes en su comunicación y ventas."></textarea></label>
+            <div class="ag-actions"><button type="button" class="ag-primary" data-act="setup-next" data-to="2" data-i18n="setup.next">Siguiente</button></div>
+          </form>
+        </div>
+        <div data-step="2" hidden>
+          <form class="ag-form">
+            <label class="ag-field"><span data-i18n="setup.purpose">Para qué existe</span><span class="ag-hint" data-i18n="setup.purposeHint">Los agentes lo leen en cada sala.</span><textarea name="purpose" rows="3" maxlength="1000" placeholder="Ayudar al equipo a publicar campañas sin perder la voz de la marca."></textarea></label>
+            <label class="ag-field"><span data-i18n="setup.voice">Cómo hablan</span><textarea name="voice" rows="2" maxlength="1000" placeholder="Cercanos, concretos, en voseo. Sin jerga vacía."></textarea></label>
+            <div class="ag-actions"><button type="button" class="ag-quiet" data-act="setup-next" data-to="1" data-i18n="setup.back">Atrás</button><button type="button" class="ag-primary" data-act="setup-next" data-to="3" data-i18n="setup.next">Siguiente</button></div>
+          </form>
+        </div>
+        <div data-step="3" hidden>
+          <form class="ag-form" autocomplete="off">
+            <label class="ag-field"><span data-i18n="setup.provider">Proveedor</span><select name="kind"><option value="openai">OpenAI / Codex</option><option value="gemini">Gemini</option></select></label>
+            <label class="ag-field"><span data-i18n="setup.connection">Nombre de la conexión</span><input name="connection" maxlength="80" value="OpenAI"></label>
+            <label class="ag-field"><span data-i18n="setup.key">Clave o token</span><input name="key" type="password" autocomplete="off" spellcheck="false"></label>
+            <p class="ag-footnote" id="setup-existing" hidden></p>
+            <p class="ag-footnote" data-i18n="setup.note">La clave entra a la bóveda. Podés abrir el sitio del proveedor, iniciar sesión y pegarla acá. Si la omitís, la oficina queda lista y la cargás después.</p>
+            <div class="ag-actions"><button type="button" class="ag-quiet" data-act="setup-next" data-to="2" data-i18n="setup.back">Atrás</button><button type="button" class="ag-quiet" data-act="setup-browse" data-i18n="setup.browse">Abrir el navegador</button><button type="button" class="ag-quiet" data-act="setup-save" data-key="0" data-i18n="setup.skip">Omitir</button><button type="button" class="ag-primary" data-act="setup-save" data-key="1" data-i18n="setup.save">Guardar</button></div>
+          </form>
+        </div>
+        <div data-step="4" hidden>
+          <p class="ag-footnote" id="setup-done" data-i18n="setup.done">La oficina quedó configurada.</p>
+          <div class="ag-actions"><button type="button" class="ag-primary" data-act="setup-close" data-rooms="1" data-i18n="setup.rooms">Ver las salas</button></div>
+        </div>
+      </div>
+    </dialog>
+    <dialog id="archive-project" class="ag-dialog">
+      <div class="ag-shell">
+        <header class="ag-head"><div><h2>Archivar proyecto</h2><p id="archive-copy">Sale de la mesa.</p></div><button type="button" class="ag-close" data-act="archive-cancel" aria-label="Cerrar">×</button></header>
+        <div class="ag-actions"><button type="button" class="ag-quiet" data-act="archive-cancel">Cancelar</button><button type="button" class="ag-primary" data-act="archive-confirm">Archivar</button></div>
+      </div>
+    </dialog>
   </div>
   <dialog id="dialog"></dialog><dialog id="surface" class="sf-drawer" aria-labelledby="sf-heading"></dialog><input id="file-input" type="file" hidden><div id="toast" class="toast" role="status" aria-live="polite"></div>
   <noscript>Ágora reúne la conversación y las piezas de cada proyecto. Activá JavaScript para abrir las salas y editar sus piezas.</noscript>

@@ -49,6 +49,7 @@ export const BUILTIN_MODELS: CatalogModel[] = [
     ["claude-haiku-5-5", "Claude Haiku 5.5", 1_000_000, 0.1, 0.5, { vision: true, json: false }, { notes: "Prompts > 100K: $0.50 / $2.50." }]
   ]),
   ...seed("gemini", V, [
+    ["gemini-flash-latest", "Gemini Flash (latest)", 1_000_000, null, null, { vision: true, reasoning: true }, { notes: "Alias móvil de AI Studio: siempre el Flash vigente, no una foto fija." }],
     ["gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_000_000, 1.5, 7.5, { vision: true, reasoning: true }],
     ["gemini-4-neon", "Gemini 4 Neon", 1_000_000, 3, 15, { vision: true, reasoning: true }],
     ["gemini-4-carbon", "Gemini 4 Carbon", 1_000_000, 2, 10, { vision: true, reasoning: true }, { notes: "Precio introductorio hasta el 2026-11-30; desde el 1-dic: $4 / $20." }],

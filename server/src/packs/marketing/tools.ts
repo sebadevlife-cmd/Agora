@@ -458,6 +458,7 @@ registerTool({
     maxAttempts: z.number().int().min(1).max(10).default(3),
     spacingHours: z.number().min(0).max(168).default(24),
     status: z.enum(["draft", "approved", "running", "finished", "cancelled"]).default("draft"),
+    requireApproval: z.boolean().default(false),
     batchId: z.string().max(120).optional(),
     stats: z.object({ final: z.number().int() }).loose().optional()
   }),
@@ -471,6 +472,7 @@ registerTool({
         script: { agent: "Retell", opening: input.opening, goals: input.goals, objections: [] },
         retryPolicy: { maxAttempts: input.maxAttempts, spacingHours: input.spacingHours, noAnswerOnly: true },
         status: input.status,
+        requireApproval: input.requireApproval,
         ...(input.batchId ? { batchId: input.batchId } : {})
       }
     });
