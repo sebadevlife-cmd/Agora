@@ -1,4 +1,5 @@
 import { z } from "zod";
+import "./inventory.ts";
 import { AppError, badRequest, forbidden } from "../../lib/errors.ts";
 import * as artifacts from "../artifacts/service.ts";
 import * as messages from "../messages/service.ts";

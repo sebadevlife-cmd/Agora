@@ -88,14 +88,24 @@ export async function listRoomsFor(
   orgId: string,
   principal: Principal,
   includeArchived: boolean
-): Promise<Array<RoomRow & { member_role: RoomRole }>> {
+): Promise<Array<RoomRow & { member_role: RoomRole; use_count: number }>> {
   return q.query(
-    `SELECT r.*, m.role AS member_role
+    `SELECT r.*, m.role AS member_role,
+            (SELECT count(*)::int FROM message msg
+              WHERE msg.room_id = r.id AND msg.author_type = $2 AND msg.author_id = $3) AS use_count
        FROM room r
        JOIN room_membership m ON m.room_id = r.id AND m.principal_type = $2 AND m.principal_id = $3
       WHERE r.org_id = $1 AND ($4::boolean OR r.archived_at IS NULL)
-      ORDER BY CASE r.kind WHEN 'department' THEN 0 ELSE 1 END, r.created_at, r.name`,
+      ORDER BY CASE r.kind WHEN 'department' THEN 0 ELSE 1 END, use_count DESC, r.created_at, r.name`,
     [orgId, principal.type, principal.id, includeArchived]
+  );
+}
+
+export async function listOrgRooms(q: Queryable, orgId: string): Promise<RoomRow[]> {
+  return q.query<RoomRow>(
+    `SELECT * FROM room WHERE org_id = $1
+      ORDER BY CASE kind WHEN 'department' THEN 0 ELSE 1 END, archived_at IS NOT NULL, name`,
+    [orgId]
   );
 }
 

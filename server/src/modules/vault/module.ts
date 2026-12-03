@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { actorOf } from "../../lib/auth.ts";
-import { notFound } from "../../lib/errors.ts";
+import { badRequest, notFound } from "../../lib/errors.ts";
 import { defineModule } from "../../lib/module.ts";
 import { runtimeOf } from "../jobs/runtime.ts";
+import { CONNECTOR_CATALOG, connectorState } from "./connectors.ts";
 import { SECRET_NAME, Vault } from "./service.ts";
 
 const nameParams = z.object({ name: z.string() });
@@ -36,8 +37,22 @@ export default defineModule({
 
     api.get("/secrets", async (request) => ({ secrets: await vault.list(ctx.db, actorOf(request)) }));
 
+    api.get("/connectors", async (request) => {
+      const secrets = await vault.list(ctx.db, actorOf(request));
+      const present = new Set(secrets.map((secret) => secret.name));
+      return {
+        connectors: CONNECTOR_CATALOG.map((item) => {
+          const fields = item.fields.map((field) => ({ ...field, saved: present.has(field.name) }));
+          return { ...item, fields, status: connectorState(fields.filter((field) => field.saved).length) };
+        })
+      };
+    });
+
     api.put("/secrets/:name", async (request, reply) => {
-      const name = parseName(request.params);
+      const { name } = nameParams.parse(request.params);
+      if (!SECRET_NAME.test(name)) {
+        throw badRequest("invalid_secret_name", "Usá un nombre en minúsculas, con números, puntos, guiones o guiones bajos.");
+      }
       const body = putBody.parse(request.body);
       const result = await vault.put(ctx.db, actorOf(request), name, body.value, body.description);
       return reply.status(result.created ? 201 : 200).send({ secret: result.secret });

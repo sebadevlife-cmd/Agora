@@ -47,7 +47,7 @@ async function serviceAccountToken(conn: Connection, account: ServiceAccount): P
 
 async function authHeaders(conn: Connection): Promise<Record<string, string>> {
   if (!conn.apiKey) return {};
-  if (conn.protocol === "gemini") return { "x-goog-api-key": conn.apiKey };
+  if (conn.protocol === "gemini") return { "x-goog-api-key": conn.apiKey.trim() };
   const trimmed = conn.apiKey.trim();
   if (trimmed.startsWith("{")) {
     let account: ServiceAccount;

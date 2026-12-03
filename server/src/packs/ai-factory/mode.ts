@@ -15,13 +15,26 @@ export const SECRETS = {
 } as const;
 
 /**
+ * GitHub y Git no pasan a vivo sólo por tener el secreto: la sala tiene que
+ * declarar a qué repo o host. Así un token guardado para AI Factory no abre
+ * cualquier remoto en el resto de las salas. El resto de conectores sigue
+ * en vivo cuando el secreto existe.
+ */
+function autoGoesLive(ctx: ToolContext, secretName: string): boolean {
+  if (secretName === SECRETS.github) return Array.isArray(ctx.config.allowedRepos) && ctx.config.allowedRepos.length > 0;
+  if (secretName === SECRETS.git) return Array.isArray(ctx.config.allowedHosts) && ctx.config.allowedHosts.length > 0;
+  return true;
+}
+
+/**
  * Modo de un conector: config de la sala (`mode`) > AIFACTORY_MODE (`mock` | `live` | `auto`,
- * por defecto `auto`). En `auto` se trabaja en vivo sólo si el secreto existe en la bóveda;
- * sin credenciales todo queda simulado y determinista.
+ * por defecto `auto`). En `auto` se trabaja en vivo sólo si el secreto existe en la bóveda
+ * y, para GitHub o Git, la sala fijó el destino. Sin credenciales todo queda simulado.
  */
 export async function resolveMode(ctx: ToolContext, secretName: string): Promise<{ mode: ConnectorMode; secret: string | null }> {
   const configured = typeof ctx.config.mode === "string" ? ctx.config.mode : process.env.AIFACTORY_MODE ?? "auto";
   if (configured === "mock") return { mode: "mock", secret: null };
+  if (configured === "auto" && !autoGoesLive(ctx, secretName)) return { mode: "mock", secret: null };
   try {
     return { mode: "live", secret: await ctx.secret(secretName) };
   } catch (error) {

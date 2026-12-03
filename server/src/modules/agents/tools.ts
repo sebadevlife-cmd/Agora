@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { listTools } from "../tools/registry.ts";
-import { settingsFor, toRoomTool } from "../tools/service.ts";
-import { registerTool } from "../tools/registry.ts";
+import { canDo } from "../../lib/access.ts";
+import { getTool, registerTool } from "../tools/registry.ts";
+import { listRoomTools } from "../tools/service.ts";
 import { loadAgentConfigs, type KnowledgeItem } from "./config.ts";
 import { searchKnowledge } from "./context.ts";
 import { roomAgents } from "./service.ts";
@@ -23,67 +23,41 @@ registerTool({
 registerTool({
   id: "tools.discover",
   name: "Descubrir herramientas de la sala",
-  description:
-    "Lista todas las herramientas disponibles en el entorno, si sus credenciales están configuradas y qué agentes de la sala las tienen asignadas. Úsala para saber a qué agente pedir una acción o informar con precisión al usuario.",
+  description: "Consulta las herramientas de esta sala, su asignación y el estado de configuración.",
   category: "knowledge",
   risk: "read",
-  input: z.object({
-    query: z.string().trim().max(200).optional(),
-    category: z.string().trim().max(80).optional()
-  }),
+  input: z.object({ query: z.string().trim().max(200).optional(), category: z.string().trim().max(80).optional() }),
   async handler(input, ctx) {
-    const [settings, agents, secretRows] = await Promise.all([
-      settingsFor(ctx.db, ctx.roomId),
-      roomAgents(ctx.db, ctx.actor.orgId, ctx.roomId),
-      ctx.db.query<{ name: string }>(
-        "SELECT DISTINCT name FROM secret WHERE org_id = $1 AND (room_id IS NULL OR room_id = $2)",
-        [ctx.actor.orgId, ctx.roomId]
-      )
+    const [tools, agents] = await Promise.all([
+      listRoomTools(ctx.db, ctx.actor, ctx.roomId),
+      roomAgents(ctx.db, ctx.actor.orgId, ctx.roomId)
     ]);
-    const configs = await loadAgentConfigs(
-      ctx.db,
-      ctx.actor.orgId,
-      ctx.roomId,
-      agents.map((a) => a.id),
-      ""
+    const query = input.query?.toLowerCase();
+    const category = input.category?.toLowerCase();
+    const matching = tools.filter(tool =>
+      (!category || tool.category.toLowerCase() === category)
+      && (!query || [tool.id, tool.name, tool.description, tool.category].some(value => value.toLowerCase().includes(query)))
     );
-    const configuredSecrets = new Set(secretRows.map((row) => row.name));
-    const q = input.query?.toLowerCase();
-    const cat = input.category?.toLowerCase();
-
-    const tools = listTools()
-      .filter((tool) => {
-        if (cat && tool.category.toLowerCase() !== cat) return false;
-        if (!q) return true;
-        return (
-          tool.id.toLowerCase().includes(q) ||
-          tool.name.toLowerCase().includes(q) ||
-          tool.description.toLowerCase().includes(q) ||
-          tool.category.toLowerCase().includes(q)
-        );
-      })
-      .map((tool) => {
-        const setting = toRoomTool(tool, settings.get(tool.id));
-        const requiredSecrets = Array.isArray(tool.secrets) ? tool.secrets : [];
-        const missingSecrets = requiredSecrets.filter((name) => !configuredSecrets.has(name));
-        const assignedTo = agents
-          .filter((agent) => configs.get(agent.id)?.config.toolIds.includes(tool.id))
-          .map((agent) => ({ id: agent.id, name: agent.name, slug: agent.slug, role: agent.role }));
-        return {
-          id: tool.id,
-          name: tool.name,
-          category: tool.category,
-          risk: tool.risk,
-          enabled: setting.enabled,
-          configured: missingSecrets.length === 0,
-          missingSecrets,
-          assignedTo
-        };
-      });
-
-    return {
-      data: { tools },
-      summary: `${tools.length} herramienta(s) encontrada(s) en la sala.`
-    };
+    const configs = await loadAgentConfigs(ctx.db, ctx.actor.orgId, ctx.roomId, agents.map(agent => agent.id), "");
+    const names = new Set(matching.flatMap(tool => {
+      const secrets = getTool(tool.id)?.secrets;
+      return Array.isArray(secrets) ? [...secrets] : [];
+    }));
+    const saved = new Set((await ctx.db.query<{ name: string }>(
+      "SELECT name FROM vault_secret WHERE org_id = $1 AND name = ANY($2::text[])",
+      [ctx.actor.orgId, [...names]]
+    )).map(row => row.name));
+    const catalog = matching.map(tool => {
+      const secrets = getTool(tool.id)?.secrets;
+      return {
+        id: tool.id, name: tool.name, risk: tool.risk, enabled: tool.enabled, requiresApproval: tool.requiresApproval,
+        credentials: secrets === "room-config" ? "depends_on_room"
+          : !secrets?.length ? "not_declared" : secrets.every(name => saved.has(name)) ? "stored" : "missing",
+        assignedTo: agents.filter(agent => configs.get(agent.id)?.config.toolIds.includes(tool.id))
+          .map(agent => ({ name: agent.name, roomPermits: tool.enabled && (tool.risk === "read" || canDo(agent.member_role, "write")) }))
+      };
+    });
+    return { data: { tools: catalog, subqPilot: ctx.env.providerEnv.SUBQ_ENABLED === "true" },
+      summary: `${catalog.length} herramienta(s) encontradas en la sala.` };
   }
 });

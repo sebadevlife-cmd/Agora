@@ -5,7 +5,7 @@ import { registerTool, type ToolContext } from "../../../modules/packs/index.ts"
 import { flowEdgeSchema, flowNodeSchema } from "../artifacts.ts";
 import { triggerLive, triggerMock } from "../connectors/deploy.ts";
 import { LiveN8n, MockN8n, simulateFlow, type Flow, type N8nApi } from "../connectors/n8n.ts";
-import { hostName, LiveOps, MockOps, SERVER_COMMANDS, serviceName, type OpsApi, type ServerCommand } from "../connectors/ops.ts";
+import { hostName, LiveOps, MockOps, SERVER_COMMANDS, SERVER_READS, serviceName, type OpsApi, type ServerCommand, type ServerRead } from "../connectors/ops.ts";
 import { requireHumanApproval, resolveMode, SECRETS, setting } from "../mode.ts";
 
 // --- n8n -------------------------------------------------------------------------------
@@ -131,6 +131,28 @@ registerTool({
     const api = await opsFor(ctx);
     const health = await api.health(input.host);
     return { data: { ...health, mode: api.mode }, summary: `${input.host}: disco más lleno ${health.fullestMount ?? "—"} al ${health.maxUsePercent} %.` };
+  }
+});
+
+registerTool({
+  id: "ops.server_read",
+  name: "Servidor: lectura",
+  description: `Lee por SSH un dato de una lista cerrada (${Object.keys(SERVER_READS).join(", ")}). No escribe ni acepta un comando libre. Devuelve la salida y el código. survey reúne sistema, PHP, servicios y versión de Moodle.`,
+  category: "ops",
+  risk: "read",
+  defaultEnabled: true,
+  secrets: [SECRETS.ssh],
+  input: z.object({
+    host,
+    probe: z.enum(Object.keys(SERVER_READS) as [ServerRead, ...ServerRead[]]).default("survey")
+  }),
+  async handler(input, ctx) {
+    const api = await opsFor(ctx);
+    const result = await api.read(input.host, input.probe);
+    return {
+      data: { ...result, mode: api.mode },
+      summary: `${input.host} ${input.probe}: código ${result.exitCode}. ${result.output.slice(0, 500)}`
+    };
   }
 });
 

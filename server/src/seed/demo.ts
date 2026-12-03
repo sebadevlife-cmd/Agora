@@ -149,7 +149,7 @@ export async function seedDemo(db: Db, options: { password: string; packs?: bool
   };
 
   await db.tx(async (q) => {
-    result.orgId = await insertOrg(q, "estudio-norte", "Estudio Norte");
+    result.orgId = await insertOrg(q, "estudio-norte", "ÁGORA");
     for (const human of humans) {
       result.users[human.key] = await insertUser(q, result.orgId, human, passwordHash);
       result.emails[human.key] = human.email;

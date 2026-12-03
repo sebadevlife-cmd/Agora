@@ -2,10 +2,50 @@
   "use strict";
   const Api = window.AgoraApi;
   const $ = id => document.getElementById(id);
+  const t = (key, vars) => window.AgoraI18n?.text(key, vars) ?? key;
+  const brandMotionKey = "agora.pauseBrand";
+  let pauseBrand = false;
+  try { pauseBrand = localStorage.getItem(brandMotionKey) === "1"; } catch {}
+  $("app").classList.toggle("pause-brand", pauseBrand);
   const motionPreferenceKey = "agora.reduceMotion";
   let reduceMotion = false;
   try { reduceMotion = localStorage.getItem(motionPreferenceKey) === "1"; } catch {}
   $("app").classList.toggle("reduce-chat-motion", reduceMotion);
+  const sidebarIntroKey = "agora.sidebarIntro";
+  const sidebarRail = window.matchMedia("(min-width: 931px) and (hover: hover) and (pointer: fine)");
+  const sidebar = $("sidebar");
+  function setSidebarRail(collapsed) {
+    if (!sidebarRail.matches) {
+      document.documentElement.classList.remove("sidebar-collapsed");
+      sidebar.setAttribute("aria-expanded", "true");
+      return;
+    }
+    document.documentElement.classList.toggle("sidebar-collapsed", collapsed);
+    sidebar.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    if (collapsed) {
+      try { sessionStorage.setItem(sidebarIntroKey, "1"); } catch {}
+    }
+  }
+  sidebar.setAttribute("aria-expanded", document.documentElement.classList.contains("sidebar-collapsed") ? "false" : "true");
+  function setRailMenu(open) {
+    const menu = $("rail-menu");
+    const profile = sidebar.querySelector(".profile");
+    if (!menu || !profile) return;
+    menu.hidden = !open;
+    profile.setAttribute("aria-expanded", String(open));
+    if (!open) {
+      const pop = $("workspace-pop");
+      if (pop) {
+        pop.hidden = true;
+        sidebar.querySelector(".workspace")?.setAttribute("aria-expanded", "false");
+      }
+    }
+  }
+  sidebarRail.addEventListener("change", () => {
+    let introduced = false;
+    try { introduced = sessionStorage.getItem(sidebarIntroKey) === "1"; } catch {}
+    setSidebarRail(sidebarRail.matches && introduced);
+  });
 
   const roomLooks = new Map([
     ["forma", [218, "drift"]], ["marketing", [25, "ribbons"]],
@@ -21,8 +61,20 @@
     const seed = hash >>> 0;
     const [hue, pattern] = roomLooks.get(key) ?? [seed % 360, roomPatterns[(seed >>> 9) % roomPatterns.length]];
     const history = $("messages").parentElement;
+    const main = document.querySelector(".main");
     history.style.setProperty("--chat-hue", hue);
+    if (main) main.style.setProperty("--chat-hue", hue);
     history.dataset.pattern = pattern;
+  }
+  let roomPulseTimer = 0;
+  function pulseRoomFrame() {
+    const main = document.querySelector(".main");
+    if (!main || viewingHome) return;
+    main.classList.remove("room-pulse");
+    void main.offsetWidth;
+    main.classList.add("room-pulse");
+    clearTimeout(roomPulseTimer);
+    roomPulseTimer = setTimeout(() => main.classList.remove("room-pulse"), 5000);
   }
   const esc = value => String(value ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const icons = {
@@ -80,7 +132,9 @@
     "notebook-pen":'<path d="M13.4 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4M2 7h4m-4 5h4m-4 5h4M18.4 3.6a2 2 0 0 1 2.9 2.9L15 12.8l-3.6.9.9-3.6z"/>',
     "square":'<rect x="5" y="5" width="14" height="14" rx="2"/>',
     "pause":'<path d="M8 5v14M16 5v14"/>',
-    "calendar-clock":'<path d="M21 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h6M3 10h18M8 2v4m8-4v4"/><circle cx="17" cy="17" r="4"/><path d="M17 15.5V17l1 1"/>'
+    "calendar-clock":'<path d="M21 10V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h6M3 10h18M8 2v4m8-4v4"/><circle cx="17" cy="17" r="4"/><path d="M17 15.5V17l1 1"/>',
+    "volume-2":'<path d="M11 5 6 9H3v6h3l5 4zM16 9a5 5 0 0 1 0 6M19 7a8 8 0 0 1 0 10"/>',
+    "key":'<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9 3 3-2 2 2 2-2 2-2-2-3 3"/>'
   });
   function icon(name,size=16) {
     return `<svg aria-hidden="true" focusable="false" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${icons[name] || icons.folder}</svg>`;
@@ -100,15 +154,19 @@
   if (live) {
     M = Api.createLiveModel(boot.me, { onChange: onLiveChange, onConnection: renderPill, onError: toast });
     try { await M.init(); } catch (error) { toast(error.message || "No pudimos cargar el espacio."); }
+    await window.AgoraI18n?.load(M.me?.locale);
   } else {
     M = window.AgoraModel;
+    await window.AgoraI18n?.load();
   }
   let state = M.load();
-  let roomId;
-  try { roomId = sessionStorage.getItem("agora.openRoom"); } catch {}
-  roomId = M.getRoom(state, roomId)?.id || (live ? (state.rooms.find(r=>r.slug==="forma")||state.rooms[0])?.id : "forma");
+  let viewingHome = true;
+  let roomId = null;
   let tab = "chat", historyOpen = false;
   const drafts = new Map(), draftFiles = new Map(), jobs = new Map();
+  let speakAloud = false;
+  try { speakAloud = sessionStorage.getItem("agora.speak") === "1"; } catch {}
+  let recognition = null;
   const current = () => M.getRoom(state, roomId) || state.rooms[0];
   const agentStatus = document.createElement("div");
   agentStatus.setAttribute("role", "status");
@@ -118,14 +176,23 @@
 
   function renderAgentStatus() {
     const byAgent = new Map();
-    const priority = job => job.writing ? 2 : job.absence ? 0 : 1;
+    const priority = job => job.draft ? 3 : job.writing ? 2 : job.absence ? 0 : 1;
     for (const job of jobs.values()) {
       if (job.roomId !== roomId) continue;
       const prior = byAgent.get(job.agentId);
       if (!prior || priority(job) > priority(prior)) byAgent.set(job.agentId, job);
     }
+    const en = M.me?.locale === "en";
     const lines = [...byAgent.values()].map(job => {
-      const name = job.agentId ? M.people[job.agentId].name : "";
+      const p = job.agentId ? M.people[job.agentId] : null;
+      const name = p?.name || "";
+      if (job.draft && !job.absence) {
+        const role = p?.type === "agent" ? `<span class="role-badge">${icon("sparkles",10)}${esc(window.AgoraI18n?.text("agent.role." + (p.key || "")) || p.role)}</span>` : "";
+        const label = job.provisional
+          ? (en ? "Provisional reply · waiting for model…" : "Respuesta provisional · esperando modelo…")
+          : (en ? "Writing…" : "Escribiendo…");
+        return `<article class="msg is-provisional">${avatar(job.agentId,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(name || "El agente")}</strong>${role}<span class="msg-status is-provisional">${esc(label)}</span></div><div class="msg-part"><p>${esc(job.draft)}</p></div></div></article>`;
+      }
       const action = job.absence || (job.writing ? "está escribiendo…" : "está pensando…");
       return `<div class="feedback-line"${job.absence ? ' title="Inferencia no disponible"' : ""}>${icon("sparkles",14)}${esc((name || "El agente") + " " + action)}</div>`;
     }).join("");
@@ -137,7 +204,7 @@
   }
 
   function trackAgentJob(key, room, agentId, absence, expires = false) {
-    const job = { roomId: room, agentId, absence, writing: false };
+    const job = { roomId: room, agentId, absence, writing: false, draft: "", provisional: false };
     jobs.set(key, job);
     if (!expires) return;
     setTimeout(() => {
@@ -186,13 +253,30 @@
   }
   function renderPill(status=M.connection) {
     const pill=$("mode-pill");
-    if(!live){pill.innerHTML='<span class="demo-dot"></span>Demo local';pill.setAttribute("aria-label","Demo local: los cambios se guardan en este navegador");return;}
-    const labels={live:"Live",connecting:"Conectando…",reconnecting:"Reconectando…",closed:"Sin conexión"};
-    pill.innerHTML=`<span class="demo-dot ${status==="live"?"":"is-"+esc(status)}"></span>${labels[status]||"Live"}`;
-    pill.setAttribute("aria-label","Estado de la conexión: "+(labels[status]||"Live"));
+    if(!live){pill.innerHTML=`<span class="demo-dot"></span>${esc(t("conn.demo"))}`;pill.setAttribute("aria-label",t("conn.demoDetail"));return;}
+    const labels={live:t("conn.live"),connecting:t("conn.connecting"),reconnecting:t("conn.reconnecting"),closed:t("conn.closed")};
+    const label=labels[status]||t("conn.live");
+    pill.innerHTML=`<span class="demo-dot ${status==="live"?"":"is-"+esc(status)}"></span>${esc(label)}`;
+    pill.setAttribute("aria-label",t("conn.status",{state:label}));
+  }
+  function roomUseKey() {
+    return "agora.roomUses." + (M.currentUser || M.me?.id || "local");
+  }
+  function roomUses() {
+    try { return JSON.parse(localStorage.getItem(roomUseKey()) || "{}"); } catch { return {}; }
+  }
+  function noteRoomUse(id) {
+    const uses = roomUses();
+    uses[id] = (Number(uses[id]) || 0) + 1;
+    try { localStorage.setItem(roomUseKey(), JSON.stringify(uses)); } catch {}
+  }
+  function roomsOf(type) {
+    const uses = roomUses();
+    const score = (room) => (Number(room.useCount) || 0) + (Number(uses[room.id]) || 0);
+    return state.rooms.filter(r => r.kind === type).sort((a, b) => score(b) - score(a));
   }
   function renderNav() {
-    $("room-nav").innerHTML=[["department","Departamentos"],["project","Proyectos"]].map(([type,title])=>`<div class="nav-group"><div class="nav-label">${title}<button data-act="create-${type}" aria-label="Crear ${type==="project"?"proyecto":"departamento"}">${icon("plus",14)}</button></div>${state.rooms.filter(r=>r.kind===type).map(r=>`<button class="room-link${r.id===roomId?" current":""}" data-act="room" data-id="${esc(r.id)}"${r.id===roomId?' aria-current="page"':""}><span>${icon(r.kind==="project"?"hash":r.icon)}</span><span>${esc(r.name)}</span></button>`).join("")}</div>`).join("");
+    $("room-nav").innerHTML=[["department","nav.departments","nav.createDepartment"],["project","nav.projects","nav.createProject"]].map(([type,title,create])=>`<div class="nav-group"><div class="nav-label"><span class="nav-label-text">${t(title)}</span><button data-act="create-${type}" aria-label="${esc(t(create))}">${icon("plus",14)}</button></div>${roomsOf(type).map(r=>{const here=!viewingHome&&r.id===roomId;return `<button class="room-link${here?" current":""}" data-act="room" data-id="${esc(r.id)}"${here?' aria-current="page"':""}><span>${icon(r.kind==="project"?"hash":r.icon)}</span><span class="rail-label">${esc(r.name)}</span></button>`;}).join("")}</div>`).join("");
   }
   function renderHeader() {
     const r=current(),kind=r.kind==="project"?"Proyecto":"Departamento";
@@ -219,7 +303,12 @@
     $("tab-chat").classList.toggle("active",tab==="chat");$("tab-files").classList.toggle("active",tab==="files");
     $("tab-work").classList.toggle("active",tab==="work");$("app").classList.toggle("mobile-work-open",tab==="work");
     for(const [id,name] of [["tab-chat","chat"],["tab-files","files"],["tab-work","work"]])$(id).setAttribute("aria-pressed",String(name===tab));
-    if(live&&!r.loaded){board.innerHTML='<p class="empty-area" role="status">Abriendo la sala…</p>';return;}
+    if(live&&!r.loaded){
+      board.innerHTML=r.openError
+        ? `<div class="empty-area"><h3>No pudimos abrir la sala</h3><p>${esc(r.openError)}</p><button type="button" class="muted-btn" data-act="retry-room">Reintentar</button></div>`
+        : '<p class="empty-area" role="status">Abriendo la sala…</p>';
+      return;
+    }
     if(tab==="files"){
       const shared=live
         ? (r.drive.files.slice(0,30).map(driveRow).join("")+(r.drive.files.length?`<button class="muted-btn files-more" data-act="surface" data-panel="drive">${icon("hard-drive",13)}Abrir el Drive de la sala</button>`:""))
@@ -240,69 +329,487 @@
       board.innerHTML=groups.map(([m, ...rest])=>{
         const p=M.people[m.author],d=new Date(m.createdAt),today=new Date();
         const date=d.toLocaleDateString("es-AR",{day:"numeric",month:"long"}),separator=date!==lastDate?`<div class="day">${d.toDateString()===today.toDateString()?"Hoy":esc(date)}</div>`:"";lastDate=date;
-        const role=p.type==="agent"?`<span class="role-badge">${icon("sparkles",10)}${esc(p.role)}</span>`:m.author===M.currentUser?'<span class="you-badge">Vos</span>':"";
+        const role=p.type==="agent"?`<span class="role-badge">${icon("sparkles",10)}${esc(window.AgoraI18n?.text("agent.role." + (p.key || "")) || p.role)}</span>`:m.author===M.currentUser?`<span class="you-badge">${esc(t("you"))}</span>`:"";
         const status=m.failed?'<span class="msg-status is-failed">No se envió</span>':m.pending?'<span class="msg-status">Enviando…</span>':"";
         const shownVersions = new Set();
-        const content = [m, ...rest].map(item => {
-          const text = item.text ? `<p>${esc(item.text)}</p>` : "";
+        const shownText = new Set();
+        const content = [m, ...rest].filter(item => {
+          const key = String(item.text || "").trim();
+          if (!key || item.attachment || item.versionId) return true;
+          if (shownText.has(key)) return false;
+          shownText.add(key);
+          return true;
+        }).map(item => {
+          const raw = String(item.text || "");
+          const asksCredential = raw.includes("⟦credencial⟧");
+          const visible = raw.replaceAll("⟦credencial⟧", "").trim();
+          const text = visible ? `<p>${esc(visible)}</p>${p.type === "agent" ? `<button type="button" class="msg-speak" data-act="speak" data-id="${esc(item.id)}" aria-label="Leer en voz alta">${icon("volume-2", 13)}</button>` : ""}` : "";
+          const credential = asksCredential ? `<form class="credential-card" autocomplete="off"><p>La clave se guarda en la bóveda de la empresa. No queda en el chat y el agente no la ve.</p><label>Proveedor<select name="kind"><option value="openai">OpenAI / Codex</option><option value="gemini">Gemini</option></select></label><label>Nombre<input name="name" value="OpenAI" maxlength="80"></label><label>Clave o token<input name="key" type="password" autocomplete="off" spellcheck="false"></label><div class="credential-actions"><button type="button" class="muted-btn" data-act="credential-browse">Abrir el navegador</button><button type="button" class="muted-btn" data-act="credential-save">Guardar</button></div><small class="credential-note">OpenAI no devuelve el token de la suscripción a Ágora. El navegador abre el sitio para que inicies sesión y copies el token al campo. Gemini pide una clave que empieza con AIza.</small></form>` : "";
           const attachment = item.attachment ? fileRow(item) : "";
-          if (!item.versionId || shownVersions.has(item.versionId)) return text + attachment;
-          shownVersions.add(item.versionId);
-          return text + attachment + pieceLink(r.versions.find(v => v.id === item.versionId));
+          const piece = item.versionId && !shownVersions.has(item.versionId) ? (shownVersions.add(item.versionId), pieceLink(r.versions.find(v => v.id === item.versionId))) : "";
+          return `<div class="msg-part" data-id="${esc(item.id)}">${text}${credential}${attachment}${piece}</div>`;
         }).join("");
-        return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;
-      }).join("") || '<div class="empty-area"><h3>La sala está abierta</h3><p>Escribí el primer mensaje o invitá a alguien a trabajar en la pieza.</p></div>';
+        return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}${m.inferenceModel?`<span class="role-badge">${esc(m.inferenceModel)}</span>`:""}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;
+      }).join("") || `<div class="empty-area"><h3>${esc(t("chat.emptyTitle"))}</h3><p>${esc(t("chat.emptyBody"))}</p></div>`;
       renderAgentStatus();
       board.append(agentStatus);
     }
     board.scrollTop=scroll?board.scrollHeight:previous;
     $("send").disabled=!$("input").value.trim()&&!draftFiles.get(roomId);
+    fitComposer();
   }
-  function projectSummary(room, expanded) {
-    const { tasks, decisions } = window.AgoraWorkspace.extractMinutes(room.messages || []);
-    const count = (items, singular, plural) => `${items.length} ${items.length === 1 ? singular : plural}`;
-    const list = (label, items) => `<section><h3>${label}</h3>${items.length ? '<ul>' + items.map(item => `<li>${esc(item.text)}</li>`).join('') + '</ul>' : '<p>Sin registrar</p>'}</section>`;
-    return `<details class="artifact-card project-summary"${expanded ? ' open' : ''}>
-      <summary><strong>Proyecto vivo</strong><span>${count(tasks, 'tarea', 'tareas')} · ${count(decisions, 'decisión', 'decisiones')}</span></summary>
+  const TASK_STATE = {
+    bloqueado: ["desk.blocked", "is-blocked", "!"],
+    "en curso": ["desk.doing", "is-active", "◐"],
+    "en revision": ["desk.review", "is-review", "◉"],
+    pendiente: ["desk.todo", "is-open", "○"],
+    listo: ["desk.done", "is-done", "✓"]
+  };
+  const TASK_ORDER = ["en curso", "en revision", "bloqueado", "pendiente", "listo"];
+  let openTaskId = null;
+  function statusName(status) {
+    const state = TASK_STATE[status] || TASK_STATE.pendiente;
+    const label = t(state[0]);
+    const fallback = { bloqueado: "Bloqueado", "en curso": "En curso", "en revision": "En revisión", pendiente: "Por hacer", listo: "Listo" };
+    return label && label !== state[0] ? label : fallback[status] || "Por hacer";
+  }
+  function roomPeople(room) {
+    return (room.members || []).map((id) => M.people[id]).filter(Boolean);
+  }
+  function taskEditor(task, room) {
+    if (openTaskId !== task.id) return "";
+    const people = roomPeople(room);
+    const ownerValue = task.owner ? `${task.owner.type}:${task.owner.id}` : "";
+    return `<form class="task-editor">
+      <label>Título<input name="title" value="${esc(task.title)}" maxlength="220"></label>
+      <label>Estado<select name="status">${TASK_ORDER.map((status) => `<option value="${status}"${status === task.status ? " selected" : ""}>${esc(statusName(status))}</option>`).join("")}</select></label>
+      <label>Detalle<textarea name="details" rows="4" maxlength="8000" placeholder="Specs, contenido, notas">${esc(task.details || "")}</textarea></label>
+      <label>Responsable<select name="owner"><option value="">Sin responsable</option>${people.map((person) => {
+        const value = `${person.type || "human"}:${person.id}`;
+        return `<option value="${esc(value)}"${value === ownerValue ? " selected" : ""}>${esc(person.name)}</option>`;
+      }).join("")}</select></label>
+      <button type="button" class="muted-btn" data-act="task-save" data-id="${esc(task.id)}">Guardar</button>
+    </form>`;
+  }
+  function projectSummary(room) {
+    const minutes = window.AgoraWorkspace.extractMinutes(room.messages || []);
+    const desk = room.extra && room.extra.desk && room.extra.desk.project ? room.extra.desk : null;
+    const decisions = minutes.decisions;
+    const list = (label, items) => `<section><h3>${esc(label)}</h3>${items.length ? "<ul>" + items.map((item) => `<li>${esc(item.text)}</li>`).join("") + "</ul>" : `<p>${esc(t("desk.none"))}</p>`}</section>`;
+    if (!desk) {
+      const title = minutes.title;
+      return `<section class="artifact-card project-summary is-working"><div class="project-summary-content">${title ? `<h3 class="plan-title">${esc(title)}</h3>` : ""}<p>${esc(t("desk.noTasksYet"))}</p>${list(t("desk.decisions"), decisions)}</div></section>`;
+    }
+    const tasks = [...desk.tasks].sort((a, b) => TASK_ORDER.indexOf(a.status) - TASK_ORDER.indexOf(b.status));
+    const done = tasks.filter((item) => item.status === "listo").length;
+    const count = tasks.length ? t("desk.of", { done, total: tasks.length }) : t("desk.noTasks");
+    const rows = tasks.map((task) => {
+      const state = TASK_STATE[task.status] || TASK_STATE.pendiente;
+      const complete = task.status === "listo";
+      return `<li class="linear-task ${state[1]}${openTaskId === task.id ? " is-open-editor" : ""}">
+        <button type="button" class="task-check" data-act="task-check" data-id="${esc(task.id)}" aria-pressed="${complete}" aria-label="${complete ? "Marcar por hacer" : "Marcar lista"}">${complete ? "✓" : ""}</button>
+        <button type="button" class="task-open" data-act="task-open" data-id="${esc(task.id)}"><span class="task-label">${esc(task.title)}</span><small class="task-status">${esc(statusName(task.status))}</small></button>
+        <button type="button" class="task-owner-btn" data-act="task-open" data-id="${esc(task.id)}">${esc(task.owner ? task.owner.name : "Sin responsable")}</button>
+        ${taskEditor(task, room)}
+      </li>`;
+    }).join("");
+    return `<section class="artifact-card project-summary is-working">
+      <header class="project-edit-head"><strong>${esc(t("desk.active"))}</strong>${projectLead(desk.project.coordinator)}<span class="plan-count">${esc(count)}</span><button type="button" class="text-btn" data-act="archive-project" data-id="${esc(desk.project.id)}" data-title="${esc(desk.project.title)}">Archivar</button></header>
       <div class="project-summary-content">
-        ${room.description ? `<p>${esc(room.description)}</p>` : ''}
-        ${list('Tareas', tasks)}${list('Decisiones', decisions)}
-        ${room.artifact ? `<section><h3>Entregable principal</h3><p>${esc(room.artifact.name)}</p></section>` : ''}
-        <button class="muted-btn" data-act="surface" data-panel="workspace">Abrir proyecto</button>
+        <input class="project-title-input" data-act="project-title" data-id="${esc(desk.project.id)}" value="${esc(desk.project.title)}" maxlength="120" aria-label="Título del proyecto">
+        ${tasks.length ? `<ul class="task-list linear-tasks">${rows}</ul>` : `<p>${esc(t("desk.noTasksYet"))}</p>`}
+        <form class="task-add"><input data-act="task-add-input" placeholder="Nueva tarea" maxlength="220" aria-label="Nueva tarea"><button type="button" class="muted-btn" data-act="task-add" data-id="${esc(desk.project.id)}">Agregar</button></form>
+        ${list(t("desk.decisions"), decisions)}
+        ${room.artifact ? `<section><h3>${esc(t("desk.deliverable"))}</h3><p>${esc(room.artifact.name)}</p></section>` : ""}
       </div>
-    </details>`;
+    </section>`;
+  }
+  let piecePrompt = "", pieceCaret = 0;
+  function fieldLabel(key) {
+    const named = window.AgoraI18n?.text("desk.field." + key);
+    if (named) return named;
+    return key.replace(/[_-]/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^./, (s) => s.toUpperCase());
+  }
+  const pieceTitle = art => art?.name || art?.headline || art?.title || t("desk.piece");
+  function pieceFields(art) {
+    const fields = [];
+    for (const [key, value] of Object.entries(art || {})) {
+      if (key === "type") continue;
+      if (typeof value === "string") fields.push({ key, kind: value.length > 160 || key === "summaryMarkdown" || key === "subtitle" ? "area" : "text", value });
+      else if (Array.isArray(value) && value.every((item) => typeof item === "string")) fields.push({ key, kind: "lines", value: value.join("\n") });
+    }
+    return fields;
+  }
+  function renderPieceMarkdown(source) {
+    const inline = (raw) => esc(raw).replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>').replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
+    const out = [];
+    let list = "";
+    const close = () => { if (list) { out.push(`</${list}>`); list = ""; } };
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) { close(); continue; }
+      const heading = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (heading) {
+        close();
+        const level = Math.min(heading[1].length + 1, 4);
+        out.push(`<h${level}>${inline(heading[2])}</h${level}>`);
+        continue;
+      }
+      const bullet = /^[-*•]\s+(.+)$/.exec(trimmed);
+      const numbered = /^\d+[.)]\s+(.+)$/.exec(trimmed);
+      if (bullet || numbered) {
+        const kind = bullet ? "ul" : "ol";
+        if (list !== kind) { close(); out.push(`<${kind}>`); list = kind; }
+        out.push(`<li>${inline((bullet || numbered)[1])}</li>`);
+        continue;
+      }
+      close();
+      out.push(`<p>${inline(trimmed)}</p>`);
+    }
+    close();
+    return out.length ? `<div class="piece-md">${out.join("")}</div>` : "";
+  }
+  const FACTORY_ORDER = ["spec", "adr", "code_change", "test_report", "security_report", "runbook", "incident_postmortem", "automation_flow"];
+  const FACTORY_NAME = { spec: "Spec", adr: "ADR", code_change: "Cambio", test_report: "Pruebas", security_report: "Seguridad", runbook: "Runbook", incident_postmortem: "Incidente", automation_flow: "Flujo" };
+  const factoryFocus = new Map();
+  function factoryPieces(room) {
+    return FACTORY_ORDER.flatMap((type) => (room.pieces || []).filter((piece) => piece.type === type));
+  }
+  function factoryMark(piece) {
+    const content = piece.artifact || {};
+    if (piece.type === "adr") return content.status === "accepted" ? "Aceptado" : content.status === "proposed" ? "Propuesto" : "";
+    if (piece.type === "code_change") return content.review?.status === "approved" ? "Revisado" : content.pr ? "PR abierto" : "";
+    if (piece.type === "test_report") return content.status === "passed" ? "En verde" : content.status === "failed" ? "Falló" : "";
+    if (piece.type === "security_report") return content.status === "clean" ? "Sin hallazgos" : content.status === "findings" ? "Con hallazgos" : "";
+    if (piece.type === "automation_flow") return content.status === "active" ? "Activo" : content.status === "tested" ? "Probado" : "";
+    return "";
+  }
+  function factoryDiffs(art) {
+    return (Array.isArray(art.files) ? art.files : []).map((file) => {
+      const body = String(file.diff || file.content || "").split("\n").slice(0, 40).join("\n");
+      if (!body) return "";
+      return `<section class="factory-file"><h4><code>${esc(file.path || "archivo")}</code></h4><pre>${esc(body)}</pre></section>`;
+    }).join("");
+  }
+  function factoryStage(room) {
+    const pieces = factoryPieces(room);
+    if (pieces.length < 2) return "";
+    const selected = pieces.find((piece) => piece.id === factoryFocus.get(room.id)) || pieces[pieces.length - 1];
+    factoryFocus.set(room.id, selected.id);
+    const steps = pieces.map((piece) => {
+      const mark = factoryMark(piece);
+      return `<button type="button" data-act="factory-piece" data-id="${esc(piece.id)}" aria-pressed="${piece.id === selected.id}"><strong>${FACTORY_NAME[piece.type] || esc(piece.type)}</strong>${mark ? `<small>${esc(mark)}</small>` : ""}</button>`;
+    }).join("");
+    const art = selected.artifact || {};
+    return `<section class="factory-board"><header class="factory-head"><h3>Fábrica de software</h3><p>${esc(art.title || selected.title || "Entrega en curso")}</p></header><div class="factory-steps" role="tablist">${steps}</div><div class="factory-piece">${pieceStage(art)}${selected.type === "code_change" ? factoryDiffs(art) : ""}</div></section>`;
+  }
+  function pieceStage(art) {
+    if (art.type === "poster" || art.type === "document" || art.headline) return poster(art);
+    const summary = typeof art.summaryMarkdown === "string" ? art.summaryMarkdown : "";
+    const title = pieceTitle(art);
+    const lines = pieceFields(art).filter((field) => !["name", "summaryMarkdown", "title", "color"].includes(field.key) && field.value.trim()).slice(0, 8);
+    const extra = summary ? "" : lines.map((field) => `<section class="piece-field"><h4>${esc(fieldLabel(field.key))}</h4>${field.value.includes("\n") || /^[-*#]/.test(field.value.trim()) ? renderPieceMarkdown(field.value) : `<p>${esc(field.value)}</p>`}</section>`).join("");
+    const repeated = new RegExp("^#{1,4}\\s+" + title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\s*$", "im").test(summary);
+    return `<article class="document-art piece-any">${repeated ? "" : `<h3>${esc(title)}</h3>`}${summary ? renderPieceMarkdown(summary) : ""}${extra}</article>`;
+  }
+  function roomAgents(room) {
+    return (room.members || []).filter((id) => M.people[id]?.type === "agent");
+  }
+  function promptDock(room) {
+    const agents = roomAgents(room);
+    const options = agents.map((id) => `<option value="${esc(id)}">${esc(M.people[id].name)}</option>`).join("");
+    return `<div class="piece-prompt"><label for="piece-prompt">${esc(t("work.ask"))}</label><textarea id="piece-prompt" rows="3" placeholder="${esc(t("work.askPlaceholder"))}">${esc(piecePrompt)}</textarea><div class="piece-prompt-row">${agents.length ? `<select id="piece-agent" aria-label="${esc(t("tag.agent"))}">${options}</select>` : `<span class="piece-prompt-note">${esc(t("work.noAgents"))}</span>`}<button type="button" class="muted-btn" data-act="piece-send">${icon("arrow-up", 12)}${esc(t("work.send"))}</button></div></div>`;
+  }
+  function visualEditor(art) {
+    const fields = pieceFields(art);
+    if (!fields.length) return "";
+    return `<div class="piece-fields">${fields.map((field) => `<label>${esc(fieldLabel(field.key))}${field.kind === "text" ? `<input name="${esc(field.key)}" data-kind="text" value="${esc(field.value)}">` : `<textarea name="${esc(field.key)}" data-kind="${field.kind}" rows="${field.kind === "lines" ? 4 : 3}">${esc(field.value)}</textarea>`}</label>`).join("")}<button type="button" class="muted-btn" data-act="piece-save">${icon("check", 12)}${esc(t("dialog.save"))}</button></div>`;
+  }
+  function workbench(room) {
+    const stage = `<div class="art-stage">${factoryStage(room) || pieceStage(room.artifact)}</div>`;
+    return stage + visualEditor(room.artifact) + promptDock(room);
+  }
+  function deliverPieceAsk(agentId, instruction) {
+    const text = String(instruction || "").trim();
+    if (!text) { toast(t("work.need")); return; }
+    const who = agentId && M.people[agentId] ? "@" + M.people[agentId].name + " " : "";
+    const message = M.post(state, roomId, `${who}En la pieza «${pieceTitle(current().artifact)}»: ${text}`);
+    if (!message) return;
+    piecePrompt = "";
+    if (!live && current().members.some((id) => M.people[id]?.type === "agent")) scheduleResponse(roomId, message.id);
+    render();
+    toast(t("work.sent"));
+  }
+  function parkedProjects(room) {
+    const all = room.extra && room.extra.desk && room.extra.desk.projects || [];
+    const activeId = room.extra && room.extra.desk && room.extra.desk.project && room.extra.desk.project.id;
+    return all.filter((project) => project.id !== activeId).map((project) => {
+      const tasks = project.tasks || [];
+      const done = tasks.filter((item) => item.status === "listo").length;
+      const count = tasks.length ? t("desk.of", { done, total: tasks.length }) : t("desk.noTasks");
+      const label = t("desk.workOn");
+      const workOn = label && label !== "desk.workOn" ? label : "Trabajar en este proyecto";
+      return `<article class="artifact-card project-parked"><header class="project-edit-head"><h3 class="plan-title">${esc(project.title)}</h3>${projectLead(project.coordinator)}</header><p class="plan-count">${esc(count)}</p><div class="project-actions"><button type="button" class="muted-btn project-activate" data-act="activate-project" data-id="${esc(project.id)}">${esc(workOn)}</button><button type="button" class="muted-btn" data-act="archive-project" data-id="${esc(project.id)}" data-title="${esc(project.title)}">Archivar</button></div></article>`;
+    }).join("");
+  }
+  function leadLabel() {
+    const label = t("desk.lead");
+    return label && label !== "desk.lead" ? label : "Responsable";
+  }
+  function projectLead(person) {
+    if (!person || !person.name) return "";
+    return `<span class="project-lead">${esc(leadLabel())} <b>${esc(person.name)}</b></span>`;
+  }
+  let pendingArchive = null;
+  function removeLabel() {
+    const label = t("desk.remove");
+    return label && label !== "desk.remove" ? label : "Sacar de la mesa";
+  }
+  async function postDesk(path, body) {
+    const result = await Api.api.post(path, body || {});
+    const room = current();
+    if (room && result.desk) {
+      room.extra = room.extra || {};
+      room.extra.desk = result.desk;
+    }
+    renderWork();
+  }
+  async function changeProject(id, action) {
+    if (!live || !id) return;
+    try {
+      await postDesk(`/rooms/${roomId}/desk/projects/${id}/${action}`, {});
+    } catch (error) {
+      toast(error.message || (action === "remove" ? "No pudimos sacar ese proyecto." : "No pudimos activar ese proyecto."));
+    }
+  }
+  async function saveProjectTitle(input) {
+    const title = input.value.trim();
+    const currentTitle = current()?.extra?.desk?.project?.title || "";
+    if (!live || !title || title === currentTitle) return;
+    try {
+      await postDesk(`/rooms/${roomId}/desk/projects/${input.dataset.id}/rename`, { title });
+    } catch (error) {
+      input.value = currentTitle;
+      toast(error.message || "No pudimos renombrar el proyecto.");
+    }
+  }
+  async function saveTask(button) {
+    const form = button.closest(".task-editor");
+    if (!form) return;
+    const ownerRaw = form.querySelector("[name=owner]").value;
+    const [type, id] = ownerRaw.split(":");
+    try {
+      await postDesk(`/rooms/${roomId}/desk/tasks/${button.dataset.id}`, {
+        title: form.querySelector("[name=title]").value,
+        details: form.querySelector("[name=details]").value,
+        status: form.querySelector("[name=status]").value,
+        owner: ownerRaw ? { type, id } : null
+      });
+    } catch (error) {
+      toast(error.message || "No pudimos guardar la tarea.");
+    }
+  }
+  async function addTask(button) {
+    const input = button.parentElement?.querySelector("[data-act=task-add-input]");
+    const title = input?.value.trim() || "";
+    if (title.length < 3) { toast("La tarea es demasiado corta."); return; }
+    try {
+      await postDesk(`/rooms/${roomId}/desk/projects/${button.dataset.id}/tasks`, { title });
+    } catch (error) {
+      toast(error.message || "No pudimos agregar la tarea.");
+    }
+  }
+  function taskById(id) {
+    return (current()?.extra?.desk?.tasks || []).find((task) => task.id === id);
   }
   function renderWork() {
-    const r=current(),v=r.versions[0],body=$("work-body");
-    const summary = projectSummary(r, body.querySelector('.project-summary')?.open);
-    if(!v){body.innerHTML=summary+`<div class="artifact-card work-empty"><p class="empty-area">${live&&!r.loaded?"Abriendo la mesa de trabajo…":"Todavía no hay una pieza en la mesa. Pedile a un agente que arranque una o subí material al Drive de la sala."}</p></div>`;return;}
+    const r=current(),v=r.versions[0],body=$("work-body"),pin=$("work-active");
+    const keepPrompt = document.activeElement?.id === "piece-prompt";
+    const editingDesk = pin && pin.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+    const summary = projectSummary(r);
+    if (pin && !editingDesk) pin.innerHTML = summary;
+    const parked = parkedProjects(r);
+    if(!v){
+      const waiting=live&&!r.loaded;
+      const copy=waiting?(r.openError?t("desk.openError"):t("desk.opening")):t("desk.empty");
+      body.innerHTML=parked+`<div class="artifact-card work-empty"><p class="empty-area">${esc(copy)}</p></div>`;
+      return;
+    }
     const p=M.people[v.author];
-    body.innerHTML=summary+`<article class="artifact-card"><header class="artifact-head"><span class="art-icon">${icon(r.artifact.type==="poster"?"image":"file-text")}</span><h3>${esc(r.artifact.name)}</h3><span class="version-tag">${esc(v.label)}</span><button class="ib" title="Ampliar pieza" aria-label="Ampliar pieza" data-act="expand">${icon("maximize-2",15)}</button></header><div class="art-stage">${poster(r.artifact)}</div><footer class="artifact-actions"><span class="artifact-owner">${avatar(v.author,18)}<span>Actualizado por ${esc(p.name)}</span></span><button class="muted-btn" data-act="edit">${icon("pencil",12)}Editar</button></footer></article><section class="history-section"><header class="history-head"><h3>${icon("history",15)}${historyOpen?"Historial de versiones":"Actividad reciente"}</h3><button data-act="history" aria-expanded="${historyOpen}">${historyOpen?"Cerrar historial":"Ver historial"}</button></header>${historyOpen?`<div class="history-list">${r.versions.map((x,i)=>`<div class="history-row"><span class="version-tag">${esc(x.label)}</span><div><strong>${esc(x.note)}</strong><small>${esc(M.people[x.author].name)} · ${esc(x.time)}</small></div>${i?`<button class="muted-btn" data-act="restore" data-id="${esc(x.id)}">Restaurar</button>`:'<span class="end version-tag">Actual</span>'}</div>`).join("")}</div>`:`<div class="activity"><span class="activity-marker">${icon("check",13)}</span><div><strong>${esc(p.name)}</strong> guardó la versión ${esc(v.label)}<small>${esc(v.note)} · ${esc(v.time)}</small></div></div>`}</section>`;
+    body.innerHTML=parked+`<article class="artifact-card"><header class="artifact-head"><span class="art-icon">${icon(r.artifact.type==="poster"?"image":"file-text")}</span><h3>${esc(pieceTitle(r.artifact))}</h3><span class="version-tag">${esc(v.label)}</span><button class="ib" title="${esc(t("desk.expand"))}" aria-label="${esc(t("desk.expand"))}" data-act="expand">${icon("maximize-2",15)}</button></header>${workbench(r)}<footer class="artifact-actions"><span class="artifact-owner">${avatar(v.author,18)}<span>${esc(t("desk.updatedBy",{name:p.name}))}</span></span><button class="muted-btn" data-act="edit">${icon("pencil",12)}${esc(t("desk.edit"))}</button></footer></article><section class="history-section"><header class="history-head"><h3>${icon("history",15)}${esc(historyOpen?t("desk.history"):t("desk.activity"))}</h3><button data-act="history" aria-expanded="${historyOpen}">${esc(historyOpen?t("desk.closeHistory"):t("desk.viewHistory"))}</button></header>${historyOpen?`<div class="history-list">${r.versions.map((x,i)=>`<div class="history-row"><span class="version-tag">${esc(x.label)}</span><div><strong>${esc(x.note)}</strong><small>${esc(M.people[x.author].name)} · ${esc(x.time)}</small></div>${i?`<button class="muted-btn" data-act="restore" data-id="${esc(x.id)}">${esc(t("desk.restore"))}</button>`:`<span class="end version-tag">${esc(t("desk.current"))}</span>`}</div>`).join("")}</div>`:`<div class="activity"><span class="activity-marker">${icon("check",13)}</span><div><strong>${esc(p.name)}</strong> ${esc(t("desk.saved",{label:v.label}))}<small>${esc(v.note)} · ${esc(v.time)}</small></div></div>`}</section>`;
+    const field = document.getElementById("piece-prompt");
+    if (keepPrompt && field) { field.focus(); const pos = pieceCaret ?? field.value.length; field.setSelectionRange(pos, pos); }
   }
   function renderDraftFile() {
     const f=draftFiles.get(roomId);
-    $("draft-file").innerHTML=f?`<div class="draft-file">${icon("paperclip",14)} ${esc(f.uploading?"Subiendo "+f.name+"…":f.name)}<button class="ib" data-act="clear-attachment" aria-label="Quitar archivo">${icon("x",13)}</button></div>`:"";
+    $("draft-file").innerHTML=f?`<div class="draft-file">${icon("paperclip",14)} ${esc(f.uploading?t("desk.uploading",{name:f.name}):f.name)}<button class="ib" data-act="clear-attachment" aria-label="${esc(t("desk.removeFile"))}">${icon("x",13)}</button></div>`:"";
   }
   function renderEmpty() {
-    $("room-nav").innerHTML='<p class="nav-empty">Todavía no participás en ninguna sala.</p>';
-    $("room-title").textContent="Sin salas";$("room-title").title="";
-    $("messages").innerHTML='<div class="empty-area"><h3>Tu espacio está listo</h3><p>Creá una sala para empezar a trabajar con personas y agentes.</p></div>';
-    $("work-body").innerHTML="";$("composer-region").hidden=true;
+    $("room-nav").innerHTML=`<p class="nav-empty">${esc(t("nav.empty"))}</p>`;
+    $("room-title").textContent=t("space.noRooms");$("room-title").title="";
+    $("messages").innerHTML=`<div class="empty-area"><h3>${esc(t("space.emptyTitle"))}</h3><p>${esc(t("space.emptyBody"))}</p></div>`;
+    $("work-body").innerHTML="";if($("work-active"))$("work-active").innerHTML="";$("composer-region").hidden=true;
+  }
+  function renderHome() {
+    $("app").classList.add("show-home");
+    $("office-home").hidden = false;
+    if ($("work-active")) $("work-active").innerHTML = "";
+    document.title = "Agentic Office — Ágora";
+    $("room-title").textContent = "Agentic Office";
+    $("room-title").title = "Agentic Office";
+    renderNav();
+    const host = $("home-room-list");
+    const rooms = state.rooms || [];
+    host.innerHTML = rooms.length ? rooms.map(r => `<button type="button" class="home-room" data-act="room" data-id="${esc(r.id)}"><span class="home-room-icon">${icon(r.kind==="project"?"hash":r.icon,18)}</span><span><strong>${esc(r.name)}</strong><small>${esc(t(r.kind==="project"?"tag.project":"tag.department"))}${r.description?" · "+esc(r.description):""}</small></span></button>`).join("") : `<p class="home-empty">${esc(t("space.homeEmpty"))}</p>`;
+  }
+  function showHome() {
+    if (roomId) drafts.set(roomId, $("input").value);
+    roomId = null;
+    viewingHome = true;
+    closePopovers();
+    $("app").classList.remove("nav-open");
+    window.AgoraSurface?.closeMenu();
+    render();
+  }
+  let pulseTimer = 0;
+  function lastAgentAt(room, pulse) {
+    const messages = room.messages || [];
+    let at = pulse && pulse.agentAt ? new Date(pulse.agentAt).getTime() : 0;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i];
+      const person = M.people[message.author];
+      if (message.authorType === "agent" || person?.type === "agent") {
+        const stamped = message.createdAt ? new Date(message.createdAt).getTime() : 0;
+        if (stamped > at) at = stamped;
+        break;
+      }
+    }
+    return at;
+  }
+  function roomPulseState(room) {
+    const running = [...jobs.values()].some((job) => job.roomId === room.id);
+    const pulse = (room.extra && room.extra.pulse) || {};
+    const last = (room.messages || [])[room.messages.length - 1];
+    const lastAt = last && last.createdAt ? new Date(last.createdAt).getTime() : 0;
+    const marked = pulse.at ? new Date(pulse.at).getTime() : 0;
+    const quiet = lastAt <= marked + 2000;
+    if (pulse.state === "asking" && (running || quiet)) return "asking";
+    if (running || pulse.state === "active") return "active";
+    if (pulse.state === "paused" && quiet) return "paused";
+    const agentAt = lastAgentAt(room, pulse);
+    if (agentAt && Date.now() - agentAt >= 0 && Date.now() - agentAt < 20000) return "recent";
+    return "idle";
+  }
+  function paintPulse() {
+    const node = $("room-pulse");
+    if (!node) return;
+    window.clearTimeout(pulseTimer);
+    const room = !viewingHome && current();
+    if (!room) { node.hidden = true; return; }
+    node.hidden = false;
+    const state = roomPulseState(room);
+    const copy = {
+      active: ["En curso", "Hay un proceso activo. Conviene esperar."],
+      asking: ["Confirmando", "El centinela pregunta en privado si el paso quedó hecho."],
+      recent: ["Respondió", "Un agente acaba de responder. Durante 20 segundos la sala sigue atenta."],
+      paused: ["En pausa", "La sala ya se declaró en pausa y no hay nada corriendo. Podés intervenir."],
+      idle: ["Sin procesos", "No hay nada activo. El centinela está a la espera de intervenir y la sala todavía no está en pausa. Podés intervenir."]
+    }[state] || ["Sin procesos", ""];
+    const labelKey = "room.pulse." + state;
+    const hintKey = labelKey + ".hint";
+    const label = t(labelKey);
+    const hint = t(hintKey);
+    node.dataset.state = state;
+    node.title = hint && hint !== hintKey ? hint : copy[1];
+    const text = node.querySelector(".room-pulse-label");
+    if (text) text.textContent = label && label !== labelKey ? label : copy[0];
+    if (state === "recent") {
+      const age = Date.now() - lastAgentAt(room, room.extra && room.extra.pulse);
+      pulseTimer = window.setTimeout(paintPulse, Math.max(250, 20000 - age + 40));
+    }
   }
   function render() {
+    window.AgoraI18n?.apply();
+    paintPulse();
+    renderPill();
+    window.AgoraApprovals?.paint?.();
+    if (viewingHome) { renderHome(); window.AgoraSurface?.update(); return; }
+    $("app").classList.remove("show-home");
+    $("office-home").hidden = true;
     if(!current()){renderEmpty();window.AgoraSurface?.update();return;}
     renderHeader();renderNav();renderChat();renderWork();renderDraftFile();window.AgoraSurface?.update();
   }
   function closePopovers(){$("mention-pop").hidden=true;$("workspace-pop").hidden=true;$("sidebar").querySelector(".workspace").setAttribute("aria-expanded","false");window.AgoraSurface?.closeMenu();}
+  let decisionAnchor = null;
+  function foldText(value) {
+    return String(value || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  }
+  function decisionMessage(room, anchor) {
+    const messages = room?.messages || [];
+    if (!messages.length) return null;
+    const quotes = [...String(anchor.message || "").matchAll(/«([^»]{3,160})»/g)].map((match) => foldText(match[1]));
+    const title = foldText(anchor.title);
+    const words = foldText(anchor.message).split(/[^a-z0-9]+/).filter((word) => word.length > 5);
+    let best = null;
+    let bestScore = 0;
+    for (const message of messages) {
+      const text = foldText(message.text);
+      if (!text) continue;
+      let score = 0;
+      if (title.length > 6 && text.includes(title)) score += 6;
+      for (const quote of quotes) {
+        if (text.includes(quote)) score += 8;
+        const head = quote.split("·")[0].trim();
+        if (head.length > 5 && text.includes(head)) score += 4;
+      }
+      const hits = words.filter((word) => text.includes(word)).length;
+      if (hits >= 2) score += hits;
+      if (score > bestScore) { bestScore = score; best = message; }
+    }
+    if (best) return best;
+    const at = anchor.at ? new Date(anchor.at).getTime() : 0;
+    if (at) {
+      const before = messages.filter((message) => new Date(message.createdAt).getTime() <= at + 60_000);
+      if (before.length) return before.at(-1);
+    }
+    return messages.at(-1) || null;
+  }
+  function revealDecision() {
+    const anchor = decisionAnchor;
+    if (!anchor || anchor.roomId !== roomId) return;
+    const message = decisionMessage(current(), anchor);
+    decisionAnchor = null;
+    const board = $("messages");
+    if (!message) { board.scrollTop = board.scrollHeight; return; }
+    const node = board.querySelector(`.msg-part[data-id="${CSS.escape(message.id)}"]`);
+    if (!node) { board.scrollTop = board.scrollHeight; return; }
+    node.classList.add("is-anchor");
+    node.scrollIntoView({ block: "center", inline: "nearest" });
+  }
+  let openSeq = 0;
   async function openRoom(id) {
-    if(!M.getRoom(state,id))return;
+    const room=M.getRoom(state,id);
+    if(!room)return;
+    const seq=++openSeq;
+    viewingHome = false;
+    noteRoomUse(id);
+    room.openError="";
     drafts.set(roomId,$("input").value);roomId=id;tab="chat";historyOpen=false;
     try{sessionStorage.setItem("agora.openRoom",id);}catch{}
     $("input").value=drafts.get(id)||"";closePopovers();$("app").classList.remove("nav-open");render();
     if(live){
-      try{await M.openRoom(id);}catch(error){toast(error.message||"No pudimos abrir la sala.");}
-      if(roomId!==id)return;
-      render();$("messages").scrollTop=$("messages").scrollHeight;
+      try{await M.openRoom(id);}catch(error){
+        if(seq!==openSeq||roomId!==id)return;
+        room.openError=error.message||"No pudimos abrir la sala.";
+        toast(room.openError);
+      }
+      if(seq!==openSeq||roomId!==id)return;
+      render();
+      if(room.loaded){
+        if(decisionAnchor?.roomId===id)revealDecision();
+        else $("messages").scrollTop=$("messages").scrollHeight;
+      }
     }else{
       $("messages").scrollTop=current().messages.some(m=>m.replyTo)?$("messages").scrollHeight:0;
     }
@@ -314,7 +821,10 @@
       const payload=event.data?.payload||{},job=payload.job,key=job?.id;
       const inferenceUnavailable=inferenceFailures.has((payload.error||job?.error)?.code);
       if(key){
-        const absence=absenceLines[key.charCodeAt(key.length-1)%absenceLines.length];
+        const code=(payload.error||job?.error)?.code;
+        const quota=code==="llm_provider_quota";
+        const en=M.me?.locale==="en";
+        const absence=code==="llm_rate_limit"?(en?"can’t reply right now: the provider is temporarily limiting requests.":"no puede responder ahora: el proveedor limitó temporalmente las solicitudes."):quota?(en?"can't reply: that model account is out of quota.":"no puede responder: la cuenta de ese modelo se quedó sin cuota."):absenceLines[key.charCodeAt(key.length-1)%absenceLines.length];
         if(type==="agent.job_started")trackAgentJob(key,id,job.agentId);
         if(type==="agent.job_progress"){
           if(payload.retrying && inferenceUnavailable)trackAgentJob(key,id,job.agentId,absence);
@@ -322,21 +832,104 @@
             if(!jobs.has(key))trackAgentJob(key,id,job.agentId);
             const tracked=jobs.get(key);
             tracked.writing=job.progress?.message==="Escribiendo";
+            if(job.progress?.provisional&&job.progress?.text){
+              tracked.provisional=true;
+              tracked.draft=String(job.progress.text);
+            }else if(tracked.writing&&job.progress?.text){
+              tracked.provisional=false;
+              tracked.draft=String(job.progress.text);
+            }
           }
         }
+        if(type==="agent.job_finished" && payload.result?.messageId && payload.result?.model){
+          const message=M.getRoom(state,id)?.messages.find(entry=>entry.id===payload.result.messageId);
+          if(message)message.inferenceModel=payload.result.model;
+        }
         if(type==="agent.job_finished"||type==="agent.job_failed")jobs.delete(key);
+        if(type==="agent.job_started"){
+          const room=M.getRoom(state,id);
+          if(room && room.extra?.pulse?.state!=="asking"){
+            room.extra=room.extra||{};
+            room.extra.pulse={...(room.extra.pulse||{}), state:"active", at:new Date().toISOString()};
+          }
+        }
+        if((type==="agent.job_finished"||type==="agent.job_failed") && ![...jobs.values()].some((job)=>job.roomId===id)){
+          const room=M.getRoom(state,id);
+          if(room?.extra?.pulse?.state==="active") room.extra.pulse={...(room.extra.pulse||{}), state:"idle", at:room.extra.pulse.at||null};
+        }
         if(type==="agent.job_failed"&&inferenceUnavailable)trackAgentJob(key,id,job.agentId,absence,true);
       }
       if(type==="agent.job_failed"&&!inferenceUnavailable)toast(payload.error?.message||"Un agente no pudo terminar su tarea.");
     }
+    if(type==="message.created"){
+      const authorId=event.data?.payload?.message?.author?.id;
+      if(authorId)for(const tracked of jobs.values()){if(tracked.roomId===id&&tracked.agentId===authorId){tracked.draft="";tracked.provisional=false;}}
+    }
     if(type==="tool.approval_requested")toast("Un agente pide aprobación para usar una herramienta. Abrí Workflows o Tools para revisarlo.");
     if(type.startsWith("workflow.")||type==="room.member_removed")window.AgoraApprovals?.refresh();
     window.AgoraSurface?.notify(id,event);
+    if (!viewingHome && id === roomId) {
+      const liveJob = event?.data?.payload?.job;
+      const tool = String(liveJob?.progress?.tool || "");
+      const author = event?.data?.payload?.revision?.author;
+      if (type === "agent.job_progress" && tool.includes("artifact")) pulseRoomFrame();
+      if ((type === "artifact.revision_created" || type === "artifact.created") && author?.type === "agent") pulseRoomFrame();
+    }
+    if (viewingHome) { renderHome(); return; }
     if(!current()){render();return;}
     if(!M.getRoom(state,roomId)){roomId=state.rooms[0]?.id;render();return;}
+    paintPulse();
     if(id!==roomId){renderNav();return;}
     const board=$("messages"),nearBottom=board.scrollHeight-board.scrollTop-board.clientHeight<120;
     renderHeader();renderChat(nearBottom&&(type==="message.created"||type==="message.sent"||type==="snapshot"||type.startsWith("agent.job_")));renderWork();
+    if (speakAloud && type === "message.created" && id === roomId) {
+      const message = event?.data?.payload?.message;
+      if (message?.author?.type === "agent" && message.text) speakText(message.text);
+    }
+  }
+  function speakText(text) {
+    if (!window.speechSynthesis) { toast("Este navegador no lee en voz alta."); return; }
+    const utter = new SpeechSynthesisUtterance(String(text).slice(0, 1800));
+    utter.lang = "es-AR";
+    const voice = window.speechSynthesis.getVoices().find((item) => item.lang && item.lang.toLowerCase().startsWith("es"));
+    if (voice) utter.voice = voice;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+  }
+  function markVoice(id, on) {
+    const button = $(id);
+    if (!button) return;
+    button.classList.toggle("is-on", on);
+    button.setAttribute("aria-pressed", String(on));
+  }
+  function dictate() {
+    const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Ctor) { toast("Este navegador no dicta. En Chrome se puede."); return; }
+    if (recognition) { recognition.stop(); return; }
+    const rec = new Ctor();
+    recognition = rec;
+    rec.lang = "es-AR";
+    rec.interimResults = true;
+    rec.continuous = true;
+    const base = $("input").value;
+    let finalText = "";
+    rec.onresult = (event) => {
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const piece = event.results[i][0].transcript;
+        if (event.results[i].isFinal) finalText += piece;
+        else interim += piece;
+      }
+      const spoken = (finalText + interim).trim();
+      const prefix = base && spoken && !/\s$/.test(base) ? `${base} ` : base;
+      $("input").value = prefix + spoken;
+      fitComposer();
+      $("send").disabled = !$("input").value.trim() && !draftFiles.get(roomId);
+    };
+    rec.onend = () => { recognition = null; markVoice("dictate", false); };
+    rec.onerror = () => { recognition = null; markVoice("dictate", false); toast("No pudimos usar el micrófono."); };
+    markVoice("dictate", true);
+    try { rec.start(); } catch { recognition = null; markVoice("dictate", false); toast("No pudimos usar el micrófono."); }
   }
   function scheduleResponse(id,messageId,delay=450) {
     if(jobs.has(messageId))return;
@@ -359,7 +952,11 @@
     renderChat(true);$("input").focus();
   }
   async function attach(event) {
-    const file=event.target.files[0],original=roomId;event.target.value="";if(!file)return;
+    const file=event.target.files[0];event.target.value="";if(!file)return;
+    await attachFile(file);
+  }
+  async function attachFile(file) {
+    const original=roomId;if(!file)return;
     try{
       let attachment;
       if(live){
@@ -379,34 +976,241 @@
     dialog("expand",{...current(),artifact:version.artifact,name:current().name+" · "+version.label});
   }
   function setTab(value) {tab=value;closePopovers();renderChat();if(value!=="work")$("messages").scrollTop=0;}
+  async function setLocale(next) {
+    if (next !== "es" && next !== "en") return;
+    if (live) {
+      try {
+        const body = await Api.api.put("/account/locale", { locale: next });
+        if (M.me) M.me.locale = body.locale;
+      } catch (error) {
+        toast(error.message || t("dialog.saved"));
+        return;
+      }
+    }
+    await window.AgoraI18n?.load(next);
+    render();
+  }
+  let setupSoulVersion = 0;
+  let setupFields = {};
+  function showSetup(step) {
+    const dlg = $("setup");
+    dlg.querySelectorAll("[data-step]").forEach((node) => { node.hidden = Number(node.dataset.step) !== step; });
+  }
+  function paintOrg(name) {
+    const label = $("workspace-name");
+    if (label && name) label.textContent = name;
+  }
+  async function openSetup() {
+    if (!live) { toast("La puesta en marcha guarda en el servidor. Entrá con tu usuario."); return; }
+    if (M.me?.orgRole !== "admin") { toast("Sólo quien administra la empresa puede hacer la puesta en marcha."); return; }
+    const dlg = $("setup");
+    try {
+      const [org, soul, listed] = await Promise.all([
+        Api.api.get("/organization"),
+        Api.api.get("/soul/default"),
+        Api.api.get("/model-providers")
+      ]);
+      dlg.querySelector("[name=name]").value = org.organization?.name || "";
+      dlg.querySelector("[name=summary]").value = org.organization?.summary || "";
+      setupFields = soul.soul?.fields || {};
+      dlg.querySelector("[name=purpose]").value = setupFields.purpose || "";
+      dlg.querySelector("[name=voice]").value = setupFields.voice || "";
+      setupSoulVersion = soul.soul?.version || 0;
+      paintOrg(org.organization?.name);
+      const saved = (listed.providers || []).find((item) => item.source !== "env" && item.hasCredential);
+      const existing = $("setup-existing");
+      existing.hidden = !saved;
+      existing.textContent = saved ? `Ya está guardada la conexión «${saved.name}». Si pegás otra clave, reemplaza esa.` : "";
+    } catch (error) {
+      toast(error.message || "No pudimos leer la empresa.");
+      return;
+    }
+    showSetup(1);
+    window.AgoraI18n?.apply(dlg);
+    if (!dlg.open) dlg.showModal();
+  }
+  async function saveSetup(withKey) {
+    const dlg = $("setup");
+    const name = dlg.querySelector("[name=name]").value.trim();
+    const summary = dlg.querySelector("[name=summary]").value.trim();
+    const purpose = dlg.querySelector("[name=purpose]").value.trim();
+    const voice = dlg.querySelector("[name=voice]").value.trim();
+    if (!name) { showSetup(1); toast("Falta el nombre de la empresa."); return; }
+    try {
+      const { organization } = await Api.api.put("/organization", { name, summary });
+      const savedSoul = await Api.api.put("/soul/default", {
+        baseVersion: setupSoulVersion,
+        markdown: summary,
+        note: "Puesta en marcha",
+        fields: { ...setupFields, purpose, voice }
+      });
+      setupSoulVersion = savedSoul.soul?.version || setupSoulVersion;
+      setupFields = savedSoul.soul?.fields || setupFields;
+      paintOrg(organization.name);
+      const done = $("setup-done");
+      if (withKey) {
+        const kind = dlg.querySelector("[name=kind]").value;
+        const connection = dlg.querySelector("[name=connection]").value.trim();
+        const key = dlg.querySelector("[name=key]").value.trim();
+        dlg.querySelector("[name=key]").value = "";
+        if (!connection || !key) { toast("Faltan el nombre de la conexión o la clave."); return; }
+        const listed = await Api.api.get("/model-providers");
+        const existing = (listed.providers || []).find((item) => item.kind === kind && item.source !== "env");
+        const payload = { kind, name: connection, apiKey: key };
+        const saved = existing
+          ? await Api.api.put("/model-providers/" + encodeURIComponent(existing.id), payload)
+          : await Api.api.post("/model-providers", payload);
+        const { result } = await Api.api.post("/model-providers/" + encodeURIComponent(saved.provider.id) + "/test", {});
+        done.textContent = result.ok
+          ? "Guardamos la empresa, el Soul y la conexión. La prueba respondió."
+          : "Guardamos la empresa, el Soul y la clave. La prueba falló: " + ((result.error && result.error.message) || "revisá el proveedor.");
+      } else {
+        done.textContent = "Guardamos el nombre, a qué se dedica la empresa y cómo hablan los agentes.";
+      }
+      showSetup(4);
+    } catch (error) {
+      if (error.status === 409) {
+        try {
+          const soul = await Api.api.get("/soul/default");
+          setupSoulVersion = soul.soul?.version || 0;
+          setupFields = soul.soul?.fields || setupFields;
+        } catch {}
+        toast("El Soul cambió mientras lo editabas. Volvé a guardar.");
+        return;
+      }
+      toast(error.message || "No se pudo guardar.");
+    }
+  }
+  if (live) Api.api.get("/organization").then(({ organization }) => paintOrg(organization?.name)).catch(() => {});
   $("app").addEventListener("click",e=>{
     const button=e.target.closest("[data-act]");if(!button){closePopovers();return;}
     const a=button.dataset.act,id=button.dataset.id,r=current();
     if(!["mention","workspace","insert-mention","room-menu"].includes(a))closePopovers();
-    if(!r&&!["menu","create","create-project","create-department","profile","about","workspace","search","admin","motion"].includes(a))return;
+    if(!r&&!["menu","create","create-project","create-department","profile","account","about","workspace","search","admin","motion","brand-motion","home","home-rooms","room","retry-room","locale","setup","setup-next","setup-browse","setup-save","setup-close"].includes(a))return;
     switch(a){
       case "room":openRoom(id);break;
+      case "retry-room":openRoom(roomId);break;
+      case "home":showHome();break;
+      case "home-rooms":$("home-rooms")?.scrollIntoView({block:"start"});break;
+      case "setup": openSetup(); break;
+      case "setup-next": showSetup(Number(button.dataset.to)); break;
+      case "setup-browse": {
+        const kind = $("setup").querySelector("[name=kind]").value;
+        window.open(kind === "gemini" ? "https://aistudio.google.com/apikey" : "https://chatgpt.com/", "_blank", "noopener");
+        toast(kind === "gemini" ? "Creá la clave en AI Studio. Empieza con AIza." : "Iniciá sesión. El token de Codex no vuelve solo: pegalo en el campo.");
+        break;
+      }
+      case "setup-save": saveSetup(button.dataset.key === "1"); break;
+      case "setup-close": $("setup").close(); if (button.dataset.rooms) $("home-rooms")?.scrollIntoView({ block: "start" }); break;
       case "menu":$("app").classList.toggle("nav-open");break;
       case "workspace":{
         const pop=$("workspace-pop");pop.hidden=!pop.hidden;button.setAttribute("aria-expanded",String(!pop.hidden));
-        pop.innerHTML=`<div>${state.rooms.length} salas en este espacio</div><button data-act="create">Crear una sala</button><button data-act="motion" aria-pressed="${reduceMotion}">Reducir movimiento</button>${live && M.me.orgRole==="admin" ? '<button data-act="admin">Administración</button>' : ""}`;break;
+        pop.innerHTML=`<div>${esc(t("space.rooms", { n: state.rooms.length }))}</div><button data-act="create">${esc(t("space.create"))}</button><button data-act="motion" aria-pressed="${reduceMotion}">${esc(t("space.motion"))}</button><button data-act="brand-motion" aria-pressed="${pauseBrand}">${esc(t("space.logo"))}</button>${live && M.me.orgRole==="admin" ? `<button data-act="admin">${esc(t("space.admin"))}</button>` : ""}`;break;
       }
+      case "brand-motion":
+        pauseBrand=!pauseBrand;
+        $("app").classList.toggle("pause-brand",pauseBrand);
+        try { localStorage.setItem(brandMotionKey,pauseBrand?"1":"0"); } catch {}
+        toast(pauseBrand?"Logo en pausa":"Logo animado activado");
+        break;
       case "motion":
         reduceMotion=!reduceMotion;
         $("app").classList.toggle("reduce-chat-motion",reduceMotion);
         try { localStorage.setItem(motionPreferenceKey,reduceMotion?"1":"0"); } catch {}
-        toast(reduceMotion ? "Fondo estático activado" : "Movimiento del fondo según tu sistema");
+        toast(reduceMotion ? "Movimiento reducido activado" : "Animaciones según tu sistema");
         break;
       case "admin":if(live && M.me.orgRole==="admin")window.openAgoraAdmin();break;
-      case "profile":dialog(live?"account":"members");break;
+      case "locale": setLocale(button.dataset.locale); break;
+      case "profile": {
+        const open = $("rail-menu")?.hidden !== false;
+        setRailMenu(open);
+        if (open) holdSidebar();
+        else releaseSidebar();
+        break;
+      }
+      case "account": setRailMenu(false); dialog(live?"account":"members"); break;
       case "search":case "members":case "about":case "expand":case "edit":case "create":dialog(a);break;
       case "create-project":case "create-department":dialog("create");$("dialog").querySelector(`input[name="kind"][value="${a.slice(7)}"]`).checked=true;break;
       case "chat":case "files":case "work":setTab(a);break;
       case "history":historyOpen=!historyOpen;renderWork();if(historyOpen)$("work-body").querySelector(".history-section").scrollIntoView({block:"nearest"});break;
+      case "activate-project": changeProject(button.dataset.id, "activate"); break;
+      case "remove-project": changeProject(button.dataset.id, "remove"); break;
+      case "archive-project": {
+        pendingArchive = { id: button.dataset.id, title: button.dataset.title || "este proyecto" };
+        const copy = $("archive-copy");
+        if (copy) copy.textContent = `¿Archivar «${pendingArchive.title}»? Sale de la mesa y no vuelve a aparecer solo.`;
+        $("archive-project")?.showModal();
+        break;
+      }
+      case "archive-cancel": $("archive-project")?.close(); pendingArchive = null; break;
+      case "archive-confirm": {
+        const target = pendingArchive;
+        $("archive-project")?.close();
+        pendingArchive = null;
+        if (target?.id) changeProject(target.id, "remove");
+        break;
+      }
+      case "task-open": openTaskId = openTaskId === button.dataset.id ? null : button.dataset.id; renderWork(); break;
+      case "task-check": {
+        const task = taskById(button.dataset.id);
+        if (!task) break;
+        postDesk(`/rooms/${roomId}/desk/tasks/${task.id}`, { status: task.status === "listo" ? "pendiente" : "listo" }).catch((error) => toast(error.message || "No pudimos actualizar la tarea."));
+        break;
+      }
+      case "task-save": saveTask(button); break;
+      case "task-add": addTask(button); break;
+      case "factory-piece": factoryFocus.set(roomId, id); renderWork(); break;
+      case "piece-send": deliverPieceAsk(document.getElementById("piece-agent")?.value, piecePrompt); break;
+      case "piece-save": {
+        const patch = {};
+        for (const field of document.querySelectorAll(".piece-fields [name]")) patch[field.name] = field.dataset.kind === "lines" ? field.value.split(/\n/).map((line) => line.trim()).filter(Boolean) : field.value;
+        Promise.resolve(M.edit(state, roomId, patch, "Retoque en la mesa")).then((version) => { render(); toast(version ? t("work.saved", { label: version.label }) : t("work.unchanged")); }).catch((error) => { render(); toast(error.message); });
+        break;
+      }
       case "piece":showPiece(r.versions.find(v=>v.id===id));break;
       case "restore":Promise.resolve(M.restore(state,roomId,id)).then(v=>{render();toast(v?"Versión restaurada como "+v.label:"Esta versión ya está activa");}).catch(error=>{render();toast(error.message);});break;
       case "send":send();break;
       case "attach":$("file-input").click();break;
+      case "credential": M.post(state, roomId, "⟦credencial⟧"); renderChat(true); break;
+      case "credential-browse": {
+        const kind = button.closest("form")?.kind?.value;
+        window.open(kind === "gemini" ? "https://aistudio.google.com/apikey" : "https://chatgpt.com/", "_blank", "noopener");
+        toast(kind === "gemini" ? "Creá la clave en AI Studio y pegala en el campo. Empieza con AIza." : "Iniciá sesión en ChatGPT. El token no vuelve solo: copialo al campo, no al chat.");
+        break;
+      }
+      case "credential-save": {
+        const form = button.closest("form");
+        const kind = form.kind.value;
+        const name = form.name.value.trim();
+        const key = form.key.value.trim();
+        form.key.value = "";
+        if (!name || !key) { toast("Faltan el nombre o la clave."); break; }
+        Promise.resolve().then(async () => {
+          const listed = await Api.api.get("/model-providers");
+          const providers = listed.providers || [];
+          const existing = providers.find((item) => item.kind === kind && item.source !== "env");
+          const payload = { kind, name, apiKey: key };
+          const saved = existing
+            ? await Api.api.put("/model-providers/" + encodeURIComponent(existing.id), payload)
+            : await Api.api.post("/model-providers", payload);
+          const { result } = await Api.api.post("/model-providers/" + encodeURIComponent(saved.provider.id) + "/test", {});
+          toast(result.ok ? "Credencial guardada. La prueba respondió." : "Guardada. La prueba falló: " + (result.error && result.error.message ? result.error.message : "revisá el proveedor."));
+        }).catch((error) => toast(error.message || "No se pudo guardar."));
+        break;
+      }
+      case "dictate":dictate();break;
+      case "speak-toggle":
+        speakAloud=!speakAloud;
+        try { sessionStorage.setItem("agora.speak", speakAloud ? "1" : "0"); } catch {}
+        markVoice("speak-toggle", speakAloud);
+        if (!speakAloud && window.speechSynthesis) window.speechSynthesis.cancel();
+        toast(speakAloud ? "Voy a leer las respuestas nuevas." : "Lectura en voz alta desactivada.");
+        break;
+      case "speak":{
+        const spoken=r.messages.find(m=>m.id===id);
+        if(spoken?.text)speakText(spoken.text);
+        break;
+      }
       case "clear-attachment":draftFiles.delete(roomId);renderDraftFile();renderChat();break;
       case "open-file":{const m=r.messages.find(m=>m.id===id);if(m?.attachment)m.attachment.fileId&&live?openRemote(m.attachment):window.AgoraMedia.open(m.attachment,toast);break;}
       case "open-drive":{const f=r.drive.files.find(f=>f.id===id);if(f)openRemote(f);break;}
@@ -418,24 +1222,119 @@
       case "insert-mention":{
         const input=$("input"),position=input.selectionStart;
         input.setRangeText((position>0&&!/\s/.test(input.value[position-1])?" ":"")+"@"+M.people[id].name+" ",position,input.selectionEnd,"end");
+        fitComposer();
         closePopovers();input.focus();$("send").disabled=false;break;
       }
     }
   });
-  $("input").addEventListener("input",e=>{$("send").disabled=!e.target.value.trim()&&!draftFiles.get(roomId);});
+  function fitComposer() {
+    const input = $("input");
+    // El tirador nativo guarda la altura manual en el estilo en línea.
+    if (input.style.height || !input.clientWidth) return;
+    const css = getComputedStyle(input);
+    const line = parseFloat(css.lineHeight);
+    const padding = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom);
+    const minimum = Math.ceil(line + padding);
+    const automaticLimit = Math.ceil(line * 3 + padding);
+    input.style.setProperty("--composer-height", minimum + "px");
+    input.style.setProperty("--composer-height", Math.min(input.scrollHeight, automaticLimit) + "px");
+  }
+
+  $("input").addEventListener("input", e => {
+    $("send").disabled = !e.target.value.trim() && !draftFiles.get(roomId);
+    fitComposer();
+  });
+  let composerWidth = 0;
+  new ResizeObserver(([entry]) => {
+    const width = entry.contentRect.width;
+    if (width === composerWidth) return;
+    composerWidth = width;
+    fitComposer();
+  }).observe($("input"));
+  $("work-body").addEventListener("input", (event) => {
+    if (event.target.id !== "piece-prompt") return;
+    piecePrompt = event.target.value;
+    pieceCaret = event.target.selectionStart;
+  });
+  $("work-active")?.addEventListener("submit", (event) => event.preventDefault());
+  $("work-active")?.addEventListener("focusout", (event) => {
+    if (event.target?.dataset?.act === "project-title") saveProjectTitle(event.target);
+  });
+  $("work-active")?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.target?.dataset?.act === "project-title") { event.preventDefault(); event.target.blur(); }
+    if (event.target?.dataset?.act === "task-add-input") {
+      event.preventDefault();
+      event.target.closest(".task-add")?.querySelector("[data-act=task-add]")?.click();
+    }
+  });
   $("input").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}});
   $("file-input").addEventListener("change",attach);
+  $("input").addEventListener("paste", (event) => {
+    const items = [...(event.clipboardData?.items || [])];
+    const image = items.find((item) => item.type.startsWith("image/"));
+    if (!image) return;
+    const file = image.getAsFile();
+    if (!file) return;
+    event.preventDefault();
+    const named = file.name && file.name !== "image.png" ? file : new File([file], `captura-${Date.now()}.png`, { type: file.type || "image/png" });
+    void attachFile(named);
+  });
+  markVoice("speak-toggle", speakAloud);
   document.addEventListener("keydown",e=>{
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();dialog("search");}
     if(e.key==="Escape"){closePopovers();$("app").classList.remove("nav-open");}
   });
   window.addEventListener("resize",()=>{if(window.innerWidth>760&&tab==="work")setTab("chat");});
   if(!live)window.addEventListener("storage",e=>{if(e.key!==M.storageKey)return;state=M.load();if(!M.getRoom(state,roomId))roomId=state.rooms[0].id;render();});
+  window.addEventListener("agora-room-deleted", (event) => {
+    const id = event.detail?.id;
+    if (!id) return;
+    state.rooms = state.rooms.filter((room) => room.id !== id);
+    if (roomId === id) roomId = state.rooms[0]?.id;
+    render();
+  });
   document.querySelectorAll("[data-icon]").forEach(node=>{node.innerHTML=icon(node.dataset.icon,node.dataset.icon==="arrow-up"?18:16);});
+  mountHomeCarousel();
+  function mountHomeCarousel() {
+    const root = document.querySelector(".home-carousel");
+    if (!root) return;
+    const slides = [...root.querySelectorAll(".home-slide")];
+    const dots = [...root.querySelectorAll(".home-dot")];
+    let index = 0;
+    let timer = 0;
+    const show = (next) => {
+      index = (next + slides.length) % slides.length;
+      slides.forEach((slide, i) => {
+        const on = i === index;
+        slide.classList.toggle("is-on", on);
+        slide.hidden = !on;
+      });
+      dots.forEach((dot, i) => {
+        dot.classList.toggle("is-on", i === index);
+        dot.setAttribute("aria-selected", String(i === index));
+      });
+    };
+    const start = () => {
+      window.clearInterval(timer);
+      timer = window.setInterval(() => show(index + 1), 4000);
+    };
+    root.querySelector("[data-car=prev]").addEventListener("click", () => { show(index - 1); start(); });
+    root.querySelector("[data-car=next]").addEventListener("click", () => { show(index + 1); start(); });
+    dots.forEach((dot, i) => dot.addEventListener("click", () => { show(i); start(); }));
+    root.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+      event.preventDefault();
+      show(index + (event.key === "ArrowRight" ? 1 : -1));
+      start();
+    });
+    show(0);
+    start();
+  }
   $("profile-avatar").innerHTML=avatar(M.currentUser,32);
   if(live){
     const me=M.me,profile=$("sidebar").querySelector(".profile");
-    profile.querySelector("strong").textContent=me.name;profile.querySelector("small").textContent=me.orgRole==="admin"?"Administrador":(me.title||"Miembro");
+    profile.querySelector("strong").textContent=me.name;profile.querySelector("small").textContent=me.orgRole==="admin"?t("role.admin"):(me.title||t("role.member"));
     if(M.space?.name)$("sidebar").querySelector(".workspace strong").textContent=M.space.name;
     document.body.classList.add("is-live");
   }
@@ -443,7 +1342,40 @@
   $("input").maxLength=12000;
   window.AgoraSurface?.init({live,M,api:Api,current:()=>M.getRoom(state,roomId),icon,avatar,esc,toast,openFile:openRemote,openLocalFile:attachment=>window.AgoraMedia.open(attachment,toast)});
   render();
-  if(live){window.AgoraApprovals?.init(Api.api, toast);if(roomId)openRoom(roomId);return;}
+  let sidebarHoldTimer = 0;
+  function holdSidebar() {
+    window.clearTimeout(sidebarHoldTimer);
+    sidebar.classList.add("sidebar-hold");
+    sidebar.setAttribute("aria-expanded", "true");
+  }
+  function releaseSidebar() {
+    window.clearTimeout(sidebarHoldTimer);
+    sidebarHoldTimer = window.setTimeout(() => {
+      if (sidebar.matches(":hover") || sidebar.contains(document.activeElement)) return;
+      setRailMenu(false);
+      sidebar.classList.remove("sidebar-hold");
+      setSidebarRail(true);
+    }, 5000);
+  }
+  sidebar.addEventListener("mouseenter", holdSidebar);
+  sidebar.addEventListener("mouseleave", releaseSidebar);
+  sidebar.addEventListener("focusin", holdSidebar);
+  sidebar.addEventListener("focusout", (event) => {
+    if (!sidebar.contains(event.relatedTarget)) releaseSidebar();
+  });
+  document.addEventListener("pointerdown", (event) => {
+    if (!sidebar.contains(event.target)) {
+      setRailMenu(false);
+      releaseSidebar();
+    }
+  });
+  document.addEventListener("agora-open-decision", (event) => {
+    const detail = event.detail || {};
+    if (!detail.roomId) return;
+    decisionAnchor = detail;
+    openRoom(detail.roomId);
+  });
+  if(live){window.AgoraApprovals?.init(Api.api, toast);return;}
   // Finish locally posted work after a refresh, including work in a different room.
   for(const r of state.rooms){
     if(!r.members.some(id=>M.people[id].type==="agent"))continue;

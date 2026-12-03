@@ -19,6 +19,12 @@ const envSchema = z.object({
 
 type Maintenance = (runtime: Runtime) => Promise<void>;
 const maintenance = new Map<string, Maintenance>();
+const pulses: Maintenance[] = [];
+
+/** Trabajo corto en cada pulso del planificador (bandeja always-on, temporizadores). */
+export function registerPulse(task: Maintenance): void {
+  pulses.push(task);
+}
 
 /** Tareas internas periódicas (poda del outbox, retención de transcripciones...). */
 export function registerMaintenance(name: string, task: Maintenance): void {
@@ -51,7 +57,9 @@ class SchedulerLoop {
     if (this.running) return;
     this.running = true;
     try {
-      await service.tick(this.runtime, new Date(), { graceMs: this.env.SCHEDULER_GRACE_SECONDS * 1000 });
+      const now = new Date();
+      await service.tick(this.runtime, now, { graceMs: this.env.SCHEDULER_GRACE_SECONDS * 1000 });
+      for (const task of pulses) await task(this.runtime);
     } catch (error) {
       this.runtime.log.error({ err: error }, "Falló el pulso del planificador de rutinas");
     } finally {

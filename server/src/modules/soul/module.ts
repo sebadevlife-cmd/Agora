@@ -8,9 +8,11 @@ export { getSoulContext } from "./service.ts";
 registerContextProvider({
   name: "soul",
   order: 100,
-  async provide({ db, actor, room }) {
+  async provide({ db, actor, room, agent }) {
     const content = await getSoulContext(db, { orgId: actor.orgId, roomId: room.id });
-    return content ? { key: "soul", title: "Soul de la sala", content } : null;
+    if (!content) return null;
+    const voice = `Cuando el Soul nombra a ${agent.name}, habla de vos. Respondé en primera persona.`;
+    return { key: "soul", title: "Soul de la sala", content: `${voice}\n\n${content}` };
   }
 });
 

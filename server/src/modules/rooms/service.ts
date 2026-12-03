@@ -5,6 +5,7 @@ import { newId, slugify } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import { findPeople, personKey, type PersonDto } from "../../lib/people.ts";
 import { samePrincipal, type Actor, type Principal } from "../../lib/principal.ts";
+import { requireOrgAdmin } from "../organization/service.ts";
 import { RoomEvents } from "./events.ts";
 import * as repo from "./repo.ts";
 
@@ -20,6 +21,8 @@ export interface RoomDto {
   archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Mensajes de esta persona en la sala. La barra ordena por esto. */
+  useCount: number;
   myRole?: RoomRole;
 }
 
@@ -56,6 +59,7 @@ export function toRoomDto(row: RoomRow, myRole?: RoomRole): RoomDto {
     archivedAt: row.archived_at ? new Date(row.archived_at).toISOString() : null,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
+    useCount: Number(row.use_count) || 0,
     ...(myRole ? { myRole } : {})
   };
 }
@@ -145,6 +149,26 @@ export async function createRoom(db: Db, actor: Actor, input: CreateRoomInput) {
 export async function getRoom(db: Db, actor: Actor, roomId: string) {
   const { room, role } = await requireRoomAccess(db, actor, roomId);
   return toRoomDto(room, role);
+}
+
+export async function listOrgRooms(db: Db, actor: Actor) {
+  await requireOrgAdmin(db, actor);
+  const rows = await repo.listOrgRooms(db, actor.orgId);
+  return rows.map((room) => toRoomDto(room));
+}
+
+export async function deleteRoom(db: Db, actor: Actor, roomId: string) {
+  return db.tx(async (q) => {
+    await requireOrgAdmin(q, actor);
+    const [room] = await q.query<RoomRow>("SELECT * FROM room WHERE id = $1 AND org_id = $2", [roomId, actor.orgId]);
+    if (!room) throw notFound("No encontramos la sala.");
+    await emit(q, {
+      orgId: actor.orgId, roomId: room.id, type: RoomEvents.deleted,
+      payload: { roomId: room.id, name: room.name }, actor: actor.principal
+    });
+    await q.query("DELETE FROM room WHERE id = $1", [room.id]);
+    return { id: room.id, name: room.name };
+  });
 }
 
 export async function archiveRoom(db: Db, actor: Actor, roomId: string) {

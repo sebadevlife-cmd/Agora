@@ -116,7 +116,7 @@ export function searchKnowledge(items: readonly KnowledgeItem[], query: string, 
     .slice(0, limit)
     .map(({ item, score }) => ({
       id: item.id, title: item.title, kind: item.kind, score,
-      snippet: (item.content ?? item.url ?? "").slice(0, 1200)
+      snippet: (item.content ?? item.url ?? "").slice(0, 4000)
     }));
 }
 
@@ -175,8 +175,13 @@ registerContextProvider({
     );
     rows.reverse();
     const people = await findPeople(db, actor.orgId, rows.map((row) => ({ type: row.author_type, id: row.author_id })));
-    const lines = rows.map((row) => `${people.get(personKey({ type: row.author_type, id: row.author_id }))?.name ?? "Alguien"}: ${row.text}`);
-    return { key: "messages", title: "Conversación reciente", content: lines.join("\n") || "Sin mensajes todavía." };
+    const lines = rows.map((row) => {
+      const name = people.get(personKey({ type: row.author_type, id: row.author_id }))?.name ?? "Alguien";
+      const mine = actor.principal.type === "agent" && row.author_type === "agent" && row.author_id === actor.principal.id;
+      return `${mine ? `${name} (vos)` : name}: ${row.text}`;
+    });
+    const note = lines.some((line) => line.includes("(vos)")) ? "Las líneas marcadas «(vos)» las escribiste vos.\n" : "";
+    return { key: "messages", title: "Conversación reciente", content: lines.length ? `${note}${lines.join("\n")}` : "Sin mensajes todavía." };
   }
 });
 

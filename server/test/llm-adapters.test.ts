@@ -129,6 +129,94 @@ describe("errores normalizados", () => {
 });
 
 openAiCompatibleSuite("openai", "gpt-6.2-sol");
+
+describe("OpenAI Responses (Codex y GPT-6 Luna)", () => {
+  it("gpt-5.3-codex y gpt-6-luna salen por /v1/responses; un compatible no", async () => {
+    server.requests.length = 0;
+    server.handle((req, res) => json(res, 200, {
+      id: "resp_1", model: req.body.model, status: "completed",
+      output: [
+        { type: "reasoning", summary: [{ type: "summary_text", text: "breve" }] },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "Listo" }] },
+        { type: "function_call", call_id: "call_1", name: "artifact__read", arguments: "{\"id\":\"p1\"}" }
+      ],
+      usage: { input_tokens: 3, output_tokens: 2, output_tokens_details: { reasoning_tokens: 1 } }
+    }));
+    const reply = await adapterFor("openai").chat(conn("openai", `${server.url}/v1`), {
+      model: "gpt-5.3-codex", system: "Sos breve.", messages: [{ role: "user", content: "hola" }],
+      tools: TOOLS, temperature: 0.2, reasoningEffort: "low"
+    });
+    expect(server.requests[0]!.path).toBe("/v1/responses");
+    expect(server.requests[0]!.body).toMatchObject({
+      model: "gpt-5.3-codex", instructions: "Sos breve.", store: false,
+      input: [{ role: "user", content: "hola" }],
+      tools: [{ type: "function", name: "artifact__read" }],
+      reasoning: { effort: "low" }
+    });
+    expect(server.requests[0]!.body).not.toHaveProperty("temperature");
+    expect(server.requests[0]!.body).not.toHaveProperty("messages");
+    expect(reply).toMatchObject({
+      text: "Listo", reasoning: "breve", finishReason: "tool_calls",
+      toolCalls: [{ id: "call_1", name: "artifact.read", args: { id: "p1" } }],
+      usage: { inputTokens: 3, outputTokens: 2, reasoningTokens: 1 }
+    });
+
+    server.requests.length = 0;
+    await adapterFor("openai").chat(conn("openai", `${server.url}/v1`), {
+      model: "gpt-6-luna", tools: TOOLS,
+      messages: [
+        { role: "user", content: "leé" },
+        { role: "assistant", content: "", toolCalls: [{ id: "call_1", name: "artifact.read", args: { id: "p1" } }] },
+        { role: "tool", toolCallId: "call_1", name: "artifact.read", content: "{\"ok\":true}" }
+      ]
+    });
+    expect(server.requests[0]!.path).toBe("/v1/responses");
+    expect(server.requests[0]!.body.input[1]).toMatchObject({ type: "function_call", call_id: "call_1", name: "artifact__read" });
+    expect(server.requests[0]!.body.input[2]).toMatchObject({ type: "function_call_output", call_id: "call_1", output: "{\"ok\":true}" });
+
+    server.requests.length = 0;
+    server.handle((req, res) => json(res, 200, completion({ content: "GLM" })));
+    await adapterFor("openai").chat(conn("zai", `${server.url}/v1`), { model: "gpt-5.3-codex", messages: [{ role: "user", content: "hola" }] });
+    expect(server.requests[0]!.path).toBe("/v1/chat/completions");
+  });
+
+  it("si chat/completions pide /v1/responses, reintenta por ese endpoint", async () => {
+    server.requests.length = 0;
+    server.handle((req, res) => {
+      if (req.path.endsWith("/chat/completions")) {
+        return json(res, 400, { error: { message: "This model is not supported in the v1/chat/completions endpoint. Use the v1/responses endpoint instead." } });
+      }
+      return json(res, 200, { status: "completed", model: "gpt-6.2-sol", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }], usage: { input_tokens: 1, output_tokens: 1 } });
+    });
+    const reply = await adapterFor("openai").chat(conn("openai", `${server.url}/v1`), { model: "gpt-6.2-sol", messages: [{ role: "user", content: "x" }] });
+    expect(reply.text).toBe("ok");
+    expect(server.requests.map((item) => item.path)).toEqual(["/v1/chat/completions", "/v1/responses"]);
+  });
+
+  it("streaming de responses: deltas de texto y tool call", async () => {
+    server.handle((req, res) => sse(res, [
+      ["response.output_text.delta", { type: "response.output_text.delta", delta: "Lis" }],
+      ["response.output_text.delta", { type: "response.output_text.delta", delta: "to" }],
+      ["response.completed", {
+        type: "response.completed",
+        response: {
+          status: "completed", model: "gpt-6-luna",
+          output: [
+            { type: "message", content: [{ type: "output_text", text: "Listo" }] },
+            { type: "function_call", call_id: "c1", name: "artifact__read", arguments: "{\"id\":\"p1\"}" }
+          ],
+          usage: { input_tokens: 4, output_tokens: 2 }
+        }
+      }]
+    ]));
+    server.requests.length = 0;
+    const { text, response } = await collect(conn("openai", `${server.url}/v1`), { model: "gpt-6-luna", messages: [{ role: "user", content: "hola" }], tools: TOOLS });
+    expect(server.requests[0]!.path).toBe("/v1/responses");
+    expect(server.requests[0]!.body.stream).toBe(true);
+    expect(text).toBe("Listo");
+    expect(response).toMatchObject({ text: "Listo", toolCalls: [{ id: "c1", name: "artifact.read", args: { id: "p1" } }], usage: { inputTokens: 4, outputTokens: 2 } });
+  });
+});
 openAiCompatibleSuite("zai", "glm-4.6");
 openAiCompatibleSuite("moonshot", "kimi-k3");
 openAiCompatibleSuite("deepseek", "deepseek-flash");
@@ -347,6 +435,15 @@ describe("Gemini (nativo)", () => {
     const limited = await failure(adapterFor("gemini").chat(c(), { model: "m", messages: [{ role: "user", content: "x" }] }));
     expect(limited).toMatchObject({ kind: "rate_limit" });
     expect(limited.retryAfterMs).toBe(12_000);
+    server.handle((req, res) => json(res, 429, { error: { message: "You exceeded your current quota, please check your plan and billing details. For more information on this error, head to: https://aistudio.google.com/docs/rate-limits." } }));
+    const spent = await failure(adapterFor("gemini").chat(c(), { model: "m", messages: [{ role: "user", content: "x" }] }));
+    expect(spent).toMatchObject({ kind: "provider_quota", retryable: false, statusCode: 422 });
+  });
+
+  it("OpenAI sin créditos (429 'no credits remaining') → provider_quota, no rate_limit", async () => {
+    const { classifyHttpError } = await import("../src/modules/llm/errors.ts");
+    const body = { error: { message: "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/." } };
+    expect(classifyHttpError(429, body, null, (text) => text, "openai")).toMatchObject({ kind: "provider_quota" });
   });
 });
 
@@ -444,5 +541,19 @@ describe("detección local", () => {
 
     server.handle((req, res) => json(res, 404, {}));
     expect(await probe(server.url)).toBeNull();
+  });
+});
+
+it("Savant conserva mensajes de texto y omite opciones y herramientas fuera del piloto", async () => {
+  const { buildBody } = await import("../src/modules/llm/adapters/openai.ts");
+  const connection = conn("subq", "https://api.subq.ai/v1");
+  const body = buildBody(connection, {
+    model: "subq-savant-1.4", messages: [{ role: "user", content: "Ejemplo sintético" }],
+    temperature: 0.4, maxTokens: 200, reasoningEffort: "none", toolChoice: "required",
+    extra: { logprobs: true }
+  }, false);
+  expect(body).toEqual({
+    model: "subq-savant-1.4", messages: [{ role: "user", content: "Ejemplo sintético" }],
+    store: false, reasoning_effort: "high"
   });
 });
