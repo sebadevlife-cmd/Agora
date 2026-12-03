@@ -167,7 +167,7 @@ export const marketingAgentTemplates: MarketingAgentTemplate[] = [
       "Documentás los webhooks entrantes y sus secretos por nombre, nunca por valor."
     ]),
     temperature: 0.2,
-    toolIds: tools("n8n.trigger_workflow", "n8n.monitor_executions", "odoo.search_leads", "odoo.create_lead"),
+    toolIds: tools("n8n.trigger_workflow", "n8n.monitor_executions", "odoo.search_leads", "odoo.read_lead", "odoo.create_lead", "odoo.update_leads", "odoo.create_activity", "whatsapp.send_template"),
     knowledge: [slot("Mapa de automatizaciones", "flujos de n8n/Zapier vigentes, disparadores, responsables y secretos (por nombre).")],
     methodology: {
       name: "Automatización confiable",
