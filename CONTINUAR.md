@@ -1,5 +1,19 @@
 # Continuar Ágora
 
+## Estado verificado el 3 de diciembre de 2026
+
+El dominio público `agora.agentitosai.com` llega al proxy de Coolify en `159.69.44.204`. La aplicación
+corre en `116.203.134.115` como servicio systemd `agora`, con código en `/data/agora/server` y PostgreSQL
+en el contenedor `agora-postgres`. El origen está accesible desde el proxy por WireGuard.
+Las notas de infraestructura y despliegue más abajo describen el estado anterior.
+
+El despliegue activo incluye parches de Savant, Snap, visión, GHL e inventario que hay que conservar
+al integrar Git con Hetzner. Se incorporó el descubrimiento de herramientas de `9dd7848` sobre el
+runtime activo, usando la tabla `vault_secret` y reusando los permisos por sala. La consulta en Marketing
+y el servicio por HTTPS quedaron verificados. El respaldo previo está en
+`/root/agora-pre-tools-discover.rJ6kSQpb/source.tar`. Quedan pendientes las nuevas asignaciones con
+efectos externos de ese commit y consolidar en Git una versión que reproduzca el despliegue.
+
 Handoff del 2026-11-30. El trabajo usable está en `feature/plantillas-ai-factory`, ya pusheada. `main` y `origin/main` están en `1b84b4f`. No arranques de `checkpoint/2026-11-28`: `main` ya recuperó LiveKit en `8a09f5a` y mezclar el checkpoint remezcla el árbol viejo.
 
 ## Dónde está cada cosa

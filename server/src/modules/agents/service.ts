@@ -48,7 +48,7 @@ interface RoomAgentRow {
   member_role: "agent" | "viewer";
 }
 
-async function roomAgents(q: Queryable, orgId: string, roomId: string): Promise<RoomAgentRow[]> {
+export async function roomAgents(q: Queryable, orgId: string, roomId: string): Promise<RoomAgentRow[]> {
   return q.query<RoomAgentRow>(
     `SELECT a.id, a.slug, a.name, a.role, a.department, a.initials, a.avatar_color, m.role AS member_role
        FROM room_membership m JOIN agent a ON a.id = m.principal_id AND a.org_id = $2

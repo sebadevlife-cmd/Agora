@@ -26,6 +26,8 @@
   <script src="approval-notices.js" defer></script>
   <script src="i18n.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="pane-split.js" defer></script>
+  <link rel="stylesheet" href="pane-split.css">
   <script>
     try {
       if (sessionStorage.getItem("agora.sidebarIntro") === "1" && matchMedia("(min-width: 931px) and (hover: hover) and (pointer: fine)").matches)
@@ -239,6 +241,7 @@
             <div class="composer-hint"><span data-icon="corner-down-left"></span> <span data-i18n="chat.hint">para enviar</span> <span class="hint-divider">/</span> <span data-i18n="chat.hintLine">Shift + Enter para una nueva línea</span></div>
           </div>
         </section>
+        <div id="pane-split" role="separator" aria-label="Ancho del chat" aria-orientation="vertical" aria-controls="work" aria-valuemin="0" aria-valuemax="100" aria-valuenow="58" tabindex="0"></div>
         <aside class="work" aria-label="Mesa de trabajo" id="work">
           <div class="work-heading"><span class="work-icon" data-icon="panels-top-left"></span><h2 data-i18n="desk.title">Mesa de trabajo</h2><span class="live"><span></span><span data-i18n="tag.live">En vivo</span></span><button class="ib work-close" data-act="chat" data-i18n-aria="desk.seeChat" aria-label="Ver conversación" data-icon="x"></button></div>
           <div id="work-active" class="work-active"></div>

@@ -120,7 +120,7 @@ export function templateFor(agent: { role: string }, templateKey: string | null)
 export const CORE_TOOL_IDS = [
   "artifact.read", "artifact.propose_revision", "room.post_message", "knowledge.search",
   "memory.list", "memory.read", "memory.write", "timer.arm", "session.deliver",
-  "drive.read_spreadsheet", "llm.ask_credential"
+  "drive.read_spreadsheet", "llm.ask_credential", "tools.discover"
 ];
 
 export const DEFAULT_METHODOLOGY: Methodology = {

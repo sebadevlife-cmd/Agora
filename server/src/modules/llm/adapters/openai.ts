@@ -63,6 +63,20 @@ function messages(request: ChatRequest, q: OpenAiQuirks) {
 
 export function buildBody(conn: Connection, request: ChatRequest, stream: boolean): Record<string, unknown> {
   const q = quirksOf(conn);
+  if (conn.kind === "subq") {
+    const turnMessages = request.messages.filter(message => message.role !== "tool").map(message => ({
+      role: message.role,
+      content: typeof message.content === "string" ? message.content : message.content.map(part)
+    }));
+    return {
+      model: request.model, messages: [...(request.system ? [{ role: "system", content: request.system }] : []), ...turnMessages],
+      store: false, reasoning_effort: request.reasoningEffort === "low" || request.reasoningEffort === "max" ? request.reasoningEffort : "high",
+      ...(request.maxTokens && request.maxTokens > 16000 ? { max_tokens: request.maxTokens } : {}),
+      ...(request.responseFormat?.type === "json_schema" ? { response_format: { type: "json_schema", json_schema: {
+        name: request.responseFormat.name, schema: request.responseFormat.schema, strict: true
+      } } } : {})
+    };
+  }
   const body: Record<string, unknown> = { model: request.model, messages: messages(request, q) };
   if (request.temperature !== undefined && !(q.noTemperature?.test(request.model))) {
     body.temperature = q.temperatureRange
@@ -445,9 +459,13 @@ export const openAiAdapter: Adapter = {
         body: buildBody(conn, request, false),
         timeoutMs: request.timeoutMs
       });
-      return parseChat(data, request.model);
+      const response = parseChat(data, request.model);
+      if (conn.kind !== "subq") return response;
+      if (!response.text.trim()) throw new LlmError("unavailable", "Savant no devolvió texto.", { provider: conn.kind });
+      const { reasoning: _, ...visible } = response;
+      return { ...visible, toolCalls: [] };
     } catch (error) {
-      if (!needsResponses(error)) throw error;
+      if (conn.kind === "subq" || !needsResponses(error)) throw error;
       return responsesChat(conn, request);
     }
   },

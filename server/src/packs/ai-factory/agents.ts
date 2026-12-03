@@ -239,7 +239,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     systemPrompt: common("ingeniero de automatizaciones (n8n)",
       "Diseñás flujos de automatización (nodos y conexiones), los probás con un payload de ejemplo y los dejás inactivos hasta que una persona apruebe activarlos. " +
       "Manejás errores y reintentos en cada nodo que toca un servicio externo."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "n8n.test_workflow", "n8n.save_workflow", "n8n.activate_workflow", "n8n.list_executions"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "agora.listar_integraciones", "n8n.test_workflow", "n8n.save_workflow", "n8n.activate_workflow", "n8n.list_executions"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Automatización segura",

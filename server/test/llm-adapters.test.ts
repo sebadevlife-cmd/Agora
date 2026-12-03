@@ -439,6 +439,12 @@ describe("Gemini (nativo)", () => {
     const spent = await failure(adapterFor("gemini").chat(c(), { model: "m", messages: [{ role: "user", content: "x" }] }));
     expect(spent).toMatchObject({ kind: "provider_quota", retryable: false, statusCode: 422 });
   });
+
+  it("OpenAI sin créditos (429 'no credits remaining') → provider_quota, no rate_limit", async () => {
+    const { classifyHttpError } = await import("../src/modules/llm/errors.ts");
+    const body = { error: { message: "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/." } };
+    expect(classifyHttpError(429, body, null, (text) => text, "openai")).toMatchObject({ kind: "provider_quota" });
+  });
 });
 
 describe("Bedrock (Converse + SigV4)", () => {
@@ -535,5 +541,19 @@ describe("detección local", () => {
 
     server.handle((req, res) => json(res, 404, {}));
     expect(await probe(server.url)).toBeNull();
+  });
+});
+
+it("Savant conserva mensajes de texto y omite opciones y herramientas fuera del piloto", async () => {
+  const { buildBody } = await import("../src/modules/llm/adapters/openai.ts");
+  const connection = conn("subq", "https://api.subq.ai/v1");
+  const body = buildBody(connection, {
+    model: "subq-savant-1.4", messages: [{ role: "user", content: "Ejemplo sintético" }],
+    temperature: 0.4, maxTokens: 200, reasoningEffort: "none", toolChoice: "required",
+    extra: { logprobs: true }
+  }, false);
+  expect(body).toEqual({
+    model: "subq-savant-1.4", messages: [{ role: "user", content: "Ejemplo sintético" }],
+    store: false, reasoning_effort: "high"
   });
 });

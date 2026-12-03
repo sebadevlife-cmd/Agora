@@ -424,7 +424,16 @@ export async function syncDeskMessage(q: Queryable, input: {
   const commitment = input.author.type === "human" ? humanCommitment(input.text) : null;
   const tasks = linesOf(input.text);
   const parts = partLines(input.text);
-  if (!commitment && !tasks.length && !parts.length) return opened.length ? deskSnapshot(q, input.orgId, input.roomId) : null;
+  const blockedTitle = input.author.type === "agent"
+    ? input.text.match(/^\s*Avance:\s*tarea\s+«([^»\n]+)»\s*[-—–]\s*bloquead[ao]\b/im)?.[1] : undefined;
+  const updated = blockedTitle ? await q.query(
+    `UPDATE desk_task t SET status = 'bloqueado'
+       FROM desk_project p WHERE p.id = t.project_id AND p.status = 'activo'
+        AND p.org_id = $1 AND t.room_id = $2 AND t.owner_type = 'agent' AND t.owner_id = $3
+        AND t.stem = $4 AND t.status IN ('pendiente', 'en curso', 'en revision') RETURNING t.id`,
+    [input.orgId, input.roomId, input.author.id, taskStem(blockedTitle)]
+  ) : [];
+  if (!commitment && !tasks.length && !parts.length) return opened.length || updated.length ? deskSnapshot(q, input.orgId, input.roomId) : null;
 
   if (commitment) {
     const project = await ensureProject(q, {

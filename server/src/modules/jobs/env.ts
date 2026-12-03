@@ -30,7 +30,7 @@ const schema = z.object({
 });
 
 /** Variables de arranque de proveedores de modelos (<P>_API_KEY, <P>_BASE_URL, AWS_*...). Nunca se exponen. */
-const PROVIDER_ENV = /_(API_KEY|BASE_URL|MODEL|EMBEDDING_MODEL|ENDPOINT|API_VERSION|REGION|PROJECT|LOCATION)$|^AWS_|^GOOGLE_API_KEY$|^GOOGLE_APPLICATION_CREDENTIALS_JSON$|^VERTEX_ACCESS_TOKEN$/;
+const PROVIDER_ENV = /^SUBQ_(ENABLED|SNAP_MODE)$|_(API_KEY|BASE_URL|MODEL|EMBEDDING_MODEL|ENDPOINT|API_VERSION|REGION|PROJECT|LOCATION)$|^AWS_|^GOOGLE_API_KEY$|^GOOGLE_APPLICATION_CREDENTIALS_JSON$|^VERTEX_ACCESS_TOKEN$/;
 
 /** Variables del runtime de agentes, tools, jobs y workflows (fase 1). */
 export interface RuntimeEnv {

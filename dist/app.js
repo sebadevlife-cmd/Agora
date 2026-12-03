@@ -349,7 +349,7 @@
           const piece = item.versionId && !shownVersions.has(item.versionId) ? (shownVersions.add(item.versionId), pieceLink(r.versions.find(v => v.id === item.versionId))) : "";
           return `<div class="msg-part" data-id="${esc(item.id)}">${text}${credential}${attachment}${piece}</div>`;
         }).join("");
-        return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;
+        return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}${m.inferenceModel?`<span class="role-badge">${esc(m.inferenceModel)}</span>`:""}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;
       }).join("") || `<div class="empty-area"><h3>${esc(t("chat.emptyTitle"))}</h3><p>${esc(t("chat.emptyBody"))}</p></div>`;
       renderAgentStatus();
       board.append(agentStatus);
@@ -822,9 +822,9 @@
       const inferenceUnavailable=inferenceFailures.has((payload.error||job?.error)?.code);
       if(key){
         const code=(payload.error||job?.error)?.code;
-        const quota=code==="llm_provider_quota"||code==="llm_rate_limit";
+        const quota=code==="llm_provider_quota";
         const en=M.me?.locale==="en";
-        const absence=quota?(en?"can't reply: that model account is out of quota.":"no puede responder: la cuenta de ese modelo se quedó sin cuota."):absenceLines[key.charCodeAt(key.length-1)%absenceLines.length];
+        const absence=code==="llm_rate_limit"?(en?"can’t reply right now: the provider is temporarily limiting requests.":"no puede responder ahora: el proveedor limitó temporalmente las solicitudes."):quota?(en?"can't reply: that model account is out of quota.":"no puede responder: la cuenta de ese modelo se quedó sin cuota."):absenceLines[key.charCodeAt(key.length-1)%absenceLines.length];
         if(type==="agent.job_started")trackAgentJob(key,id,job.agentId);
         if(type==="agent.job_progress"){
           if(payload.retrying && inferenceUnavailable)trackAgentJob(key,id,job.agentId,absence);
@@ -840,6 +840,10 @@
               tracked.draft=String(job.progress.text);
             }
           }
+        }
+        if(type==="agent.job_finished" && payload.result?.messageId && payload.result?.model){
+          const message=M.getRoom(state,id)?.messages.find(entry=>entry.id===payload.result.messageId);
+          if(message)message.inferenceModel=payload.result.model;
         }
         if(type==="agent.job_finished"||type==="agent.job_failed")jobs.delete(key);
         if(type==="agent.job_started"){
