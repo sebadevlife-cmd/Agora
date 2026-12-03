@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { createTestContext, type ApiClient, type TestContext } from "./helpers.ts";
+import { requireRoomAccess } from "../src/lib/access.ts";
+import { loadAgentConfig } from "../src/modules/agents/config.ts";
+import { buildContext } from "../src/modules/agents/context.ts";
 
 let t:TestContext, admin:ApiClient, other:ApiClient, member:ApiClient, base:string;
 const account = { locationId:"pilot01", token:"fixture-private-token" };
@@ -27,6 +30,28 @@ afterAll(async()=>{ await t?.close(); });
 afterEach(()=>vi.restoreAllMocks());
 
 describe("GHL en una sala",()=>{
+  it("Inés recibe el estado de la subcuenta de Marketing incluso en un seguimiento sin mencionar GHL", async () => {
+    const actor = t.actor("ines");
+    const { room, role } = await requireRoomAccess(t.db, actor, t.seed.rooms.marketing!);
+    const resolved = (await loadAgentConfig(t.db, actor.orgId, room.id, actor.principal.id, "rules"))!;
+    const context = async () => (await buildContext({ db: t.db, actor, room, role, agent: resolved.agent,
+      config: resolved.config, instruction: "¿Podés hacerlo?", sourceMessage: null
+    })).find(section => section.key === "ghl-account")?.content;
+    expect(await context()).toContain("Sin subcuenta");
+    fixture();
+    expect((await admin.post("/ghl/connect",account)).statusCode).toBe(200);
+    const result = await context();
+    expect(result).toContain("subcuenta GHL vinculada y visible en esta sala");
+    expect(result).toContain("consulta de contactos");
+    expect(result).toContain("consulta de contactos por correo");
+    expect(result).toContain("La conexión pertenece a la organización");
+    expect(result).toContain("incluido Tomás");
+    expect(result).toContain("El estado del canal de WhatsApp dentro de GHL es desconocido");
+    expect(result).not.toContain(account.token);
+    expect(result).not.toContain(account.locationId);
+    await admin.post("/ghl/disconnect");
+    expect(await context()).toContain("Sin subcuenta");
+  });
   it("verifica la cuenta, cifra el token y exige membresía y aprobación exacta",async()=>{
     const calls=fixture();
     expect((await member.post("/ghl/connect",account)).statusCode).toBe(403);

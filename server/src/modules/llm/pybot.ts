@@ -8,7 +8,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const venvPython = path.resolve(here, "../../../.data/pybot-venv/Scripts/python.exe");
 const worker = path.resolve(here, "pybot_worker.py");
 
-const pythonBin = () => process.env.PYBOT_PYTHON || (existsSync(venvPython) ? venvPython : "");
+// En los tests (Vitest) no se usa el venv local de .data/: si existe en una máquina, cambia el
+// resultado de la cascada y los tests dejan de ser reproducibles. PYBOT_PYTHON sigue mandando.
+const pythonBin = () => process.env.PYBOT_PYTHON || (!process.env.VITEST && existsSync(venvPython) ? venvPython : "");
 
 let child: ChildProcessWithoutNullStreams | null = null;
 const pending: Array<(text: string | null) => void> = [];

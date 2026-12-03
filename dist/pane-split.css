@@ -1,0 +1,8 @@
+#pane-split { display: none; }
+@media (min-width: 761px) {
+  .body-panes { grid-template-columns: var(--chat-pane-width, 58%) 6px minmax(0, 1fr); }
+  #pane-split { display: block; position: relative; z-index: 1; cursor: col-resize; touch-action: none; }
+  #pane-split::after { content: ""; position: absolute; inset: 0 -2px; }
+  #pane-split:hover, #pane-split:focus-visible, .resizing #pane-split { background: var(--blue); }
+  .body-panes.resizing { cursor: col-resize; user-select: none; }
+}

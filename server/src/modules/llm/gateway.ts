@@ -244,6 +244,18 @@ export function blacklistsConnection(kind: string): boolean {
   return kind === "auth";
 }
 
+/** Fallas transitorias o de cuenta tras las que cualquier agente prueba Gemini antes de rendirse. */
+const GEMINI_FALLBACK_KINDS = new Set(["provider_quota", "rate_limit", "unavailable", "timeout"]);
+export const fallsBackToGemini = (kind: string | undefined): boolean => Boolean(kind && GEMINI_FALLBACK_KINDS.has(kind));
+
+/** Un 429 de Gemini con espera corta se reintenta una vez en vez de dejar al agente callado. */
+export const GEMINI_RETRY_MAX_MS = 10_000;
+export function geminiRetryDelay(error: LlmError, isGemini: boolean, alreadyRetried: boolean): number | null {
+  if (!isGemini || alreadyRetried || error.kind !== "rate_limit") return null;
+  const wait = error.retryAfterMs ?? 2_000;
+  return wait <= GEMINI_RETRY_MAX_MS ? wait : null;
+}
+
 function pybotPrompt(request: Omit<ChatRequest, "model">): string {
   const last = [...request.messages].reverse().find((message) => message.role === "user");
   return pybotBrief(request.system ?? "", last ? textOf(last.content) : "");
@@ -344,7 +356,7 @@ async function callConn(
   const { conn } = candidate;
   const outgoing = pii ? maskRequest(pii, request) : request;
   const adapter = adapterFor(conn.protocol);
-  if (!onDelta || !adapter.stream || candidate.info.capabilities.streaming === false) {
+  if (conn.kind === "subq" || !onDelta || !adapter.stream || candidate.info.capabilities.streaming === false) {
     const reply = await adapter.chat(conn, outgoing);
     return pii ? restoreResponse(pii, reply) : reply;
   }
@@ -389,8 +401,11 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
     localOnly,
     budget
   };
-  const refs = input.refs.map(ref => ref.trim());
-  const cascade = await automaticCandidates(runtime, res, needs, input.taskType ?? "general");
+  const pilot = runtime.env.providerEnv.SUBQ_ENABLED === "true";
+  const refs = pilot ? ["subq/subq-savant-1.4", "gemini/gemini-flash-latest", "gemini/gemini-flash-lite-latest"] : input.refs.map(ref => ref.trim());
+  const allowed = res.conns.filter(conn => pilot ? (conn.kind === "subq" && conn.protocol === "openai" && conn.baseUrl === "https://api.subq.ai/v1") || (conn.kind === "gemini" && conn.protocol === "gemini" && conn.baseUrl === "https://generativelanguage.googleapis.com") : conn.kind !== "subq");
+  res.conns = allowed;
+  const cascade = pilot ? [] : await automaticCandidates(runtime, res, needs, input.taskType ?? "general");
   const automatic = refs.includes("auto") ? cascade : [];
   const { candidates, skipped } = filterCandidates(refs.filter(ref => ref !== "auto"), res, needs);
   const byRef = new Map(candidates.map(candidate => [candidate.ref, candidate]));
@@ -411,7 +426,16 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
     }
   }
   const requested = refs[0] === "auto" ? automatic[0]?.ref ?? "auto" : refs[0] ?? "rules";
-  if (!unique.length && !budget.block && !refs.includes("auto")) {
+  // Red de seguridad: si la cadena no incluye Gemini, se agrega al final y solo se usa
+  // cuando lo anterior falló por cuota, rate limit, 5xx o timeout.
+  const lastResort = new Set<Candidate>();
+  if (!unique.some(candidate => candidate.type === "conn" && candidate.conn.kind === "gemini")) {
+    for (const extra of filterCandidates(["gemini"], res, needs).candidates) {
+      lastResort.add(extra);
+      unique.push(extra);
+    }
+  }
+  if (!pilot && unique.length === lastResort.size && !budget.block && !refs.includes("auto")) {
     unique.push({ type: "legacy", ref: "rules", provider: rulesProvider, model: "rules", free: true });
   }
   const preferredIndex = unique.findIndex(candidate => candidate.ref === input.preferredRef);
@@ -421,13 +445,14 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
   let lastError: LlmError | null = null;
 
   const failedConnections = new Set<string>();
+  const retriedRefs = new Set<string>();
   let pybotTask: Promise<string | null> | null = null;
   let modelStarted = false;
   let done = false;
   const userText = latestUserText(input.request.messages);
   const attached = hasImages(input.request.messages) || Boolean(input.hints?.attachments?.length);
   const earlyPybot = offlineReplyAllowed(userText, attached);
-  const canAskPybot = !attached;
+  const canAskPybot = !pilot && !attached;
   const warmPybot = () => {
     if (!canAskPybot || pybotTask) return;
     pybotTask = askPybot(pybotPrompt(input.request)).then(async (reply) => {
@@ -450,6 +475,8 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
   try {
     for (const [index, candidate] of unique.entries()) {
       const info = providerInfo(candidate);
+      if (lastResort.has(candidate) && !fallsBackToGemini(lastError?.kind)) continue;
+      if (pilot && candidate.ref === "gemini/gemini-flash-lite-latest" && lastError && !fallsBackToGemini(lastError.kind)) continue;
       if (failedConnections.has(info.id)) {
         skipped.push({ ref: candidate.ref, reason: "unavailable" });
         continue;
@@ -494,9 +521,16 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
         runtime.log.warn({ provider: info.id, model: candidate.model, kind: error.kind, detail: error.detail.slice(0, 180) }, "El proveedor de modelos falló; probamos el siguiente.");
         lastError = error;
         if (candidate.type === "conn" && blacklistsConnection(error.kind)) failedConnections.add(info.id);
+        const wait = geminiRetryDelay(error, candidate.type === "conn" && candidate.conn.kind === "gemini", retriedRefs.has(candidate.ref));
+        if (wait !== null) {
+          retriedRefs.add(candidate.ref);
+          await new Promise(resolve => setTimeout(resolve, wait));
+          unique.splice(index + 1, 0, candidate);
+        }
       }
     }
     if (!lastError && (budget.block || budget.hard)) throw new LlmError("budget");
+    if (pilot) throw lastError ?? new LlmError("unavailable", "No hay una conexión disponible para SubQ o Gemini AI Studio.");
     if (canAskPybot) warmPybot();
     const pybotText = canAskPybot ? await pybotTask : null;
     if (canAskPybot && !pybotText) runtime.log.warn({ detail: lastError?.detail?.slice(0, 180) }, "Pybot no contestó después de la cascada.");
@@ -515,7 +549,7 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
         budget: { soft: budget.soft.length, hard: Boolean(budget.hard) }
       };
     }
-    const response = await callLegacy(runtime, { type: "legacy", ref: "rules", provider: rulesProvider, model: "rules", free: true }, input.request, input.hints, null);
+    const response = await callLegacy(runtime, { type: "legacy", ref: "rules", provider: rulesProvider, model: "rules", free: true }, { ...input.request, model: "rules" }, input.hints, null);
     attempts.push({ ref: "rules", providerId: "rules", model: "rules", ok: true, latencyMs: 0 });
     if (input.onDelta && response.text) await input.onDelta({ text: response.text, delta: response.text });
     return {

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { registerModelProvider } from "../src/modules/agents/models/index.ts";
 import { isDuplicateDraft, outcomeReply, readableReply } from "../src/modules/agents/runtime.ts";
 import { triggerOf } from "../src/modules/agents/module.ts";
@@ -55,6 +55,47 @@ describe("desenvuelve outcome JSON", () => {
 });
 
 describe("guardas de menciones y ráfagas", () => {
+  it("entrega a Savant el pedido, la captura y la conversación de la sala", async () => {
+    const room = t.seed.rooms.forma!;
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/r1sAAAAASUVORK5CYII=";
+    const upload = await t.app.inject({
+      method: "POST", url: `/api/v1/rooms/${room}/drive/files`,
+      headers: { cookie: await t.login("seba"), "content-type": "multipart/form-data; boundary=snap-test" },
+      payload: Buffer.concat([
+        Buffer.from("--snap-test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"captura.png\"\r\nContent-Type: image/png\r\n\r\n"),
+        Buffer.from(image, "base64"), Buffer.from("\r\n--snap-test--\r\n")
+      ])
+    });
+    expect(upload.statusCode, upload.body).toBe(201);
+    const previousEnv = rt.env.providerEnv;
+    rt.env.providerEnv = { ...previousEnv, SUBQ_ENABLED: "true", SUBQ_API_KEY: "synthetic-test" };
+    const seen: unknown[] = [];
+    const answer = "Podés mencionar al otro agente y pedirle que retome desde el último acuerdo.";
+    const remote = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      expect(String(url)).toBe("https://api.subq.ai/v1/chat/completions");
+      seen.push(JSON.parse(String(init?.body)));
+      return Response.json({ choices: [{ message: { content: answer }, finish_reason: "stop" }] });
+    });
+    try {
+      const question = "@Clara, ¿cómo puedo copiar esta conversación y continuarla en otro agente?";
+      const posted = await say(seba, room, question, [{ fileId: upload.json().file.id, name: "captura.png" }]);
+      expect(posted.statusCode, posted.body).toBe(201);
+      await process();
+      expect(seen).toContainEqual(expect.objectContaining({ model: "subq-savant-1.4", messages: [
+        expect.objectContaining({ role: "system", content: expect.stringContaining("1 imagen(es) adjuntas como entrada visual") }),
+        { role: "user", content: [
+          { type: "text", text: question },
+          { type: "image_url", image_url: { url: `data:image/png;base64,${image}` } }
+        ] }
+      ] }));
+      expect(JSON.stringify(seen)).toContain("Conversación reciente");
+      expect(await messagesOf(room)).toContainEqual(expect.objectContaining({ text: answer, replyTo: posted.json().message.id }));
+    } finally {
+      remote.mockRestore();
+      rt.env.providerEnv = previousEnv;
+    }
+  });
+
   it("una mención a sí mismo no encola un trabajo", async () => {
     const marketing = t.seed.rooms.marketing!;
     const jobsBefore = await jobsForRoom(marketing);

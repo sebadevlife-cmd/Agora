@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { actorOf } from "../../lib/auth.ts";
-import { notFound } from "../../lib/errors.ts";
+import { badRequest, notFound } from "../../lib/errors.ts";
 import { defineModule } from "../../lib/module.ts";
 import { runtimeOf } from "../jobs/runtime.ts";
 import { CONNECTOR_CATALOG, connectorState } from "./connectors.ts";
@@ -49,7 +49,10 @@ export default defineModule({
     });
 
     api.put("/secrets/:name", async (request, reply) => {
-      const name = parseName(request.params);
+      const { name } = nameParams.parse(request.params);
+      if (!SECRET_NAME.test(name)) {
+        throw badRequest("invalid_secret_name", "Usá un nombre en minúsculas, con números, puntos, guiones o guiones bajos.");
+      }
       const body = putBody.parse(request.body);
       const result = await vault.put(ctx.db, actorOf(request), name, body.value, body.description);
       return reply.status(result.created ? 201 : 200).send({ secret: result.secret });

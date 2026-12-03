@@ -52,6 +52,10 @@ const REASONERS = /^(o\d|gpt-5|gpt-6)/;
 const VERIFIED = "2026-11-28";
 
 const kinds: ProviderKind[] = [
+  { kind: "subq", displayName: "SubQ Savant", protocol: "openai", locality: "cloud",
+    defaultBaseUrl: "https://api.subq.ai/v1", requiresKey: true, envPrefix: "SUBQ",
+    defaultModel: "subq-savant-1.4", docsUrl: "https://docs.subq.ai/endpoints/chat-completions-api/",
+    openai: { responses: false, jsonSchema: true, embeddingsPath: null }, verified: "2026-12-03" },
   // --- Nube: nativos -----------------------------------------------------------
   {
     kind: "anthropic", displayName: "Anthropic", protocol: "anthropic", locality: "cloud",

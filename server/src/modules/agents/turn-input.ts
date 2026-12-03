@@ -168,7 +168,7 @@ function pdfText(bytes: Buffer): string {
 function describeFile(file: TurnFile, vision: boolean): string {
   const mime = file.mimeType.toLowerCase();
   if (IMAGE.test(mime)) {
-    if (vision) return "";
+    if (vision) return `No se pudo cargar la imagen adjunta «${file.name}».`;
     return `Adjunto «${file.name}» (${mime}, ${file.bytes.length} bytes), una captura. Este modelo no recibe imágenes: no veo la pantalla y no voy a inventar lo que muestra.`;
   }
   if (mime === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {

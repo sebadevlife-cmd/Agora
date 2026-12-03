@@ -3,6 +3,9 @@ import { requireAuth, actorOf } from "../../lib/auth.ts";
 import { requireRoomAccess } from "../../lib/access.ts";
 import { AppError, conflict, forbidden, notFound } from "../../lib/errors.ts";
 import { defineModule } from "../../lib/module.ts";
+import type { Queryable } from "../../lib/db.ts";
+import { registerContextProvider } from "../agents/context.ts";
+import { status as whatsappStatus } from "../whatsapp/link.ts";
 import { newId } from "../../lib/ids.ts";
 import { masterKey, seal, open } from "../vault/crypto.ts";
 import { runtimeOf } from "../jobs/runtime.ts";
@@ -14,6 +17,34 @@ const roomParams = z.object({roomId:z.string().uuid()});
 const proposalParams = roomParams.extend({id:z.string().uuid()});
 const base = "/rooms/:roomId/ghl";
 type Connection = { location_id:string; generation:string; token_ciphertext:string };
+async function roomAccount(db: Queryable, orgId: string) {
+  const [account] = await db.query<{ location_id: string; checked_at: Date; issue: string | null }>(
+    "SELECT location_id,checked_at,issue FROM ghl_connection WHERE org_id=$1", [orgId]);
+  return account ?? null;
+}
+
+registerContextProvider({
+  name: "ghl-account",
+  async provide({ db, actor, room }) {
+    const account = await roomAccount(db, actor.orgId);
+    const status = !account ? "Sin subcuenta GHL vinculada en Ágora para esta organización."
+      : account.issue ? "La organización tiene una subcuenta GHL vinculada con una incidencia registrada."
+      : `La organización tiene una subcuenta GHL vinculada y visible en esta sala. Última verificación registrada de consulta de contactos por correo: ${new Date(account.checked_at).toISOString()}.`;
+    const wa = whatsappStatus(room.id);
+    return {
+      key: "ghl-account", title: "Estado actual de GHL y WhatsApp en Ágora",
+      content: [
+        status,
+        "La conexión pertenece a la organización. La verificación de contactos por correo la hace el servidor. Ningún agente, incluido Tomás, dispone en este chat de una herramienta GHL para buscar un contacto por teléfono o verificar un número emisor. Derivar el pedido a otro agente no habilita esas operaciones.",
+        "Si la persona sólo aporta el número, reconocé el dato como aportado en la conversación. Sólo afirmá que quedó guardado, verificado o derivado cuando haya un resultado de esa operación.",
+        "El panel GHL permite preparar en la sala una propuesta de contacto con nombre y correo para aprobación humana.",
+        "Vincular números de WhatsApp Business y lanzar campañas desde GHL son operaciones fuera del alcance de este conector. El estado del canal de WhatsApp dentro de GHL es desconocido.",
+        `WhatsApp propio de la sala (independiente de GHL): ${wa.status === "connected" ? "conectado" : wa.saved ? "sesión guardada, sin conexión activa confirmada" : "sin conexión activa confirmada"}.`,
+        "Para describir las conexiones usá este estado actual. Una capacidad del panel no concede por sí misma una herramienta al agente."
+      ].join("\n")
+    };
+  }
+});
 const cardFields = `id,name,email,location_id,created_at,expires_at,decided_at,external_id,issue,
   CASE WHEN status='pending' AND expires_at<=now() THEN 'expired'
        WHEN status='pending' AND NOT EXISTS (SELECT 1 FROM ghl_connection c WHERE c.org_id=ghl_contact_proposal.org_id AND c.generation=ghl_contact_proposal.generation)
@@ -52,7 +83,7 @@ export default defineModule({
     api.get(base,async req => {
       const actor=actorOf(req), {roomId}=roomParams.parse(req.params);
       await requireRoomAccess(db,actor,roomId);
-      const [account]=await db.query("SELECT location_id,checked_at,issue FROM ghl_connection WHERE org_id=$1",[actor.orgId]);
+      const account=await roomAccount(db,actor.orgId);
       const cards=await db.query(`SELECT ${cardFields} FROM ghl_contact_proposal WHERE room_id=$1 AND org_id=$2 ORDER BY created_at DESC LIMIT 100`,[roomId,actor.orgId]);
       return {account:account || null,cards};
     });
