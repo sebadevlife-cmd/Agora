@@ -4,6 +4,7 @@ import { badRequest, conflict } from "../../lib/errors.ts";
 import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import { samePrincipal, type Actor, type Principal } from "../../lib/principal.ts";
+import { syncDeskMessage } from "../desk/ownership.ts";
 import { linkFilesToMessage, resolveDriveAttachments } from "../drive/attachments.ts";
 import { MessageEvents } from "./events.ts";
 import * as repo from "./repo.ts";
@@ -88,7 +89,8 @@ export async function postMessage(db: Db, actor: Actor, roomId: string, input: P
     }
     await linkFilesToMessage(q, drive.fileIds, row.id);
     const message = toMessageDto(row);
-    await emit(q, { orgId: actor.orgId, roomId: room.id, type: MessageEvents.created, payload: { message }, actor: actor.principal });
+    const desk = await syncDeskMessage(q, { orgId: actor.orgId, roomId: room.id, author: actor.principal, text });
+    await emit(q, { orgId: actor.orgId, roomId: room.id, type: MessageEvents.created, payload: { message, ...(desk ? { desk } : {}) }, actor: actor.principal });
     return { message, created: true };
   });
 }

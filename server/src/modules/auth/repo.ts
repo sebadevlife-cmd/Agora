@@ -9,6 +9,7 @@ export interface UserRow {
   initials: string;
   avatar_color: string;
   org_role: "admin" | "member";
+  locale?: "es" | "en";
   password_hash: string | null;
   disabled_at: Date | null;
 }

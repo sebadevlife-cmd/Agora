@@ -32,6 +32,9 @@ const seed = (kind: string, verified: string | null, rows: Seed[]): CatalogModel
 
 /** Catálogo base (editable por organización). Precios de lista estándar; sin cache ni batch. */
 export const BUILTIN_MODELS: CatalogModel[] = [
+  ...seed("subq", "2026-12-03", [
+    ["subq-savant-1.4", "SubQ Savant 1.4", 4_000_000, 0.1, 0.5, { vision: true, reasoning: true, tools: false, streaming: false }]
+  ]),
   ...seed("openai", V, [
     ["gpt-6.2-sol", "GPT-6.2 Sol", null, 2, 10, { vision: true, reasoning: true }],
     ["gpt-6.2-astra", "GPT-6.2 Astra", null, 8, 40, { vision: true, reasoning: true }],
@@ -49,6 +52,8 @@ export const BUILTIN_MODELS: CatalogModel[] = [
     ["claude-haiku-5-5", "Claude Haiku 5.5", 1_000_000, 0.1, 0.5, { vision: true, json: false }, { notes: "Prompts > 100K: $0.50 / $2.50." }]
   ]),
   ...seed("gemini", V, [
+    ["gemini-flash-latest", "Gemini Flash (latest)", 1_000_000, null, null, { vision: true, reasoning: true }, { notes: "Alias móvil de AI Studio: siempre el Flash vigente, no una foto fija." }],
+    ["gemini-flash-lite-latest", "Gemini Flash-Lite (latest)", null, null, null, { vision: true }],
     ["gemini-4-hydrogen", "Gemini 4 Hydrogen", 1_000_000, 1.5, 7.5, { vision: true, reasoning: true }],
     ["gemini-4-neon", "Gemini 4 Neon", 1_000_000, 3, 15, { vision: true, reasoning: true }],
     ["gemini-4-carbon", "Gemini 4 Carbon", 1_000_000, 2, 10, { vision: true, reasoning: true }, { notes: "Precio introductorio hasta el 2026-11-30; desde el 1-dic: $4 / $20." }],

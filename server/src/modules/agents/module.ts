@@ -48,8 +48,10 @@ registerJobHandler(AGENT_REPLY_JOB, {
       });
       if (turn.giveWay) return { skipped: "conversation_turn" };
     }
+    const steer = typeof job.payload.steer === "string" ? job.payload.steer : "";
     return runAgent(runtime, ctx, {
-      orgId: job.org_id, roomId: job.room_id!, agentId: job.agent_id!, instruction: message.text, sourceMessage: message
+      orgId: job.org_id, roomId: job.room_id!, agentId: job.agent_id!, instruction: message.text, sourceMessage: message,
+      ...(steer ? { taskContext: steer } : {})
     });
   }
 });

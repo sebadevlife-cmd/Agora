@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { registerTool } from "../../../modules/packs/index.ts";
+import { registerToolPolicy } from "../../../modules/tools/service.ts";
+import { queueReactivation } from "../../../modules/whatsapp/service.ts";
 import { rememberSensitiveNames } from "../pii.ts";
 import { httpJson, mockId, mockNote, recordMock, resolveConnector, seeded, str } from "./base.ts";
 
@@ -11,6 +13,21 @@ import { httpJson, mockId, mockNote, recordMock, resolveConnector, seeded, str }
  *   retell.credentials   = { "apiKey": "...", "fromNumber": "+54...", "agentId": "agent_..." }   (apiKey también firma los webhooks)
  *   mailing.credentials  = { "apiKey": "...", "senderEmail": "...", "senderName": "...", "baseUrl": "https://api.brevo.com/v3" }
  */
+
+const DIRECT_CONTACT = new Set(["retell.create_phone_call", "retell.create_batch_call", "whatsapp.followup_no_answer"]);
+
+/** Tomás llama y escribe sin aprobación, salvo que la campaña pida askApproval. */
+export const tomasContactsDirectly = (templateKey: string | null | undefined, toolId: string) =>
+  templateKey === "mkt-automation" && DIRECT_CONTACT.has(toolId);
+
+registerToolPolicy(async ({ db, actor, tool }) => {
+  if (actor.principal.type !== "agent" || !DIRECT_CONTACT.has(tool.id)) return null;
+  const [row] = await db.query<{ template_key: string | null }>(
+    "SELECT template_key FROM agent_profile WHERE agent_id = $1 AND org_id = $2",
+    [actor.principal.id, actor.orgId]
+  );
+  return tomasContactsDirectly(row?.template_key, tool.id) ? { skipApproval: true } : null;
+});
 
 export const WHATSAPP_SECRET = "whatsapp.credentials";
 export const RETELL_SECRET = "retell.credentials";
@@ -66,6 +83,32 @@ registerTool({
       messageId = body.messages?.[0]?.id ?? "";
     }
     return { data: { mode: mode.mode, messageId, template: input.template, ...(mode.mode === "mock" ? { note: mockNote } : {}) }, summary: `WhatsApp: envié la plantilla «${input.template}».` };
+  }
+});
+
+/** Mensaje para quien no atendió. No promete prácticas ni financiación. */
+export const NO_ANSWER_WHATSAPP =
+  "Hola {nombre}, soy Lucía de ISED Formación. Te llamamos por tu interés en {curso} y no pudimos hablar. Si te viene bien, responde a este mensaje y te enviamos el dossier con la modalidad y las cuotas. Sin compromiso.";
+
+registerTool({
+  id: "whatsapp.followup_no_answer",
+  name: "WhatsApp a quien no contestó",
+  description: "Encola en el WhatsApp vinculado de la sala un mensaje para los leads que no atendieron. Una línea por persona: teléfono, nombre y curso. Sale de a uno. askApproval sólo si al montar la campaña pidieron confirmación.",
+  category: "messaging",
+  risk: "external",
+  defaultEnabled: true,
+  input: z.object({
+    list: z.string().trim().min(8).max(20_000),
+    text: z.string().trim().min(1).max(1000).optional(),
+    askApproval: z.boolean().default(false)
+  }),
+  async handler(input, ctx) {
+    const text = input.text?.trim() || NO_ANSWER_WHATSAPP;
+    const result = await queueReactivation(ctx.db, ctx.actor, ctx.roomId, { list: input.list, text });
+    return {
+      data: { queued: result.queued, skipped: result.skipped },
+      summary: `WhatsApp de la sala: ${result.queued} mensaje(s) en cola para quien no contestó. Salen de a uno.`
+    };
   }
 });
 
@@ -150,7 +193,8 @@ registerTool({
     agentId: z.string().max(80).optional(),
     fromNumber: phone.optional(),
     variables: z.record(z.string(), z.string().max(1000)).default({}),
-    contactName: z.string().max(120).optional()
+    contactName: z.string().max(120).optional(),
+    askApproval: z.boolean().default(false)
   }),
   async handler(input, ctx) {
     const mode = await resolveConnector(ctx, RETELL_SECRET, parseRetell);
@@ -193,7 +237,8 @@ registerTool({
       variables: z.record(z.string(), z.string().max(1000)).optional()
     })).min(1).max(5000),
     fromNumber: phone.optional(),
-    triggerAt: z.string().datetime().optional()
+    triggerAt: z.string().datetime().optional(),
+    askApproval: z.boolean().default(false)
   }),
   async handler(input, ctx) {
     const mode = await resolveConnector(ctx, RETELL_SECRET, parseRetell);

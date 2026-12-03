@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { readableReply } from "../src/modules/agents/runtime.ts";
+import { seedFactoryAgents } from "../src/packs/ai-factory/seed.ts";
 import { triggerOf } from "../src/modules/agents/module.ts";
 import { trackRoomReader } from "../src/modules/events/presence.ts";
 import { registerModelProvider } from "../src/modules/agents/models/index.ts";
@@ -48,6 +50,48 @@ beforeAll(async () => {
 afterAll(() => t.close());
 
 describe("turnos conversacionales", () => {
+  it("descubre herramientas de la sala y sus asignaciones sin exponer claves", async () => {
+    const roomId = t.seed.rooms.forma!;
+    const input = {
+      toolId: "tools.discover", args: { query: "artifact." }, actor: t.actor("clara"), roomId
+    };
+    const result = await executeTool(rt, input);
+    expect(result).toMatchObject({ ok: true, data: { tools: expect.arrayContaining([
+      expect.objectContaining({ id: "artifact.read", assignedTo: expect.arrayContaining([{ name: "Clara", roomPermits: true }]) })
+    ]) } });
+    expect(JSON.stringify(result)).not.toContain("ciphertext");
+    await expect(executeTool(rt, { ...input, actor: t.actor("ana") })).rejects.toMatchObject({ statusCode: 404 });
+  });
+  it("Nina recibe el inventario real de su organización al responder en la sala", async () => {
+    const factory = (await seedFactoryAgents(t.db, t.seed))!;
+    const room = factory.roomId;
+    const nina = factory.agents["aifactory.n8n"]!;
+    await t.db.query(
+      "INSERT INTO vault_secret(id,org_id,name,ciphertext,created_by_type,created_by_id) VALUES(gen_random_uuid(),$1,'odoo.credentials','private-sentinel','human',$2), (gen_random_uuid(),$3,'retell.credentials','foreign-sentinel','human',$4)",
+      [t.seed.orgId, t.seed.users.seba, t.seed.otherOrgId, t.seed.users.ana]);
+    const prompts: string[] = [];
+    registerModelProvider({
+      id: "inventory-probe", external: false, available: () => true, defaultModel: () => "inventory",
+      async generate(request) {
+        prompts.push(String(request.messages[0]?.content));
+        return { text: "Odoo tiene una credencial cargada.", toolCalls: [], provider: "inventory-probe", model: "inventory" };
+      }
+    });
+    await seba.put(`/rooms/${room}/agents/${nina}/config`, { model: "inventory-probe" });
+    await say(seba, room, "@Nina dame un listado de aplicaciones y herramientas");
+    await process();
+    const content = prompts[0];
+    expect(content).toContain('"servicio":"Odoo","estado":"configurada sin verificar"');
+    expect(content).toContain('"servicio":"Retell","estado":"sin configurar"');
+    expect(content).not.toContain("sentinel");
+    const audit = await t.db.query("SELECT status FROM tool_audit WHERE room_id=$1 AND actor_id=$2 AND tool_id='agora.listar_integraciones'", [room, nina]);
+    expect(audit).toEqual([{ status: "ok" }]);
+  });
+  it("no publica la tool de cierre como texto", () => {
+    expect(readableReply("session.deliver{confirm:false,message:Las verificaciones siguen pendientes.,silent:false}")).toBe("Las verificaciones siguen pendientes.");
+    expect(readableReply("session.deliver: message: Sigo el control. silent: false confirm: false")).toBe("Sigo el control.");
+  });
+
   it("da más tiempo al grupo, cede ante mensajes nuevos y deja pasar una mención", async () => {
     const stopSeba = trackRoomReader(t.db, forma, t.seed.users.seba!);
     const stopOtherTab = trackRoomReader(t.db, forma, t.seed.users.seba!);
@@ -150,6 +194,132 @@ describe("runtime de agentes", () => {
       "SELECT type FROM event_outbox WHERE room_id = $1 AND type LIKE 'agent.job_%' ORDER BY id", [forma]
     )).map((row) => row.type);
     expect(types).toEqual(expect.arrayContaining(["agent.job_queued", "agent.job_started", "agent.job_progress", "agent.job_finished"]));
+  });
+
+  it("no reemplaza una respuesta escrita por Listo cuando el último paso no habla", async () => {
+    const roomId = t.seed.rooms.producto!;
+    registerModelProvider({
+      id: "silent-tail",
+      external: false,
+      available: () => true,
+      defaultModel: () => "silent",
+      async generate(request) {
+        const last = request.messages.at(-1);
+        if (last?.role === "tool") return { text: "", toolCalls: [], provider: "silent-tail", model: "silent" };
+        return {
+          text: "El estado está en el Soul de la empresa, no en un archivo suelto.",
+          toolCalls: [{ id: "call-search", name: "knowledge.search", args: { query: "continuar" } }],
+          provider: "silent-tail",
+          model: "silent"
+        };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "silent-tail" })).statusCode).toBe(200);
+    try {
+      const posted = (await say(seba, roomId, "@Teo qué dice el archivo de continuidad?")).json().message;
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(reply.replyTo).toBe(posted.id);
+      expect(reply.text).toContain("El estado está en el Soul de la empresa");
+      expect(reply.text).not.toContain("resultado");
+      expect(reply.text).not.toBe("Listo.");
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
+  it("la última vuelta no tiene herramientas y es la que se publica", async () => {
+    const roomId = t.seed.rooms.producto!;
+    const seen: number[] = [];
+    registerModelProvider({
+      id: "close-last",
+      external: false,
+      available: () => true,
+      defaultModel: () => "close",
+      async generate(request) {
+        seen.push(request.tools?.length ?? 0);
+        if (request.tools?.length) {
+          return {
+            text: "",
+            toolCalls: [{ id: `call-${seen.length}`, name: "knowledge.search", args: { query: "continuar" } }],
+            provider: "close-last",
+            model: "close"
+          };
+        }
+        return { text: "Leí el conocimiento y no hay un archivo de continuidad en la sala.", toolCalls: [], provider: "close-last", model: "close" };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "close-last" })).statusCode).toBe(200);
+    try {
+      await say(seba, roomId, "@Teo seguí con el archivo de continuidad");
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(seen.length).toBeGreaterThan(1);
+      expect(seen.at(-1)).toBe(0);
+      expect(seen.slice(0, -1).every((count) => count > 0)).toBe(true);
+      expect(reply.text).toBe("Leí el conocimiento y no hay un archivo de continuidad en la sala.");
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
+  it("un enseguida sin trabajo deja un despertar", async () => {
+    const roomId = t.seed.rooms.producto!;
+    registerModelProvider({
+      id: "promise-later",
+      external: false,
+      available: () => true,
+      defaultModel: () => "later",
+      async generate() {
+        return { text: "Enseguida te comparto el diagnóstico.", toolCalls: [], provider: "promise-later", model: "later" };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "promise-later" })).statusCode).toBe(200);
+    try {
+      await say(seba, roomId, "@Teo auditá el repositorio y dejá el plan");
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(reply.text).toContain("Enseguida te comparto el diagnóstico.");
+      expect(reply.text).toContain("despertar en un minuto");
+      const timers = await t.db.query("SELECT name FROM agent_timer WHERE room_id = $1 AND name = 'Seguir el pedido'", [roomId]);
+      expect(timers.length).toBeGreaterThan(0);
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
+  it("una vuelta con herramientas y sin texto deja un despertar", async () => {
+    const roomId = t.seed.rooms.producto!;
+    let turn = 0;
+    registerModelProvider({
+      id: "empty-tools",
+      external: false,
+      available: () => true,
+      defaultModel: () => "empty",
+      async generate() {
+        turn += 1;
+        if (turn === 1) {
+          return {
+            text: "",
+            toolCalls: [{ id: "call-mem", name: "memory.list", args: {} }],
+            provider: "empty-tools",
+            model: "empty"
+          };
+        }
+        return { text: "", toolCalls: [], provider: "empty-tools", model: "empty" };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "empty-tools" })).statusCode).toBe(200);
+    try {
+      await say(seba, roomId, "@Teo dejá el diagnóstico del repositorio");
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(reply.text).toBe("Dame un momento más por favor. Apenas termine traigo el resultado.");
+      const timers = await t.db.query("SELECT instruction FROM agent_timer WHERE room_id = $1 AND name = 'Seguir el pedido'", [roomId]);
+      expect(timers.some((row) => String(row.instruction).startsWith("[seguimiento 1]"))).toBe(true);
+    } finally {
+      await seba.put("/model-routing", {});
+    }
   });
 
   it("respeta la mención y responde sin editar cuando no hay cambio pedido", async () => {

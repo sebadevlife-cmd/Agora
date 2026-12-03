@@ -227,8 +227,8 @@ export interface ToolPolicyInput {
   requiresApproval: boolean;
 }
 
-/** deny corta la ejecución (queda auditada como denied); requireApproval fuerza una aprobación. */
-export type ToolPolicyDecision = { deny: { code: string; message: string } } | { requireApproval: true } | null;
+/** deny corta la ejecución; requireApproval la frena; skipApproval la deja seguir (un argumento askApproval puede volver a frenarla). */
+export type ToolPolicyDecision = { deny: { code: string; message: string } } | { requireApproval: true } | { skipApproval: true } | null;
 export type ToolPolicy = (input: ToolPolicyInput) => Promise<ToolPolicyDecision>;
 const toolPolicies: ToolPolicy[] = [];
 
@@ -360,11 +360,13 @@ export async function executeTool(runtime: Runtime, input: ExecuteToolInput): Pr
   for (const policy of toolPolicies) {
     const decision = await policy({ db, actor, roomId: room.id, role, tool, requiresApproval });
     if (decision && "deny" in decision) return fail("denied", decision.deny.code, decision.deny.message);
-    if (decision?.requireApproval) requiresApproval = true;
+    if (decision && "skipApproval" in decision) requiresApproval = false;
+    if (decision && "requireApproval" in decision) requiresApproval = true;
   }
 
   const parsed = tool.input.safeParse(input.args);
   if (!parsed.success) return fail("error", "invalid_args", "Los argumentos de la herramienta no son válidos.");
+  if (parsed.data && typeof parsed.data === "object" && (parsed.data as { askApproval?: unknown }).askApproval === true) requiresApproval = true;
 
   if (requiresApproval) {
     if (!job) return fail("denied", "approval_requires_job", "Esta herramienta requiere aprobación y sólo puede usarse desde un trabajo.");

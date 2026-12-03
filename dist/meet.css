@@ -43,6 +43,28 @@
 .mc-guest-link strong,.mc-guest-link small{display:block}
 .mc-guest-link small{color:var(--quiet);font-size:11.5px}
 
+/* En desktop la reunión ocupa la columna del chat y la mesa queda a la derecha. */
+.meet-dock{display:none}
+#tab-meet{display:none}
+@media (min-width:761px){
+  .app.meet-docked .chat-history,
+  .app.meet-docked .composer-region{display:none!important}
+  .app.meet-docked .meet-dock{display:flex;flex-direction:column;flex:1 1 0;min-height:0;background:#14161c}
+  .app.meet-live:not(.meet-docked) #tab-meet{display:flex}
+}
+.meet-dock-bar{display:flex;align-items:center;gap:10px;height:44px;padding:0 14px;background:var(--white);border-bottom:1px solid var(--line);flex:none}
+.meet-dock-live{width:8px;height:8px;border-radius:50%;background:var(--green-dot);flex:none}
+.meet-dock-bar strong{font-size:13px;font-weight:650;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meet-dock-actions{margin-left:auto;display:flex;gap:6px;flex:none}
+.meet-dock-actions button{height:28px;padding:0 10px;border-radius:7px;border:1px solid var(--line);background:var(--white);font:inherit;font-size:12.5px;color:var(--secondary)}
+.meet-dock-actions .hint-i{width:22px;height:22px;padding:0;border-radius:50%;font:650 12px/1 inherit;color:var(--quiet)}
+.meet-dock-actions button:hover{border-color:var(--blue-border);color:var(--blue-ink)}
+.meet-dock-actions button[data-meet-dock="leave"]{color:#a52a2a}
+.meet-dock-frame{flex:1;min-height:0;background:#14161c}
+.meet-dock-frame iframe{width:100%;height:100%;border:0;display:block}
+.meet-dock-frame .mc-stage{height:100%;margin:0;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));grid-auto-rows:minmax(180px,1fr)}
+.meet-dock-frame .mc-tile{aspect-ratio:auto;height:100%;min-height:0}
+
 /* Rutinas */
 .rt-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 .rt-item{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:6px}

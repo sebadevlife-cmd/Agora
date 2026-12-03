@@ -7,7 +7,7 @@ import { getWorkflowTemplate } from "../src/modules/workflows/registry.ts";
 import { flattenSteps, parseDefinition } from "../src/modules/workflows/schema.ts";
 import { MARKETING_TEMPLATE_KEYS, marketingAgentTemplates, marketingTaskType } from "../src/packs/marketing/agents.ts";
 import { mockLog } from "../src/packs/marketing/connectors/base.ts";
-import { REFERENCE_RECOVERY } from "../src/packs/marketing/connectors/outreach.ts";
+import { NO_ANSWER_WHATSAPP, REFERENCE_RECOVERY, tomasContactsDirectly } from "../src/packs/marketing/connectors/outreach.ts";
 import { seedMarketing, SQUAD_SEED } from "../src/packs/marketing/seed.ts";
 import { marketingWorkflows } from "../src/packs/marketing/workflows.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
@@ -54,6 +54,16 @@ describe("registro del pack Marketing", () => {
       expect(["creative", "analysis"]).toContain(marketingTaskType(key));
     }
     expect([...slots]).toEqual(expect.arrayContaining(["Brand book", "Guía de voz", "Personas y audiencias", "Ofertas y catálogo", "Anuncios ganadores"]));
+    const tomas = getAgentTemplate("mkt-automation")!;
+    expect(tomas.toolIds).toContain("whatsapp.followup_no_answer");
+    expect(tomas.toolIds).toContain("retell.create_batch_call");
+    expect(tomasContactsDirectly("mkt-automation", "whatsapp.followup_no_answer")).toBe(true);
+    expect(tomasContactsDirectly("mkt-automation", "retell.create_phone_call")).toBe(true);
+    expect(tomasContactsDirectly("mkt-revops", "retell.create_phone_call")).toBe(false);
+    expect(defaultRequiresApproval(getTool("retell.create_phone_call")!)).toBe(true);
+    expect(NO_ANSWER_WHATSAPP).toContain("{nombre}");
+    expect(NO_ANSWER_WHATSAPP).toContain("{curso}");
+    expect(NO_ANSWER_WHATSAPP.toLowerCase()).not.toMatch(/prácticas garantizadas|sin bancos|sin intereses/);
     expect(marketingTaskType("mkt-copy")).toBe("creative");
     expect(marketingTaskType("mkt-media-buyer")).toBe("analysis");
     expect(new Set(marketingAgentTemplates.map((a) => a.squad))).toEqual(new Set(["adquisicion", "retencion", "conversion", "transversal"]));

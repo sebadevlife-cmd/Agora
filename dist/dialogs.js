@@ -5,20 +5,21 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   })[char]);
   const normalize = (value) => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const groupName = (kind) => kind === 'department' ? 'Departamento' : 'Proyecto';
+  const tt = (key) => window.AgoraI18n?.text(key) || key;
+  const groupName = (kind) => tt(kind === 'department' ? 'tag.department' : 'tag.project');
   const configurations = {
-    create: ['Crear sala', 'Reuní al equipo y elegí la primera pieza que van a trabajar.'],
-    members: ['Participantes', ''],
-    search: ['Buscar en el espacio de trabajo', ''],
-    edit: ['Editar pieza', 'Al guardar, el equipo podrá consultar la nueva versión.'],
-    expand: ['Vista ampliada', ''],
-    about: ['Cómo usar Ágora', ''],
-    login: ['Entrar a Ágora', 'Usá tu correo del espacio de trabajo.'],
-    account: ['Tu cuenta', '']
+    create: ['dialog.create.title', 'dialog.create.body'],
+    members: ['dialog.members.title', ''],
+    search: ['dialog.search.title', ''],
+    edit: ['dialog.edit.title', 'dialog.edit.body'],
+    expand: ['dialog.expand.title', ''],
+    about: ['dialog.about.title', ''],
+    login: ['dialog.login.title', 'dialog.login.body'],
+    account: ['dialog.account.title', '']
   };
   const demoUsers = [
-    ['seba@estudionorte.test', 'Seba', 'Estudio Norte · administración'],
-    ['julia@estudionorte.test', 'Julia', 'Estudio Norte · diseño de producto'],
+    ['seba@estudionorte.test', 'Seba', 'ÁGORA · administración'],
+    ['julia@estudionorte.test', 'Julia', 'ÁGORA · diseño de producto'],
     ['ana@tallersur.test', 'Ana', 'Taller Sur · otra organización']
   ];
   let activeController;
@@ -38,7 +39,7 @@
   }
 
   function member(ctx, person, { select = false, checked = false, fixed = false } = {}) {
-    const presence = person.type === 'agent' ? 'Agente' : 'Persona';
+    const presence = tt(person.type === 'agent' ? 'tag.agent' : 'tag.person');
     const role = person.role ? `${presence} · ${person.role}` : presence;
     const avatar = ctx.avatar(person.id, 34);
     const detail = `<span class="ag-person-copy"><strong>${escape(person.name)}</strong><small>${escape(role)}</small></span>`;
@@ -53,12 +54,12 @@
 
   function createPanel(ctx) {
     const people = Object.values(ctx.M.people);
-    return `<form data-form="create" class="ag-form">${field('name', 'Nombre de la sala', '', { required: true, focus: true, max: 80, placeholder: 'Ej. Campaña de primavera' })}
-      ${field('description', 'Descripción (opcional)', '', { multi: true, max: 320, placeholder: '¿Qué van a trabajar en esta sala?' })}
-      <fieldset><legend>Tipo de sala</legend>${options('kind', [['project', 'Proyecto', ctx.icon('layers', 16)], ['department', 'Departamento', ctx.icon('building-2', 16)]], 'project')}</fieldset>
-      <fieldset><legend>Pieza inicial</legend>${options('type', [['document', 'Documento', ctx.icon('file-text', 16)], ['poster', 'Cartel', ctx.icon('image', 16)]], 'document')}</fieldset>
-      <fieldset><legend>Participantes</legend><div class="ag-people">${people.map((p) => member(ctx, p, { select: true, checked: p.id === ctx.M.currentUser || (p.key ?? p.id) === 'nico', fixed: p.id === ctx.M.currentUser })).join('')}</div></fieldset>
-      ${formActions('Crear sala', ctx.icon('plus', 15))}</form>`;
+    return `<form data-form="create" class="ag-form"><label class="ag-field"><span>${escape(tt('dialog.template'))}</span><select name="workspaceTemplate"><option value="">${escape(tt('dialog.custom'))}</option>${window.AgoraWorkspace.templates.map((item,i)=>`<option value="${i}">${escape(item[0])}</option>`).join('')}</select></label>${field('name', tt('dialog.roomName'), '', { required: false, focus: true, max: 80, placeholder: tt('dialog.roomNameHint') })}
+      ${field('description', tt('dialog.description'), '', { multi: true, max: 320, placeholder: tt('dialog.descriptionHint') })}
+      <fieldset><legend>${escape(tt('dialog.roomKind'))}</legend>${options('kind', [['project', tt('tag.project'), ctx.icon('layers', 16)], ['department', tt('tag.department'), ctx.icon('building-2', 16)]], 'project')}</fieldset>
+      <fieldset><legend>${escape(tt('dialog.piece'))}</legend>${options('type', [['document', tt('dialog.document'), ctx.icon('file-text', 16)], ['poster', tt('dialog.poster'), ctx.icon('image', 16)]], 'document')}</fieldset>
+      <fieldset><legend>${escape(tt('dialog.members.title'))}</legend><div class="ag-people">${people.map((p) => member(ctx, p, { select: true, checked: p.id === ctx.M.currentUser || (p.key ?? p.id) === 'nico', fixed: p.id === ctx.M.currentUser })).join('')}</div></fieldset>
+      ${formActions(tt('dialog.create.title'), ctx.icon('plus', 15))}</form>`;
   }
 
   function membersPanel(ctx) {
@@ -66,7 +67,7 @@
     const participants = Array.from(selected, (id) => ctx.M.people[id]).filter(Boolean);
     const remaining = Object.values(ctx.M.people).filter((person) => !selected.has(person.id));
     const directory = remaining.length
-      ? `<fieldset><legend>Invitar del directorio</legend><div class="ag-people">${remaining.map((person) => member(ctx, person, { select: true })).join('')}</div></fieldset>${formActions('Añadir a la sala', ctx.icon('user-plus', 15))}`
+      ? `<fieldset><legend>${escape(tt('dialog.invite'))}</legend><div class="ag-people">${remaining.map((person) => member(ctx, person, { select: true })).join('')}</div></fieldset>${formActions(tt('dialog.add'), ctx.icon('user-plus', 15))}`
       : `<p class="ag-footnote">Todas las personas y agentes del directorio forman parte de esta sala.</p>`;
     return `<form data-form="members" class="ag-form"><section class="ag-section"><h3>En esta sala <span>${participants.length}</span></h3><div class="ag-people">${participants.map((person) => member(ctx, person)).join('')}</div></section>${directory}</form>`;
   }
@@ -76,8 +77,8 @@
     const poster = art.type === 'poster';
     const extra = poster
       ? `<label class="ag-field" for="ag-color"><span>Color principal</span><div class="ag-color"><input type="color" id="ag-color" name="color" value="${/^#[\da-f]{6}$/i.test(art.color) ? escape(art.color) : '#3758ef'}"><output for="ag-color">${escape(/^#[\da-f]{6}$/i.test(art.color) ? art.color : '#3758ef')}</output></div></label>`
-      : field('points', 'Puntos del documento (uno por línea)', (art.points || []).join('\n'), { multi: true, rows: 5, max: 10000 });
-    return `<form data-form="edit" class="ag-form">${field('name', 'Nombre del entregable', art.name, { required: true, focus: true, max: 140 })}${field('headline', poster ? 'Titular del cartel' : 'Título del documento', art.headline, { required: true, max: 240 })}${field('subtitle', 'Subtítulo', art.subtitle, { multi: true, max: 1000 })}${extra}${formActions('Guardar versión', ctx.icon('check', 15))}</form>`;
+      : field('points', tt('dialog.points'), (art.points || []).join('\n'), { multi: true, rows: 5, max: 10000 });
+    return `<form data-form="edit" class="ag-form">${field('name', tt('dialog.deliverableName'), art.name, { required: true, focus: true, max: 140 })}${field('headline', poster ? tt('dialog.posterHeadline') : tt('dialog.headline'), art.headline, { required: true, max: 240 })}${field('subtitle', tt('dialog.subtitle'), art.subtitle, { multi: true, max: 1000 })}${extra}${formActions(tt('dialog.save'), ctx.icon('check', 15))}</form>`;
   }
 
   function searchPanel(ctx) {
@@ -106,14 +107,11 @@
 
   function aboutPanel(ctx) {
     const steps = [
-      ['layout-panel-left', 'Elige una sala', 'Los departamentos permanecen abiertos. Crea un proyecto para reunir a personas y especialistas en torno a una entrega.'],
-      ['messages-square', 'Trabaja en la conversación', 'Escribe al equipo o menciona a un agente con @. Puedes pedirle un cambio en el entregable de la sala.'],
-      ['history', 'Revisa la pieza y sus versiones', 'Abre la vista ampliada para ver el resultado o usa el editor para ajustar el contenido y guardar una versión.']
+      ['layout-panel-left', 'Entra a una sala o crea un proyecto', 'Los departamentos ya están abiertos. Si vas a trabajar una entrega puntual, crea una sala de proyecto para reunir al equipo y a los agentes especialistas en un mismo lugar.'],
+      ['messages-square', 'Pide y colabora en el chat', 'Escribe al equipo o menciona a un agente con @ para pedirle cambios directos sobre el entregable de la sala.'],
+      ['history', 'Revisa y versiona la pieza', 'Abre la vista ampliada para inspeccionar el resultado o usa el editor para hacer ajustes manuales y guardar una nueva versión.']
     ];
-    const footnote = ctx.live
-      ? 'Estás conectado al servidor de Ágora: los mensajes, las piezas y los archivos se guardan para todo el equipo y se actualizan en vivo. Desde la barra superior abrís el Soul, Meet, Workflows, Tools, Agentes y el Drive de cada sala.'
-      : 'Esta demo guarda los cambios en este navegador y simula las respuestas de los agentes. Las invitaciones añaden miembros al equipo local. Para trabajar en equipo, iniciá el servidor (npm run dev en server/) y abrí http://127.0.0.1:4300.';
-    return `<div class="ag-guide">${steps.map(([glyph, title, detail]) => `<section>${ctx.icon(glyph, 19)}<div><h3>${title}</h3><p>${detail}</p></div></section>`).join('')}<div class="ag-examples"><h3>Prueba en el chat</h3><p>En un cartel, «Cambiá el color a verde» o «Cambiá el titular a “Forma estudio”».</p><p>En un documento, «Agregá un punto: revisar el presupuesto».</p></div><p class="ag-footnote">${escape(footnote)}</p></div>`;
+    return `<div class="ag-guide">${steps.map(([glyph, title, detail]) => `<section>${ctx.icon(glyph, 19)}<div><h3>${title}</h3><p>${detail}</p></div></section>`).join('')}</div>`;
   }
 
   function loginPanel() {
@@ -138,7 +136,7 @@
     const controller = new AbortController();
     activeController = controller;
     const events = { signal: controller.signal };
-    const [heading, description] = configurations[mode];
+    const [heading, description] = configurations[mode].map((key) => key ? tt(key) : '');
     const title = mode === 'expand' ? ctx.room.artifact.name || heading : heading;
     const subtitle = ['members', 'expand'].includes(mode) ? ctx.room.name : description;
     const panels = { create: createPanel, members: membersPanel, search: searchPanel, edit: editPanel, about: aboutPanel, login: loginPanel, account: accountPanel, expand: (c) => `<div class="ag-preview">${c.poster(c.room.artifact)}</div>` };
@@ -148,7 +146,7 @@
     dialog.setAttribute('aria-labelledby', 'ag-heading');
     if (subtitle) dialog.setAttribute('aria-describedby', 'ag-subtitle');
     else dialog.removeAttribute('aria-describedby');
-    dialog.innerHTML = `<div class="ag-shell"><header class="ag-head"><div><h2 id="ag-heading">${escape(title)}</h2>${subtitle ? `<p id="ag-subtitle">${escape(subtitle)}</p>` : ''}</div>${mode === 'login' ? '' : `<button class="ag-close" type="button" data-action="close" aria-label="Cerrar">${ctx.icon('x', 19)}</button>`}</header><div class="ag-body">${panels[mode](ctx)}</div></div>`;
+    dialog.innerHTML = `<div class="ag-shell"><header class="ag-head"><div><h2 id="ag-heading">${escape(title)}</h2>${subtitle ? `<p id="ag-subtitle">${escape(subtitle)}</p>` : ''}</div>${mode === 'login' ? '' : `<button class="ag-close" type="button" data-action="close" aria-label="${escape(tt('dialog.close'))}">${ctx.icon('x', 19)}</button>`}</header><div class="ag-body">${panels[mode](ctx)}</div></div>`;
     if (mode === 'search') showResults(dialog, ctx, '');
     if (!dialog.open) dialog.showModal();
     const focus = dialog.querySelector('[autofocus]') || dialog.querySelector('.ag-close');
@@ -164,6 +162,22 @@
       if (quick) { const form = dialog.querySelector('form'); form.email.value = quick.dataset.login; form.password.value = ''; form.requestSubmit(); return; }
       const targetRoom = event.target.closest('[data-room]');
       if (targetRoom) { dialog.close(); ctx.onRoom(targetRoom.dataset.room); }
+    }, events);
+    dialog.addEventListener('change', (event) => {
+      if (event.target.name !== 'workspaceTemplate') return;
+      const form = event.target.form;
+      const template = window.AgoraWorkspace.templates[event.target.value];
+      form.elements.namedItem('name').value = template?.[0] || '';
+      form.elements.description.value = template?.[2] || '';
+      form.elements.kind.value = template?.[1] || 'project';
+      form.elements.type.value = 'document';
+      for (const box of form.querySelectorAll('[name="members"]:enabled')) {
+        const person = ctx.M.people[box.value];
+        const factorySlug = /^(tech-lead|fullstack|frontend|devops|qa|seguridad|automatizaciones|soporte-it)$/;
+        box.checked = template?.[3] === 'ai-factory'
+          ? person.type === 'agent' && (factorySlug.test(person.key || '') || /tech lead|fullstack|frontend|devops|^QA|seguridad|n8n|soporte IT|^tecnología$/i.test(person.role))
+          : (person.key ?? person.id) === 'nico';
+      }
     }, events);
     dialog.addEventListener('input', (event) => {
       if (event.target.id === 'ag-find') showResults(dialog, ctx, event.target.value);
@@ -186,9 +200,10 @@
           if (!str('email')) throw Error('Escribí tu correo.');
           await ctx.onLogin(str('email'), String(data.get('password') ?? ''));
         } else if (mode === 'create') {
-          if (!str('name')) throw Error('Escribí un nombre para la sala.');
+          const template = str('workspaceTemplate') === '' ? null : window.AgoraWorkspace.templates[Number(str('workspaceTemplate'))];
+          if (!str('name') && !template) throw Error('Escribí un nombre para la sala.');
           const roster = [...new Set([ctx.M.currentUser, ...selected])];
-          const room = await ctx.M.createRoom(ctx.state, { name: str('name'), description: str('description'), kind: str('kind'), members: roster, type: str('type') });
+          const room = await ctx.M.createRoom(ctx.state, { name: str('name') || template?.[0], description: str('description'), kind: str('kind'), members: roster, type: str('type'), brief: template?.[3] === 'ai-factory' ? window.AgoraWorkspace.factoryBrief : null });
           if (!room) throw Error('No se pudo crear la sala. Revisá el nombre.');
           dialog.close(); ctx.onRoom(room.id); ctx.toast('Sala creada');
         } else if (mode === 'members') {

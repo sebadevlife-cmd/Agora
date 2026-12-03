@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -16,6 +16,8 @@ import { AIFACTORY_ARTIFACT_TYPES } from "../src/packs/ai-factory/artifacts.ts";
 import { DEMO_FILES, MockGitHub } from "../src/packs/ai-factory/connectors/github.ts";
 import { LocalProcessSandbox, parseTap } from "../src/packs/ai-factory/sandbox/runner.ts";
 import { builtinScan } from "../src/packs/ai-factory/security/sast.ts";
+import { resolveMode } from "../src/packs/ai-factory/mode.ts";
+import { parseGhLogin } from "../src/packs/ai-factory/tools/github.ts";
 import { DEMO_FEATURE_INPUTS, seedAiFactory } from "../src/packs/ai-factory/seed.ts";
 import { diskSpaceMonitor, FACTORY_WORKFLOWS } from "../src/packs/ai-factory/workflows.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
@@ -70,6 +72,7 @@ describe("plantillas de la fábrica", () => {
       expect(template.systemPrompt).toMatch(/aprobación humana/);
       expect(template.systemPrompt).toMatch(/ADR/);
       expect((template.knowledge ?? []).length).toBeGreaterThanOrEqual(1);
+      expect(template.toolIds, agent.key).toEqual(expect.arrayContaining(["local.read_tree", "local.read_file", "github.read_file"]));
       for (const toolId of template.toolIds ?? []) expect(getTool(toolId), `${agent.key} → ${toolId}`).toBeDefined();
     }
   });
@@ -87,6 +90,83 @@ describe("plantillas de la fábrica", () => {
       }
     }
     expect(diskSpaceMonitor.schedule.cron).toBe("0 */6 * * *");
+  });
+
+  it("la lectura local queda presa en la raíz y no abre secretos", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agora-local-"));
+    try {
+      mkdirSync(join(dir, "src"));
+      writeFileSync(join(dir, "src", "app.ts"), "export const ok = 1;\n");
+      writeFileSync(join(dir, ".env"), "TOKEN=secreto\n");
+      mkdirSync(join(dir, "server", ".data"), { recursive: true });
+      writeFileSync(join(dir, "server", ".data", "pglite"), "db");
+      const ctx = { config: { localRoot: dir } } as never;
+      const tree = await getTool("local.read_tree")!.handler({}, ctx);
+      const listed = JSON.stringify((tree.data as { entries: unknown }).entries);
+      expect(listed).toContain("src/app.ts");
+      expect(listed).not.toContain(".env");
+      expect(listed).not.toContain(".data");
+      const file = await getTool("local.read_file")!.handler({ path: "src/app.ts" }, ctx);
+      expect((file.data as { content: string }).content).toContain("ok");
+      await expect(getTool("local.read_file")!.handler({ path: ".env" }, ctx)).rejects.toMatchObject({ code: "forbidden" });
+      await expect(getTool("local.read_file")!.handler({ path: "../package.json" }, ctx)).rejects.toBeTruthy();
+      await expect(getTool("local.read_file")!.handler({ path: "server/.data/pglite" }, ctx)).rejects.toMatchObject({ code: "forbidden" });
+      await expect(getTool("local.check")!.handler({ check: "typecheck" }, ctx)).rejects.toMatchObject({ code: "not_a_checkout" });
+      mkdirSync(join(dir, "server", "node_modules", "typescript", "bin"), { recursive: true });
+      writeFileSync(join(dir, "server", "package.json"), "{}\n");
+      writeFileSync(join(dir, "server", "node_modules", "typescript", "bin", "tsc"), "process.stdout.write(`db=${process.env.DATABASE_URL ?? \"\"}\\n`);\n");
+      const check = await getTool("local.check")!.handler({ check: "typecheck" }, ctx);
+      expect(check.summary).toBe("server/ typecheck: código 0.");
+      mkdirSync(join(dir, "server", "node_modules", "vitest"), { recursive: true });
+      writeFileSync(join(dir, "server", "node_modules", "vitest", "vitest.mjs"), "import { appendFileSync } from 'node:fs'; import { dirname, join } from 'node:path'; import { fileURLToPath } from 'node:url'; appendFileSync(join(dirname(fileURLToPath(import.meta.url)),'mark'),'x'); setTimeout(()=>process.exit(0),250);\n");
+      const [first, second] = await Promise.all([
+        getTool("local.check")!.handler({ check: "test" }, ctx),
+        getTool("local.check")!.handler({ check: "test" }, ctx)
+      ]);
+      expect(first.summary).toContain("código 0");
+      expect(second.summary).toContain("ya estaba en marcha");
+      expect(readFileSync(join(dir, "server", "node_modules", "vitest", "mark"), "utf8")).toBe("x");
+      expect((check.data as { output: string }).output).toContain("db=");
+      expect((check.data as { output: string }).output).not.toMatch(/postgres|mysql/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("una verificación colgada se suelta y la siguiente corre", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agora-check-"));
+    const previous = process.env.AGORA_CHECK_TIMEOUT_MS;
+    process.env.AGORA_CHECK_TIMEOUT_MS = "2000";
+    try {
+      mkdirSync(join(dir, "server", "node_modules", "vitest"), { recursive: true });
+      writeFileSync(join(dir, "server", "package.json"), "{}\n");
+      const bin = join(dir, "server", "node_modules", "vitest", "vitest.mjs");
+      writeFileSync(bin, "setInterval(() => {}, 1000);\n");
+      const ctx = { config: { localRoot: dir } } as never;
+      const stuck = await getTool("local.check")!.handler({ check: "test" }, ctx);
+      expect(stuck.summary).toContain("quedó libre");
+      writeFileSync(bin, "process.exit(0);\n");
+      const again = await getTool("local.check")!.handler({ check: "test" }, ctx);
+      expect(again.summary).toContain("código 0");
+    } finally {
+      if (previous === undefined) delete process.env.AGORA_CHECK_TIMEOUT_MS;
+      else process.env.AGORA_CHECK_TIMEOUT_MS = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("un token de GitHub no abre el remoto en una sala que no fijó el repo", async () => {
+    const secret = async () => "token-de-prueba";
+    expect(await resolveMode({ config: {}, secret } as never, "github.token")).toMatchObject({ mode: "mock", secret: null });
+    expect(await resolveMode({ config: { allowedRepos: ["estudio/agora"] }, secret } as never, "github.token")).toMatchObject({ mode: "live" });
+    expect(await resolveMode({ config: { mode: "mock", allowedRepos: ["estudio/agora"] }, secret } as never, "github.token")).toMatchObject({ mode: "mock", secret: null });
+    expect(await resolveMode({ config: {}, secret } as never, "n8n.api_key")).toMatchObject({ mode: "live" });
+    await expect(getTool("github.read_tree")!.handler({}, {
+      config: { needsConnection: true, allowedRepos: ["estudio/agora"], repo: "estudio/agora" }
+    } as never)).rejects.toMatchObject({ code: "github_not_connected" });
+    expect(parseGhLogin("First copy your one-time code: ABCD-EFGH\nhttps://github.com/login/device\n")).toEqual({
+      code: "ABCD-EFGH", url: "https://github.com/login/device"
+    });
   });
 
   it("cada tipo de pieza valida su contenido y calcula summaryMarkdown", () => {

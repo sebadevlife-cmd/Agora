@@ -17,7 +17,10 @@
 
   async function request(method, path, body, options = {}) {
     const headers = { accept: "application/json", ...(options.headers || {}) };
+    const timeoutMs = Number(options.timeoutMs) || 0;
     const init = { method, headers, credentials: "same-origin" };
+    if (timeoutMs > 0 && root.AbortSignal?.timeout) init.signal = root.AbortSignal.timeout(timeoutMs);
+    if (options.signal) init.signal = options.signal;
     if (body instanceof FormData) init.body = body;
     else if (body !== undefined || method === "POST" || method === "PUT") {
       headers["content-type"] = "application/json";
@@ -26,8 +29,9 @@
     let res;
     try {
       res = await fetch(path.startsWith("/") ? path : BASE + "/" + path, init);
-    } catch {
-      throw new ApiError(0, "network_error", "No pudimos conectar con el servidor de Ágora.");
+    } catch (error) {
+      const timedOut = error?.name === "TimeoutError" || error?.name === "AbortError";
+      throw new ApiError(0, timedOut ? "timeout" : "network_error", timedOut ? "La sala tardó demasiado en abrir." : "No pudimos conectar con el servidor de Ágora.");
     }
     if (res.status === 204) return null;
     const text = await res.text();
@@ -40,7 +44,7 @@
     return data;
   }
   const api = {
-    get: (path) => request("GET", BASE + path),
+    get: (path, options) => request("GET", BASE + path, undefined, options),
     post: (path, body, options) => request("POST", BASE + path, body, options),
     put: (path, body) => request("PUT", BASE + path, body),
     del: (path) => request("DELETE", BASE + path)
@@ -80,14 +84,16 @@
   const uid = () => root.crypto?.randomUUID ? root.crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2);
 
   const LIVE_EVENTS = [
-    "snapshot", "room.created", "room.archived", "room.member_added", "room.member_removed", "message.created",
+    "snapshot", "room.created", "room.archived", "room.deleted", "room.member_added", "room.member_removed", "message.created",
     "artifact.created", "artifact.revision_created", "soul.updated", "drive.file_added", "drive.file_removed",
     "meet.participant_joined", "meet.participant_left", "meet.started", "meet.finished", "meet.settings_updated",
     "meet.recording_changed", "meet.transcript_segment", "meet.agent_invited", "meet.agent_joined", "meet.agent_left",
     "meet.summary_ready", "meet.guest_link_created",
     "schedule.created", "schedule.updated", "schedule.deleted", "schedule.triggered",
     "agent.job_started", "agent.job_progress", "agent.job_finished", "agent.job_failed",
-    "workflow.run_started", "workflow.step_updated", "workflow.run_finished", "tool.approval_requested"
+    "workflow.run_started", "workflow.step_updated", "workflow.run_finished", "tool.approval_requested",
+    "room.pulse",
+    "desk.updated"
   ];
 
   /**
@@ -107,8 +113,10 @@
     });
     const state = { schemaVersion: 1, revision: 0, rooms: [] };
     const streams = new Map();
+    const opening = new Map();
     let space = null;
     let connection = "connecting";
+    let visibleId = null;
 
     function addPerson(p) {
       if (!p || !p.id) return;
@@ -119,7 +127,7 @@
     function blankRoom(dto) {
       return {
         id: dto.id, slug: dto.slug, name: dto.name, kind: dto.kind, icon: dto.icon || "folder", description: dto.description || "",
-        myRole: dto.myRole, archivedAt: dto.archivedAt, members: [], messages: [], versions: [], artifact: null, artifactMeta: null,
+        myRole: dto.myRole, useCount: Number(dto.useCount) || 0, archivedAt: dto.archivedAt, members: [], messages: [], versions: [], artifact: null, artifactMeta: null,
         drive: { files: [] }, soul: null, meet: { participants: [] }, loaded: false, cursor: null, extra: {}
       };
     }
@@ -142,6 +150,20 @@
       return { id: revision.id, label: revision.label, time: clock(new Date(revision.createdAt)), createdAt: revision.createdAt, author: revision.author.id, note: revision.note, artifact: artifactView(meta, revision.content) };
     }
 
+    function rememberPiece(meta, revision) {
+      return {
+        id: meta.id, type: meta.type, title: meta.title,
+        label: revision?.label || "", note: revision?.note || "",
+        artifact: artifactView(meta, revision?.content)
+      };
+    }
+    function upsertPiece(room, meta, revision) {
+      const piece = rememberPiece(meta, revision);
+      room.pieces = room.pieces || [];
+      const index = room.pieces.findIndex((item) => item.id === piece.id);
+      if (index >= 0) room.pieces[index] = piece;
+      else room.pieces.push(piece);
+    }
     function setArtifact(room, meta, revisions) {
       room.artifactMeta = meta;
       const current = meta.currentRevision || revisions[0];
@@ -162,17 +184,24 @@
       room.meet = snapshot.meet || { participants: [] };
       const known = new Set(["cursor", "room", "members", "messages", "messagesCursor", "artifacts", "soul", "drive", "meet", "reason"]);
       room.extra = Object.fromEntries(Object.entries(snapshot).filter(([key]) => !known.has(key)));
+      room.pieces = (snapshot.artifacts || []).map((meta) => rememberPiece(meta, meta.currentRevision));
       const artifacts = snapshot.artifacts || [];
       const main = artifacts.find((a) => a.id === room.artifactMeta?.id) || artifacts[0];
       if (main) {
-        let revisions = [];
-        try { revisions = (await api.get(`/rooms/${room.id}/artifacts/${main.id}/revisions?limit=50`)).revisions; } catch {}
-        setArtifact(room, main, revisions);
+        const current = main.currentRevision ? [main.currentRevision] : [];
+        if (current.length) setArtifact(room, main, current);
+        const artifactId = main.id;
+        void api.get(`/rooms/${room.id}/artifacts/${artifactId}/revisions?limit=50`, { timeoutMs: 12000 }).then((page) => {
+          if (room.artifactMeta?.id !== artifactId) return;
+          setArtifact(room, main, page.revisions || current);
+          changed(room.id, { type: "revisions" });
+        }).catch(() => {});
       } else {
         room.artifact = null; room.artifactMeta = null; room.versions = [];
       }
       room.cursor = snapshot.cursor;
       room.loaded = true;
+      room.openError = "";
     }
 
     function changed(roomId, event) {
@@ -184,6 +213,10 @@
       const payload = event.payload || {};
       switch (type) {
         case "message.created": {
+          if (payload.desk) {
+            room.extra = room.extra || {};
+            room.extra.desk = payload.desk;
+          }
           const message = toMessage(payload.message);
           if (room.messages.some((m) => m.id === message.id)) return;
           const pending = room.messages.findIndex((m) => m.pending && m.author === message.author && m.text === message.text);
@@ -192,11 +225,13 @@
           break;
         }
         case "artifact.created":
+          upsertPiece(room, payload.artifact, payload.artifact.currentRevision);
           if (!room.artifactMeta) setArtifact(room, payload.artifact, []);
           break;
         case "artifact.revision_created": {
-          if (room.artifactMeta && payload.artifact.id !== room.artifactMeta.id) return;
           const meta = { ...payload.artifact, currentRevision: payload.revision };
+          upsertPiece(room, meta, payload.revision);
+          if (room.artifactMeta && payload.artifact.id !== room.artifactMeta.id) break;
           room.artifactMeta = meta;
           room.artifact = artifactView(meta, payload.revision.content);
           if (!room.versions.some((v) => v.id === payload.revision.id)) room.versions.unshift(toVersion(meta, payload.revision));
@@ -215,6 +250,10 @@
           break;
         case "room.archived":
           room.archivedAt = payload.room?.archivedAt || new Date().toISOString();
+          break;
+        case "room.deleted":
+          disconnect(room.id);
+          state.rooms = state.rooms.filter((item) => item.id !== room.id);
           break;
         case "soul.updated":
           room.soul = payload.soul;
@@ -240,6 +279,14 @@
         case "meet.finished":
           room.meet.participants = [];
           room.meet.session = null;
+          break;
+        case "room.pulse":
+          room.extra = room.extra || {};
+          room.extra.pulse = { state: payload.state || "idle", at: payload.at || null, agentAt: payload.agentAt || null };
+          break;
+        case "desk.updated":
+          room.extra = room.extra || {};
+          if (payload.desk) room.extra.desk = payload.desk;
           break;
       }
     }
@@ -285,15 +332,36 @@
       return state;
     }
 
+    async function fetchSnapshot(roomId) {
+      const path = `/rooms/${roomId}/snapshot`;
+      try {
+        return await api.get(path, { timeoutMs: 12000 });
+      } catch (error) {
+        if (error.code !== "network_error" && error.code !== "timeout") throw error;
+        return await api.get(path, { timeoutMs: 12000 });
+      }
+    }
+
+    function ensureLoaded(room) {
+      const pending = opening.get(room.id);
+      if (pending) return pending;
+      const next = (async () => {
+        const { snapshot } = await fetchSnapshot(room.id);
+        await applySnapshot(room, snapshot);
+      })();
+      opening.set(room.id, next);
+      next.finally(() => { if (opening.get(room.id) === next) opening.delete(room.id); });
+      return next;
+    }
+
     /** Carga la instantánea de la sala y deja un solo stream SSE abierto (el de la sala visible). */
     async function openRoom(roomId) {
       const room = getRoom(state, roomId);
       if (!room) return null;
+      visibleId = roomId;
       for (const id of [...streams.keys()]) if (id !== roomId) disconnect(id);
-      if (!room.loaded) {
-        const { snapshot } = await api.get(`/rooms/${roomId}/snapshot`);
-        await applySnapshot(room, snapshot);
-      }
+      if (!room.loaded) await ensureLoaded(room);
+      if (visibleId !== roomId) return room;
       connect(room);
       return room;
     }
@@ -330,7 +398,7 @@
       const description = String(options.description || "").trim();
       const content = options.type === "poster"
         ? { name: "Cartel de " + name, headline: name, subtitle: description, color: palette.azul, points: [] }
-        : { name: "Documento de trabajo", headline: name, subtitle: description, points: [], color: palette.azul };
+        : { name: "Documento de trabajo", headline: name, subtitle: description, points: [], color: palette.azul, ...options.brief };
       await api.post(`/rooms/${dto.id}/artifacts`, { type: options.type === "poster" ? "poster" : "document", title: content.name, content, note: "Creación de la pieza" });
       const room = blankRoom(dto);
       state.rooms.push(room);
@@ -355,8 +423,11 @@
       if (!room?.artifactMeta) throw new Error("La sala todavía no tiene una pieza para editar.");
       const next = { ...room.artifact };
       delete next.type;
-      for (const field of ["name", "headline", "subtitle", "color"]) if (typeof patch[field] === "string") next[field] = patch[field];
-      if (Array.isArray(patch.points)) next.points = patch.points;
+      for (const [key, value] of Object.entries(patch || {})) {
+        if (key === "type") continue;
+        if (typeof value === "string") next[key] = value;
+        else if (Array.isArray(value) && value.every((item) => typeof item === "string")) next[key] = value;
+      }
       const before = { ...room.artifact }; delete before.type;
       if (JSON.stringify(next) === JSON.stringify(before)) return null;
       try {

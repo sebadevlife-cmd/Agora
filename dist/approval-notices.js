@@ -2,6 +2,7 @@
   let api, toast, trigger, dialog, banner, items = [], currentRefresh, serviceWorker;
   let seen, deciding = false;
   const dismissed = new Set();
+  const tx = (key) => window.AgoraI18n?.text(key) || key;
   const key = item => item.runId + ':' + item.stepId;
   function element(parent, tag, text, className) {
     const node = document.createElement(tag);
@@ -69,14 +70,24 @@
       await refresh();
     }
   }
+  function review(item) {
+    if (dialog.open) dialog.close();
+    document.dispatchEvent(new CustomEvent('agora-open-decision', { detail: {
+      roomId: item.roomId,
+      title: item.title,
+      message: item.message,
+      at: item.startedAt
+    }}));
+  }
   function actionsFor(parent, item) {
+    const actions = element(parent, 'div', '', 'ag-actions');
+    button(actions, tx('approval.review'), () => review(item));
     if (!item.canDecide) {
-      element(parent, 'small', 'Pendiente de una persona autorizada en esta sala.');
+      element(parent, 'small', tx('approval.waiting'));
       return;
     }
-    const actions = element(parent, 'div', '', 'ag-actions');
-    button(actions, 'Denegar', () => decide(item, 'reject')).disabled = deciding;
-    button(actions, 'Aprobar', () => decide(item, 'approve'), true).disabled = deciding;
+    button(actions, tx('approval.deny'), () => decide(item, 'reject')).disabled = deciding;
+    button(actions, tx('approval.approve'), () => decide(item, 'approve'), true).disabled = deciding;
   }
   function decisionDetails(parent, item) {
     element(parent, 'small', item.roomName + ' · ' + item.workflowName);
@@ -84,12 +95,12 @@
     if (item.message) element(parent, 'p', item.message);
     if (Object.keys(item.inputs).length) {
       const details = element(parent, 'details', '');
-      element(details, 'summary', 'Datos para la decisión');
+      element(details, 'summary', tx('approval.data'));
       element(details, 'pre', JSON.stringify(item.inputs, null, 2));
     }
   }
   function render() {
-    trigger.textContent = items.length ? 'Aprobaciones (' + items.length + ')' : 'Aprobaciones';
+    trigger.textContent = items.length ? tx('approval.title') + ' (' + items.length + ')' : tx('approval.title');
     trigger.classList.toggle('has-decisions', items.length > 0);
     const newest = items.findLast(item => !dismissed.has(key(item)));
     banner.replaceChildren();
@@ -97,12 +108,12 @@
     if (!banner.hidden) {
       decisionDetails(banner, newest);
       actionsFor(banner, newest);
-      button(banner, 'Ocultar aviso', () => { dismissed.add(key(newest)); render(); });
+      button(banner, tx('approval.hide'), () => { dismissed.add(key(newest)); render(); });
     }
     if (!dialog.open) return;
     const body = dialog.querySelector('.approval-list');
     body.replaceChildren();
-    if (!items.length) element(body, 'p', 'No hay decisiones pendientes.');
+    if (!items.length) element(body, 'p', tx('approval.empty'));
     for (const item of items) {
       const card = element(body, 'article', '', 'sf-card approval-card');
       decisionDetails(card, item);
@@ -111,7 +122,7 @@
     const settings = dialog.querySelector('.approval-settings');
     settings.replaceChildren();
     if (globalThis.Notification?.permission === 'default' && window.isSecureContext) {
-      button(settings, 'Activar avisos en segundo plano', enableNative);
+      button(settings, tx('approval.notify'), enableNative);
     }
   }
   function refresh() {
@@ -134,15 +145,16 @@
     toast = showToast;
     dialog = element(document.body, 'dialog', '', 'ag-dialog approval-dialog');
     dialog.setAttribute('aria-labelledby', 'approval-heading');
-    dialog.innerHTML = '<div class="ag-shell"><header class="ag-head"><h2 id="approval-heading">Aprobaciones</h2></header><div class="approval-list"></div><div class="approval-settings"></div></div>';
-    const close = button(dialog.querySelector('header'), 'Cerrar', () => dialog.close());
-    close.setAttribute('aria-label', 'Cerrar aprobaciones');
+    dialog.innerHTML = '<div class="ag-shell"><header class="ag-head"><h2 id="approval-heading"></h2></header><div class="approval-list"></div><div class="approval-settings"></div></div>';
+    dialog.querySelector('#approval-heading').textContent = tx('approval.title');
+    const close = button(dialog.querySelector('header'), tx('approval.close'), () => dialog.close());
+    close.setAttribute('aria-label', tx('approval.closeLabel'));
     dialog.addEventListener('close', () => { render(); trigger.focus(); });
     banner = element(document.body, 'aside', '', 'approval-banner');
     banner.hidden = true;
-    banner.setAttribute('aria-label', 'Decisión pendiente');
+    banner.setAttribute('aria-label', tx('approval.banner'));
     const header = document.querySelector('.compact-room');
-    trigger = button(header, 'Aprobaciones', open);
+    trigger = button(header, tx('approval.title'), open);
     trigger.classList.add('approval-trigger');
     trigger.setAttribute('aria-haspopup', 'dialog');
     header.insertBefore(trigger, header.querySelector('#mode-pill'));
@@ -157,5 +169,12 @@
     document.addEventListener('visibilitychange', refresh);
     setInterval(refresh, 12_000);
   }
-  window.AgoraApprovals = { init, refresh };
+  function paint() {
+    if (!trigger) return;
+    const heading = dialog?.querySelector('#approval-heading');
+    if (heading) heading.textContent = tx('approval.title');
+    banner?.setAttribute('aria-label', tx('approval.banner'));
+    render();
+  }
+  window.AgoraApprovals = { init, refresh, paint };
 })();

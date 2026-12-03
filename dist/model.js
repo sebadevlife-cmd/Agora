@@ -161,7 +161,7 @@
     const description = normalizeText(options.description).slice(0, 500);
     const artifact = options.type === "poster" ? {
       ...posterPiece(), name: "Cartel de " + name, headline: name, subtitle: description
-    } : documentPiece("Documento de trabajo", name, description, []);
+    } : { ...documentPiece("Documento de trabajo", name, description, []), ...structuredClone(options.brief) };
     const room = {
       id: uid(), name, kind: options.kind === "department" ? "department" : "project", icon: "folder",
       description, members, artifact, messages: [],
@@ -188,12 +188,11 @@
   function applyEdit(room, patch, note, author) {
     if (!patch || typeof patch !== "object") return null;
     const next = { ...room.artifact };
-    for (const field of ["name", "headline", "subtitle"]) {
-      if (typeof patch[field] === "string") {
-        const limits = { name: 140, headline: 240, subtitle: 1000 };
-        const value = patch[field].trim().slice(0, limits[field]);
-        if (value || field === "subtitle") next[field] = value;
-      }
+    const limits = { name: 140, headline: 240, subtitle: 1000 };
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === "type" || key === "points" || key === "color" || typeof value !== "string") continue;
+      const trimmed = value.trim().slice(0, limits[key] || 4000);
+      if (trimmed || key === "subtitle") next[key] = trimmed;
     }
     if (validColor(patch.color)) next.color = patch.color;
     if (Array.isArray(patch.points)) {

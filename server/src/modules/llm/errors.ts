@@ -90,8 +90,15 @@ export function classifyHttpError(status: number, body: unknown, headers: Header
   const text = `${code} ${message}`;
   const detail = scrub(message).replace(/\s+/g, " ").slice(0, 200);
   const base = { providerStatus: status, provider };
-  if (status === 402 || ([403, 429].includes(status) && /insufficient[_ ](?:quota|balance|credits)|credit balance is too low|余额不足|可用资源包/i.test(text))) {
-    return new LlmError("provider_quota", "", base);
+  // Gemini responde 429 RESOURCE_EXHAUSTED ("exceeded your current quota") también para el
+  // límite por minuto. Si indica cuándo reintentar y no es la cuota diaria, es rate limit.
+  if (status === 429) {
+    const retryAfterMs = parseRetryAfter(headers, body);
+    const daily = /per.?day|daily/i.test(typeof body === "string" ? body : JSON.stringify(body ?? ""));
+    if (retryAfterMs !== undefined && retryAfterMs <= 120_000 && !daily) return new LlmError("rate_limit", detail, { ...base, retryAfterMs });
+  }
+  if (status === 402 || ([403, 429].includes(status) && /insufficient[_ ](?:quota|balance|credits)|credit balance is too low|no credits remaining|exceeded your current quota|check your plan and billing|resource has been exhausted|余额不足|可用资源包/i.test(text))) {
+    return new LlmError("provider_quota", detail, base);
   }
   if (status === 401 || status === 403) return new LlmError(FILTER.test(text) ? "content_filter" : "auth", detail, base);
   if (status === 429) return new LlmError("rate_limit", detail, { ...base, retryAfterMs: parseRetryAfter(headers, body) });

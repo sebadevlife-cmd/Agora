@@ -118,6 +118,33 @@ async function writeSoul(q: Queryable, actor: Actor, roomId: string | null, curr
   return row;
 }
 
+/**
+ * Suma una regla confirmada por una persona al Soul de la sala.
+ * Si la sala heredaba el Soul de la organización, deja una copia propia.
+ */
+export async function learnDecisionRule(q: Queryable, actor: Actor, roomId: string, rule: string): Promise<boolean> {
+  const text = rule.trim().replace(/\s+/g, " ").slice(0, 500);
+  if (text.length < 8) return false;
+  assertHumanEditor(actor);
+  const { room } = await requireRoomAccess(q, actor, roomId, "write");
+  const current = await repo.findRoomSoul(q, room.id, true);
+  const effective = await effectiveSoul(q, actor.orgId, room.id);
+  const fields = soulFieldsSchema.parse(effective.fields);
+  const folded = text.toLocaleLowerCase("es");
+  if (fields.decisionRules.some((item) => item.toLocaleLowerCase("es") === folded)) return false;
+  if (fields.decisionRules.length >= 30) fields.decisionRules.shift();
+  fields.decisionRules.push(text);
+  await writeSoul(q, actor, room.id, current, {
+    baseVersion: current?.version ?? 0,
+    markdown: effective.markdown,
+    fields,
+    note: "Aprendizaje confirmado en la conversación"
+  }, () => effectiveSoul(q, actor.orgId, room.id));
+  const soul = await effectiveSoul(q, actor.orgId, room.id);
+  await emit(q, { orgId: actor.orgId, roomId: room.id, type: SoulEvents.updated, payload: { soul }, actor: actor.principal });
+  return true;
+}
+
 /** Guarda el Soul propio de la sala (crea la sobrescritura si heredaba). */
 export async function saveSoul(db: Db, actor: Actor, roomId: string, input: SaveSoulInput): Promise<SoulDto> {
   assertHumanEditor(actor);

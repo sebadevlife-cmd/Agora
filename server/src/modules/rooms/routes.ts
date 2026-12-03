@@ -44,6 +44,16 @@ export async function roomRoutes(api: FastifyInstance, { db }: ModuleContext) {
     return { room: await service.getRoom(db, actorOf(request), roomId) };
   });
 
+  api.get("/org/rooms", async (request) => {
+    return { rooms: await service.listOrgRooms(db, actorOf(request)) };
+  });
+
+  api.delete("/rooms/:roomId", async (request, reply) => {
+    const { roomId } = roomParams.parse(request.params);
+    await service.deleteRoom(db, actorOf(request), roomId);
+    return reply.status(204).send();
+  });
+
   api.post("/rooms/:roomId/archive", async (request) => {
     const { roomId } = roomParams.parse(request.params);
     return { room: await service.archiveRoom(db, actorOf(request), roomId) };

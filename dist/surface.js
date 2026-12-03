@@ -4,21 +4,24 @@
   // Menú por sala de la barra superior y sus paneles. En modo offline cada panel explica
   // qué necesita; contra la API consume soul/drive/meet y el contrato del runtime.
   const items = [
-    ['soul', 'Soul', 'heart', 'Manifiesto y forma de trabajar de la sala'],
-    ['meet', 'Meet', 'video', 'Reunión permanente de la sala'],
-    ['workflows', 'Workflows', 'workflow', 'Secuencias de tareas de la sala'],
-    ['tools', 'Tools', 'wrench', 'Capacidades integradas de los agentes'],
-    ['agents', 'Agents', 'bot', 'Prompt y conocimiento de los agentes'],
-    ['drive', 'Drive', 'hard-drive', 'Archivos de la sala'],
-    ['workspace', 'Proyecto', 'folder', 'Tareas, acuerdos, especialistas y entregables']
+    ['soul', 'nav.soul', 'heart', 'nav.soul.detail'],
+    ['meet', 'nav.meet', 'video', 'nav.meet.detail'],
+    ['workflows', 'nav.workflows', 'workflow', 'nav.workflows.detail'],
+    ['tools', 'nav.tools', 'wrench', 'nav.tools.detail'],
+    ['agents', 'nav.agents', 'bot', 'nav.agents.detail'],
+    ['drive', 'nav.drive', 'hard-drive', 'nav.drive.detail'],
+    ['whatsapp', 'nav.whatsapp', 'messages-square', 'nav.whatsapp.detail'],
+    ['ghl', 'GHL', 'users', 'Contactos comerciales'],
+    ['workspace', 'nav.project', 'folder', 'nav.project.detail']
   ];
+  const tx = (key) => window.AgoraI18n?.text(key) || key;
   const titles = Object.fromEntries(items.map(([id, label, glyph, detail]) => [id, { label, glyph, detail }]));
-  const riskLabels = { read: 'Lectura', write: 'Escritura', external: 'Externa', publish: 'Publicación' };
+  const riskLabels = { read: 'risk.read', write: 'risk.write', external: 'risk.external', publish: 'risk.publish' };
   const riskHelp = {
-    read: 'Consulta información sin cambiar nada.',
-    write: 'Crea o modifica contenido dentro de Ágora.',
-    external: 'Habla con servicios fuera de Ágora.',
-    publish: 'Publica o envía algo hacia afuera, en nombre del equipo.'
+    read: 'risk.read.help',
+    write: 'risk.write.help',
+    external: 'risk.external.help',
+    publish: 'risk.publish.help'
   };
   const statusLabels = {
     pending: 'Pendiente', queued: 'En cola', running: 'En curso', in_progress: 'En curso', waiting: 'Esperando', waiting_approval: 'Espera aprobación',
@@ -30,6 +33,7 @@
   const needsDecision = (step) => step.status === 'waiting' && (step.type === 'human_approval' || (step.type === 'tool_call' && step.approvalId));
 
   let ctx = null;
+  let waWatch = 0;
   let drawer = null;
   let panel = null;
   let panelRoom = null;
@@ -52,9 +56,17 @@
 
   function renderMenu() {
     const nav = document.getElementById('room-menu');
-    nav.innerHTML = `<div class="rm-list">${items.map(([id, label, glyph, detail]) => `<button type="button" class="rm-item" data-act="surface" data-panel="${id}" aria-haspopup="dialog" aria-expanded="false" title="${esc(detail)}"><span class="rm-icon">${icon(glyph, 15)}</span><span class="rm-label">${esc(label)}</span></button>`).join('')}</div>
+    nav.innerHTML = `<div class="rm-list">${items.map(([id, label, glyph, detail]) => `<button type="button" class="rm-item" data-act="surface" data-panel="${id}" aria-haspopup="dialog" aria-expanded="false" title="${esc(tx(detail))}"><span class="rm-icon">${icon(glyph, 15)}</span><span class="rm-label">${esc(tx(label))}</span></button>`).join('')}</div>
       <button type="button" class="rm-toggle" data-act="room-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="room-menu-pop">${icon('menu', 15)}<span>Sala</span></button>
-      <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(label)}</strong><small>${esc(detail)}</small></span></button>`).join('')}</div>`;
+      <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(tx(label))}</strong><small>${esc(tx(detail))}</small></span></button>`).join('')}</div>${hintMarkup(tx('nav.tools'), [
+        ['Soul', 'El criterio de esta sala. Lo leen las personas y los agentes antes de trabajar'],
+        ['Meet', 'La reunión permanente. En escritorio queda en la columna del chat y la mesa sigue a la derecha'],
+        ['Workflows', 'Secuencias de tareas. Si un paso publica o manda algo afuera, espera un sí'],
+        ['Tools', 'Qué puede usar un agente en esta sala, y con qué riesgo'],
+        ['Agents', 'El prompt y el conocimiento de cada agente. Ahí se ajusta cómo trabaja'],
+        ['Drive', 'Los archivos de la sala. No es el archivo de la empresa entera'],
+        ['Proyecto', 'Tareas, acuerdos y el entregable. Abrilo cuando la sala es un proyecto']
+      ])}`;
     nav.addEventListener('click', (event) => {
       if (event.target.closest('.rm-toggle')) toggleMenu();
     });
@@ -104,11 +116,13 @@
     panelRoom = room().id;
     view = initialView;
     const { label, glyph } = titles[name];
+    const heading = tx(label);
     drawer.dataset.panel = name;
-    drawer.innerHTML = `<div class="sf-shell"><header class="sf-head"><span class="sf-head-icon">${icon(glyph, 18)}</span><div><h2 id="sf-heading" tabindex="-1">${esc(label)}</h2><p>${esc(room().name)}</p></div><button type="button" class="sf-close" data-sf="close" aria-label="Cerrar ${esc(label)}">${icon('x', 18)}</button></header><div class="sf-body" aria-busy="true"></div></div>`;
+    drawer.innerHTML = `<div class="sf-shell"><header class="sf-head"><span class="sf-head-icon">${icon(glyph, 18)}</span><div><h2 id="sf-heading" tabindex="-1">${esc(heading)}</h2><p>${esc(room().name)}</p></div><button type="button" class="sf-close" data-sf="close" aria-label="${esc(tx('dialog.close'))} ${esc(heading)}">${icon('x', 18)}</button></header><div class="sf-body" aria-busy="true"></div></div>`;
     if (!drawer.open) drawer.showModal();
     drawer.querySelector('#sf-heading').focus({ preventScroll: true });
     load();
+    armWhatsappWatch();
   }
 
   function close() {
@@ -116,6 +130,8 @@
   }
 
   function onClosed() {
+    clearInterval(waWatch);
+    waWatch = 0;
     document.querySelectorAll('.rm-item').forEach((button) => button.setAttribute('aria-expanded', 'false'));
     panel = null;
     view = {};
@@ -345,11 +361,89 @@
       <p class="sf-muted sf-small">El enlace vence (24 h por defecto) y sólo deja entrar a esta reunión, sin acceso a la sala.</p></section>`;
   }
 
+  const dockMedia = window.matchMedia('(min-width: 761px)');
+  const canDockMeet = () => dockMedia.matches;
+  let dockState = { provider: null, roomId: null, url: '' };
+
+  function jitsiEmbedUrl(joinUrl) {
+    const [base, hash = ''] = String(joinUrl).split('#');
+    const keep = hash.split('&').filter((part) => part.startsWith('userInfo.'));
+    const config = ['config.prejoinPageEnabled=false', 'config.prejoinConfig.enabled=false', 'config.disableDeepLinking=true', 'interfaceConfig.MOBILE_APP_PROMO=false'];
+    return `${base}#${[...config, ...keep].join('&')}`;
+  }
+
+  function showDock(title) {
+    const name = document.getElementById('meet-dock-title');
+    if (name) name.textContent = title || 'Reunión';
+    document.getElementById('app')?.classList.add('meet-live', 'meet-docked');
+  }
+
+  function holdDock() {
+    document.getElementById('app')?.classList.remove('meet-docked');
+  }
+
+  function resumeDock() {
+    if (!dockState.roomId) return;
+    showDock(room()?.name);
+    if (dockState.provider === 'livekit') window.AgoraCall?.mount(document.getElementById('meet-dock-frame'), dockState.roomId);
+  }
+
+  function openJitsiDock(url) {
+    const r = room();
+    const frame = document.getElementById('meet-dock-frame');
+    if (!r || !frame || !url || !canDockMeet()) return false;
+    const src = jitsiEmbedUrl(url);
+    let iframe = frame.querySelector('iframe');
+    if (!iframe || iframe.dataset.src !== src) {
+      iframe = document.createElement('iframe');
+      iframe.dataset.src = src;
+      iframe.title = `Reunión de ${r.name}`;
+      iframe.allow = 'camera; microphone; fullscreen; display-capture; autoplay; clipboard-write';
+      iframe.allowFullscreen = true;
+      iframe.src = src;
+      frame.replaceChildren(iframe);
+    }
+    dockState = { provider: 'jitsi', roomId: r.id, url };
+    showDock(r.name);
+    if (ctx.live) ctx.api.api.post(`/rooms/${r.id}/meet/join`, {}).catch(() => undefined);
+    close();
+    return true;
+  }
+
+  async function leaveDock(options = {}) {
+    const roomId = dockState.roomId || window.AgoraCall?.roomId || null;
+    const provider = dockState.provider || (window.AgoraCall?.state().connected ? 'livekit' : null);
+    dockState = { provider: null, roomId: null, url: '' };
+    document.getElementById('meet-dock-frame')?.replaceChildren();
+    document.getElementById('app')?.classList.remove('meet-docked', 'meet-live');
+    if (provider === 'livekit') await window.AgoraCall?.leave();
+    if (ctx?.live && roomId) ctx.api.api.post(`/rooms/${roomId}/meet/leave`, {}).catch(() => undefined);
+    if (!options.silent) ctx?.toast?.('Saliste de la reunión');
+  }
+
+  function wireMeetDock() {
+    document.getElementById('app')?.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-meet-dock]');
+      if (!button) return;
+      const action = button.dataset.meetDock;
+      if (action === 'chat') holdDock();
+      if (action === 'show') resumeDock();
+      if (action === 'external' && dockState.url) window.open(dockState.url.split('#')[0], '_blank', 'noopener');
+      if (action === 'leave') leaveDock();
+    });
+    for (const id of ['tab-chat', 'tab-files']) {
+      document.getElementById(id)?.addEventListener('click', () => {
+        if (document.getElementById('app')?.classList.contains('meet-docked')) holdDock();
+      });
+    }
+  }
+
   async function renderMeet(body, alive) {
     const r = room();
     if (!ctx.live) {
       const url = `https://meet.jit.si/agora-estudio-norte-${encodeURIComponent(r.slug || r.id)}`;
-      body.innerHTML = `${meetCard(r, 'jitsi', url.split('/').pop())}<div class="sf-actions"><a class="sf-btn sf-primary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('video', 15)}Unirse a la reunión</a></div>${notice('Presencia sin servidor', 'En la demo local abrís la sala de Jitsi, pero Ágora no sabe quién está adentro. ' + offlineText, 'circle-help')}`;
+      const here = canDockMeet();
+      body.innerHTML = `${meetCard(r, 'jitsi', url.split('/').pop())}<div class="sf-actions">${here ? `<button type="button" class="sf-btn sf-primary" data-sf="meet-join" data-url="${esc(url)}">${icon('video', 15)}Abrir la reunión acá</button>` : ''}<a class="sf-btn ${here ? 'sf-quiet' : 'sf-primary'}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('video', 15)}${here ? 'Abrir en otra pestaña' : 'Unirse a la reunión'}</a></div>${notice('Presencia sin servidor', 'En la demo local abrís la sala de Jitsi, pero Ágora no sabe quién está adentro. ' + offlineText, 'circle-help')}`;
       return;
     }
     const { meet } = await ctx.api.api.get(`/rooms/${r.id}/meet`);
@@ -357,8 +451,9 @@
     view.meet = meet;
     if (meet.provider !== 'livekit') {
       const joined = meet.participants.some((p) => p.person?.id === ctx.M.currentUser);
+      const here = canDockMeet();
       body.innerHTML = `${meetCard(r, meet.provider, meet.roomName)}
-        <div class="sf-actions"><a class="sf-btn sf-primary" href="${esc(meet.joinUrl)}" target="_blank" rel="noopener noreferrer" data-sf="meet-join">${icon('video', 15)}${joined ? 'Volver a la reunión' : 'Unirse a la reunión'}</a><button type="button" class="sf-btn" data-sf="meet-copy">${icon('link', 14)}Copiar enlace</button>${joined ? `<button type="button" class="sf-btn sf-quiet" data-sf="meet-leave">Salir</button>` : ''}</div>
+        <div class="sf-actions">${here ? `<button type="button" class="sf-btn sf-primary" data-sf="meet-join" data-url="${esc(meet.joinUrl)}">${icon('video', 15)}${joined ? 'Volver a la reunión acá' : 'Abrir la reunión acá'}</button>` : ''}<a class="sf-btn ${here ? 'sf-quiet' : 'sf-primary'}" href="${esc(meet.joinUrl)}" target="_blank" rel="noopener noreferrer">${icon('video', 15)}${here ? 'Abrir en otra pestaña' : (joined ? 'Volver a la reunión' : 'Unirse a la reunión')}</a><button type="button" class="sf-btn" data-sf="meet-copy">${icon('link', 14)}Copiar enlace</button>${joined ? `<button type="button" class="sf-btn sf-quiet" data-sf="meet-leave">Salir</button>` : ''}</div>
         <section class="sf-section" aria-live="polite"><h3>En la reunión <span class="sf-count">${meet.participants.length}</span></h3>${participantsList(meet.participants, meet.participantsSource)}</section>
         <p class="sf-muted sf-small">La reunión es permanente: el mismo enlace sirve siempre para esta sala. Para sumar agentes con voz, transcripción y minuta, configurá LiveKit en el servidor.</p>`;
       return;
@@ -382,7 +477,10 @@
       ${transcriptSection(meet)}
       ${guestSection(meet)}
       ${privacySection(meet)}`;
-    window.AgoraCall?.mount(body.querySelector('[data-mc="stage"]'), r.id);
+    const stageHost = document.getElementById('app')?.classList.contains('meet-docked')
+      ? document.getElementById('meet-dock-frame')
+      : body.querySelector('[data-mc="stage"]');
+    window.AgoraCall?.mount(stageHost, r.id);
     const list = body.querySelector('[data-mc="transcript"]');
     if (list) list.scrollTop = list.scrollHeight;
   }
@@ -409,12 +507,22 @@
       case 'mc-join': {
         const joined = await guarded(button, async () => {
           const { meet } = await ctx.api.api.post(`${base}/join`, {});
-          return call.join({ serverUrl: meet.serverUrl, token: meet.token, roomId: r.id });
+          const state = await call.join({ serverUrl: meet.serverUrl, token: meet.token, roomId: r.id });
+          return { state, joinUrl: meet.joinUrl };
         });
-        if (joined) { ctx.toast('Entraste a la reunión'); load(); }
+        if (joined) {
+          ctx.toast('Entraste a la reunión');
+          if (canDockMeet()) {
+            document.getElementById('meet-dock-frame')?.replaceChildren();
+            dockState = { provider: 'livekit', roomId: r.id, url: joined.joinUrl || view.meet?.joinUrl || '' };
+            showDock(r.name);
+            window.AgoraCall?.mount(document.getElementById('meet-dock-frame'), r.id);
+            close();
+          } else load();
+        }
         break;
       }
-      case 'mc-leave': await call.leave(); ctx.api.api.post(`${base}/leave`, {}).catch(() => undefined); load(); break;
+      case 'mc-leave': await leaveDock(); if (drawer.open) load(); break;
       case 'mc-mic': await guarded(button, () => call.toggleMic()); load(); break;
       case 'mc-cam': await guarded(button, () => call.toggleCam()); load(); break;
       case 'mc-scribe':
@@ -702,11 +810,11 @@
       groups.get(category).push(tool);
     }
     const editable = canEditRoom();
-    const approvalItem = (a) => `<li class="sf-tool"><div class="sf-tool-copy"><div><strong>${esc(a.toolName)}</strong> ${a.risk ? `<span class="sf-risk is-${esc(a.risk)}">${esc(riskLabels[a.risk] || a.risk)}</span>` : ''}</div><p>Lo pidió ${esc(person(a.requestedBy?.id).name)} · ${esc(fmtDate(a.createdAt))}</p></div>${editable ? `<div class="sf-actions"><button type="button" class="sf-btn sf-primary" data-sf="ap-approve" data-id="${esc(a.id)}">${icon('check', 14)}Aprobar</button><button type="button" class="sf-btn" data-sf="ap-reject" data-id="${esc(a.id)}">Rechazar</button></div>` : ''}</li>`;
+    const approvalItem = (a) => `<li class="sf-tool"><div class="sf-tool-copy"><div><strong>${esc(a.toolName)}</strong> ${a.risk ? `<span class="sf-risk is-${esc(a.risk)}">${esc(tx(riskLabels[a.risk] || a.risk))}</span>` : ''}</div><p>Lo pidió ${esc(person(a.requestedBy?.id).name)} · ${esc(fmtDate(a.createdAt))}</p></div>${editable ? `<div class="sf-actions"><button type="button" class="sf-btn sf-primary" data-sf="ap-approve" data-id="${esc(a.id)}">${icon('check', 14)}Aprobar</button><button type="button" class="sf-btn" data-sf="ap-reject" data-id="${esc(a.id)}">Rechazar</button></div>` : ''}</li>`;
     body.innerHTML = `<p class="sf-muted" data-focus>Lo que los agentes de la sala pueden hacer. Las herramientas de riesgo alto conviene que pidan aprobación.</p>
       ${approvals.length ? `<section class="sf-section" aria-live="polite"><h3>Esperan tu aprobación <span class="sf-count">${approvals.length}</span></h3><ul class="sf-tools">${approvals.map(approvalItem).join('')}</ul></section>` : ''}
-      <dl class="sf-legend">${Object.entries(riskLabels).map(([risk, label]) => `<div><dt><span class="sf-risk is-${risk}">${label}</span></dt><dd>${esc(riskHelp[risk])}</dd></div>`).join('')}</dl>
-      ${tools.length ? [...groups].map(([category, list]) => `<section class="sf-section"><h3>${esc(category)}</h3><ul class="sf-tools">${list.map((tool) => `<li class="sf-tool"><div class="sf-tool-copy"><div><strong>${esc(tool.name)}</strong> <span class="sf-risk is-${esc(tool.risk)}">${esc(riskLabels[tool.risk] || tool.risk)}</span></div>${tool.description ? `<p>${esc(tool.description)}</p>` : ''}</div><div class="sf-tool-toggles"><label class="sf-switch"><input type="checkbox" data-sf-change="tool-enabled" data-id="${esc(tool.id)}" ${tool.enabled ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>Activa</span></label><label class="sf-switch"><input type="checkbox" data-sf-change="tool-approval" data-id="${esc(tool.id)}" ${tool.requiresApproval ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>Pide aprobación</span></label></div></li>`).join('')}</ul></section>`).join('') : notice('Sin herramientas', 'Todavía no hay herramientas registradas para esta sala.', 'wrench')}`;
+      <dl class="sf-legend">${Object.entries(riskLabels).map(([risk, label]) => `<div><dt><span class="sf-risk is-${risk}">${esc(tx(label))}</span></dt><dd>${esc(tx(riskHelp[risk]))}</dd></div>`).join('')}</dl>
+      ${tools.length ? [...groups].map(([category, list]) => `<section class="sf-section"><h3>${esc(category)}</h3><ul class="sf-tools">${list.map((tool) => `<li class="sf-tool"><div class="sf-tool-copy"><div><strong>${esc(tool.name)}</strong> <span class="sf-risk is-${esc(tool.risk)}">${esc(tx(riskLabels[tool.risk] || tool.risk))}</span></div>${tool.description ? `<p>${esc(tool.description)}</p>` : ''}</div><div class="sf-tool-toggles"><label class="sf-switch"><input type="checkbox" data-sf-change="tool-enabled" data-id="${esc(tool.id)}" ${tool.enabled ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>Activa</span></label><label class="sf-switch"><input type="checkbox" data-sf-change="tool-approval" data-id="${esc(tool.id)}" ${tool.requiresApproval ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>Pide aprobación</span></label></div></li>`).join('')}</ul></section>`).join('') : notice('Sin herramientas', 'Todavía no hay herramientas registradas para esta sala.', 'wrench')}`;
   }
 
   async function changeTool(input) {
@@ -730,10 +838,10 @@
 
   const knowledgeRow = (item = {}, files = []) => {
     const kind = item.kind || 'text';
-    return `<div class="sf-knowledge" data-id="${esc(item.id || '')}"><div class="sf-knowledge-head"><input type="text" name="k-title" aria-label="Título del conocimiento" placeholder="Título" maxlength="200" value="${esc(item.title || '')}"><select name="k-kind" aria-label="Tipo"><option value="text"${kind === 'text' ? ' selected' : ''}>Texto</option><option value="url"${kind === 'url' ? ' selected' : ''}>Enlace</option><option value="file"${kind === 'file' ? ' selected' : ''}>Archivo del Drive</option></select><button type="button" class="sf-icon-btn" data-sf="k-remove" aria-label="Quitar conocimiento">${icon('x', 14)}</button></div>
-      <textarea name="k-content" rows="3" aria-label="Contenido" placeholder="Pegá el conocimiento" ${kind === 'text' ? '' : 'hidden'}>${esc(item.content || '')}</textarea>
-      <input type="url" name="k-url" aria-label="Enlace" placeholder="https://" value="${esc(item.url || '')}" ${kind === 'url' ? '' : 'hidden'}>
-      <select name="k-file" aria-label="Archivo del Drive" ${kind === 'file' ? '' : 'hidden'}><option value="">Elegí un archivo</option>${files.map((f) => `<option value="${esc(f.id)}"${f.id === item.fileId ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>`;
+    return `<div class="sf-knowledge" data-id="${esc(item.id || '')}"><div class="sf-knowledge-head"><input type="text" name="k-title" aria-label="${esc(tx('agent.form.knowledgeTitle'))}" placeholder="${esc(tx('agent.form.title'))}" maxlength="200" value="${esc(item.title || '')}"><select name="k-kind" aria-label="${esc(tx('agent.form.kind'))}"><option value="text"${kind === 'text' ? ' selected' : ''}>${esc(tx('agent.form.text'))}</option><option value="url"${kind === 'url' ? ' selected' : ''}>${esc(tx('agent.form.link'))}</option><option value="file"${kind === 'file' ? ' selected' : ''}>${esc(tx('agent.form.driveFile'))}</option></select><button type="button" class="sf-icon-btn" data-sf="k-remove" aria-label="${esc(tx('agent.form.remove'))}">${icon('x', 14)}</button></div>
+      <textarea name="k-content" rows="3" aria-label="${esc(tx('agent.form.content'))}" placeholder="${esc(tx('agent.form.contentHint'))}" ${kind === 'text' ? '' : 'hidden'}>${esc(item.content || '')}</textarea>
+      <input type="url" name="k-url" aria-label="${esc(tx('agent.form.link'))}" placeholder="https://" value="${esc(item.url || '')}" ${kind === 'url' ? '' : 'hidden'}>
+      <select name="k-file" aria-label="${esc(tx('agent.form.driveFile'))}" ${kind === 'file' ? '' : 'hidden'}><option value="">${esc(tx('agent.form.chooseFile'))}</option>${files.map((f) => `<option value="${esc(f.id)}"${f.id === item.fileId ? ' selected' : ''}>${esc(f.name)}</option>`).join('')}</select></div>`;
   };
 
   function agentsFromRoom() {
@@ -760,16 +868,16 @@
       const toolIds = new Set(config.toolIds || []);
       const editable = canEditRoom();
       const roomModel = configRes.sources?.model === 'room' ? config.model : '';
-      body.innerHTML = `<button type="button" class="sf-back" data-sf="ag-back">${icon('chevron-left', 14)}Agentes de la sala</button>
+      body.innerHTML = `<button type="button" class="sf-back" data-sf="ag-back">${icon('chevron-left', 14)}${esc(tx('agent.form.back'))}</button>
         <form class="sf-form" data-sf-form="agent"><div class="sf-card sf-agent-card">${ctx.avatar(view.agentId, 40)}<div><h3 data-focus>${esc(agent.name)}</h3><p>${esc(agent.role || '')}</p></div></div>
-        <label class="sf-field"><span>Prompt de sistema</span><textarea name="systemPrompt" rows="10" ${editable ? '' : 'readonly'}>${esc(config.systemPrompt || '')}</textarea></label>
-        <div class="sf-grid-2"><label class="sf-field"><span>Modelo preferido de la sala <small>opcional</small></span><input type="text" name="model" maxlength="120" value="${esc(roomModel)}" placeholder="Heredar el ruteo del agente" ${editable ? '' : 'readonly'}></label>
-        <label class="sf-field"><span>Temperatura <output>${esc(config.temperature ?? 0.7)}</output></span><input type="range" name="temperature" min="0" max="2" step="0.1" value="${esc(config.temperature ?? 0.7)}" ${editable ? '' : 'disabled'}></label></div>
-        <fieldset class="sf-field"><legend>Conocimiento especializado</legend><div class="sf-knowledge-list">${(config.knowledge || []).map((item) => knowledgeRow(item, view.files)).join('') || ''}</div>${editable ? `<button type="button" class="sf-btn sf-quiet" data-sf="k-add">${icon('plus', 14)}Agregar conocimiento</button>` : ''}</fieldset>
-        <fieldset class="sf-field"><legend>Herramientas</legend>${tools.length ? `<div class="sf-checks">${tools.map((tool) => `<label class="sf-check"><input type="checkbox" name="toolIds" value="${esc(tool.id)}" ${toolIds.has(tool.id) ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>${esc(tool.name)} <span class="sf-risk is-${esc(tool.risk)}">${esc(riskLabels[tool.risk] || tool.risk)}</span></span></label>`).join('')}</div>` : `<p class="sf-muted">${[...toolIds].length ? esc([...toolIds].join(', ')) : 'Sin herramientas asignadas.'}</p>`}</fieldset>
-        <label class="sf-field"><span>Preferencias que recuerda <small>una por línea</small></span><textarea name="preferences" rows="3" ${editable ? '' : 'readonly'}>${esc((config.memory?.preferences || []).join('\n'))}</textarea></label>
+        <label class="sf-field"><span>${esc(tx('agent.form.prompt'))}</span><textarea name="systemPrompt" rows="10" ${editable ? '' : 'readonly'}>${esc(config.systemPrompt || '')}</textarea></label>
+        <div class="sf-grid-2"><label class="sf-field"><span>${esc(tx('agent.form.model'))} <small>${esc(tx('agent.form.optional'))}</small></span><input type="text" name="model" maxlength="120" value="${esc(roomModel)}" placeholder="${esc(tx('agent.form.modelHint'))}" ${editable ? '' : 'readonly'}></label>
+        <label class="sf-field"><span>${esc(tx('agent.form.temperature'))} <output>${esc(config.temperature ?? 0.7)}</output></span><input type="range" name="temperature" min="0" max="2" step="0.1" value="${esc(config.temperature ?? 0.7)}" ${editable ? '' : 'disabled'}></label></div>
+        <fieldset class="sf-field"><legend>${esc(tx('agent.form.knowledge'))}</legend><div class="sf-knowledge-list">${(config.knowledge || []).map((item) => knowledgeRow(item, view.files)).join('') || ''}</div>${editable ? `<button type="button" class="sf-btn sf-quiet" data-sf="k-add">${icon('plus', 14)}${esc(tx('agent.form.addKnowledge'))}</button>` : ''}</fieldset>
+        <fieldset class="sf-field"><legend>${esc(tx('agent.form.tools'))}</legend>${tools.length ? `<div class="sf-checks">${tools.map((tool) => `<label class="sf-check"><input type="checkbox" name="toolIds" value="${esc(tool.id)}" ${toolIds.has(tool.id) ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>${esc(tool.name)} <span class="sf-risk is-${esc(tool.risk)}">${esc(tx(riskLabels[tool.risk] || tool.risk))}</span></span></label>`).join('')}</div>` : `<p class="sf-muted">${[...toolIds].length ? esc([...toolIds].join(', ')) : esc(tx('agent.form.noTools'))}</p>`}</fieldset>
+        <label class="sf-field"><span>${esc(tx('agent.form.memory'))} <small>${esc(tx('agent.form.memoryHint'))}</small></span><textarea name="preferences" rows="3" ${editable ? '' : 'readonly'}>${esc((config.memory?.preferences || []).join('\n'))}</textarea></label>
         <p class="sf-error" role="alert" hidden></p>
-        ${editable ? `<div class="sf-actions sf-sticky"><button type="submit" class="sf-btn sf-primary">${icon('check', 14)}Guardar configuración</button></div>` : ''}</form>`;
+        ${editable ? `<div class="sf-actions sf-sticky"><button type="submit" class="sf-btn sf-primary">${icon('check', 14)}${esc(tx('agent.form.save'))}</button></div>` : ''}</form>`;
       view.toolsAvailable = Boolean(toolsRes);
       view.config = config;
       view.roomModel = roomModel;
@@ -786,8 +894,8 @@
       agents = agentsFromRoom();
     }
     if (!alive()) return;
-    body.innerHTML = `<p class="sf-muted" data-focus>Cada agente trabaja con su prompt de sistema, su conocimiento especializado y las herramientas que le asignes en esta sala.</p>
-      <ul class="sf-rows">${agents.map((a) => `<li><button type="button" class="sf-row" data-sf="ag-open" data-id="${esc(a.id)}" ${unavailable ? 'disabled' : ''}>${ctx.avatar(a.id, 30)}<span><strong>${esc(a.name || person(a.id).name)}</strong><small>${esc(a.role || person(a.id).role || '')}</small></span>${unavailable ? '' : icon('chevron-right', 14)}</button></li>`).join('') || '<li class="sf-muted">No hay agentes en esta sala. Convocá uno desde Invitar.</li>'}</ul>
+    body.innerHTML = `<p class="sf-muted" data-focus>${esc(tx('agent.form.intro'))}</p>
+      <ul class="sf-rows">${agents.map((a) => `<li><button type="button" class="sf-row" data-sf="ag-open" data-id="${esc(a.id)}" ${unavailable ? 'disabled' : ''}>${ctx.avatar(a.id, 30)}<span><strong>${esc(a.name || person(a.id).name)}</strong><small>${esc(a.role || person(a.id).role || '')}</small></span>${unavailable ? '' : icon('chevron-right', 14)}</button></li>`).join('') || `<li class="sf-muted">${esc(tx('agent.form.none'))}</li>`}</ul>
       ${unavailable ? notice('Configuración no disponible todavía', 'El runtime de agentes todavía no expone la configuración en este servidor.', 'clock') : ''}`;
   }
 
@@ -813,7 +921,7 @@
     const roomModel = String(data.get('model') || '').trim();
     if (roomModel !== view.roomModel) payload.model = roomModel || null;
     const error = form.querySelector('.sf-error');
-    if (!Object.keys(payload).length) { error.hidden = true; ctx.toast('No hay cambios para guardar'); return; }
+    if (!Object.keys(payload).length) { error.hidden = true; ctx.toast(tx('agent.form.noChanges')); return; }
     const submit = form.querySelector('[type=submit]');
     submit.disabled = true;
     try {
@@ -821,7 +929,7 @@
       view.config = res?.config || res || { ...view.config, ...next };
       view.roomModel = roomModel;
       error.hidden = true;
-      ctx.toast('Configuración guardada');
+      ctx.toast(tx('agent.form.saved'));
     } catch (issue) {
       error.hidden = false;
       error.textContent = issue.message;
@@ -923,6 +1031,17 @@
       return el;
     };
 
+    const desk = r.extra && r.extra.desk && r.extra.desk.project ? r.extra.desk : null;
+    if (desk) {
+      const owners = section('Responsables');
+      append(owners, 'p', `Proyecto: ${desk.project.title}. Seguimiento: ${desk.project.coordinator.name}.`);
+      if (!desk.tasks.length) append(owners, 'p', 'Todavía no hay tareas con responsable.');
+      for (const task of desk.tasks) {
+        const row = append(owners, 'p', '');
+        row.textContent = `${task.title} — ${task.status}. A cargo de ${task.owner ? task.owner.name : 'nadie todavía'}.`;
+      }
+    }
+
     const minutes = section('Acta de la conversación');
     append(minutes, 'p', 'Ágora toma las líneas del chat que empiezan con «Tarea:», «Acción:», «Acuerdo:» o «Decisión:». Revisá el borrador antes de guardar.');
     const draft = [
@@ -1002,13 +1121,179 @@
     }
   }
 
-  const renderers = { workspace: renderWorkspace, soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive };
+  function waText(key, es, en) {
+    const value = tx(key);
+    if (value !== key) return value;
+    return document.documentElement.lang === 'en' ? en : es;
+  }
+
+  function waStamp(link, messages) {
+    const known = messages.reduce((count, message) => count + (message.phone ? 1 : 0) + (message.name ? 1 : 0), 0);
+    return `${link.status || 'disconnected'}:${link.code || ''}:${messages.length}:${messages.at(-1)?.id || ''}:${known}`;
+  }
+
+  function waWhen(iso) {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+
+  async function renderWhatsapp(body, alive) {
+    if (!ctx.live) {
+      body.innerHTML = notice(tx('nav.whatsapp'), offlineText, 'messages-square');
+      return;
+    }
+    const [link, data, leadData] = await Promise.all([
+      ctx.api.api.get(`/rooms/${room().id}/whatsapp/link`),
+      ctx.api.api.get(`/rooms/${room().id}/whatsapp`),
+      ctx.api.api.get(`/rooms/${room().id}/whatsapp/leads`).catch(() => ({ leads: [] }))
+    ]);
+    if (!alive()) return;
+    const messages = data.messages || [];
+    const leads = leadData.leads || [];
+    const leadByPhone = new Map(leads.map((lead) => [lead.phone, lead]));
+    const threads = new Map();
+    for (const message of messages) {
+      const current = threads.get(message.contactKey) || { key: message.contactKey, name: '', phone: '', course: '', messages: [] };
+      current.messages.push(message);
+      if (message.name) current.name = message.name;
+      if (message.phone) current.phone = message.phone;
+      threads.set(message.contactKey, current);
+    }
+    for (const conversation of threads.values()) {
+      const lead = leadByPhone.get(conversation.phone);
+      if (lead?.name && !conversation.name) conversation.name = lead.name;
+      if (lead?.course) conversation.course = lead.course;
+    }
+    const conversations = [...threads.values()].sort((a, b) => String(a.messages.at(-1)?.createdAt || '').localeCompare(String(b.messages.at(-1)?.createdAt || '')) * -1);
+    const narrow = window.matchMedia('(max-width: 800px)').matches;
+    const selectedKey = threads.has(view.waContact) ? view.waContact : (narrow ? '' : conversations[0]?.key || '');
+    if (selectedKey) view.waContact = selectedKey;
+    const selected = selectedKey ? threads.get(selectedKey) : null;
+    const status = link.status || 'disconnected';
+    const stamp = `${waStamp(link, messages)}:${leads.filter((lead) => lead.status === 'pending').length}:${leads.length}`;
+    const statusText = tx(status === 'connected' ? 'wa.connected' : status === 'starting' ? 'wa.starting' : 'wa.disconnected');
+    const unnamed = waText('wa.unnamed', 'Sin nombre', 'No name');
+    const noNumber = waText('wa.noNumber', 'Sin número', 'No number');
+    const pairForm = status === 'connected' ? '' : `<form class="sf-form" data-sf-form="wa-pair"><label class="sf-field"><span>${esc(tx('wa.phone'))}</span><input name="phone" required inputmode="tel" maxlength="20" placeholder="34600000000" autocomplete="tel"></label><button class="sf-btn sf-primary" type="submit">${esc(tx('wa.pair'))}</button></form>${link.code ? `<p class="wa-code">${esc(link.code)}</p><p class="sf-muted">${esc(tx('wa.pairHelp'))}</p>` : ''}`;
+    const list = conversations.map((conversation) => {
+      const last = conversation.messages.at(-1);
+      const name = conversation.name || unnamed;
+      const phone = conversation.phone ? `+${conversation.phone}` : noNumber;
+      return `<button type="button" class="wa-item" data-sf="wa-open" data-id="${esc(conversation.key)}" aria-current="${conversation.key === selectedKey}">
+        <span class="wa-top"><strong>${esc(name)}</strong><small>${esc(waWhen(last?.createdAt))}</small></span>
+        <small>${esc(phone)}</small>
+        <span class="wa-preview">${esc(last?.text || '')}</span>
+      </button>`;
+    }).join('') || `<p class="sf-muted">${esc(tx('wa.empty'))}</p>`;
+    const canAnswer = Boolean(selected?.messages.some((message) => message.direction === 'in'));
+    const replyForm = canAnswer ? `<form class="sf-form" data-sf-form="wa-reply"><input type="hidden" name="contactKey" value="${esc(selected.key)}"><label class="sf-field"><span>${esc(tx('wa.reply'))}</span><textarea name="text" required rows="2" maxlength="1000"></textarea></label><button class="sf-btn sf-primary" type="submit">${esc(tx('wa.send'))}</button></form>` : '';
+    const thread = selected ? `<header class="wa-thread-head"><button type="button" class="sf-btn wa-back" data-sf="wa-back">${esc(waText('wa.back', 'Volver', 'Back'))}</button><strong>${esc(selected.name || unnamed)}</strong><span>${esc(selected.phone ? `+${selected.phone}` : noNumber)}</span></header><div class="wa-bubbles">${selected.messages.map((message) => `<div class="wa-bubble ${message.direction === 'in' ? 'in' : 'out'}">${esc(message.text)}<time>${esc(waWhen(message.createdAt))}</time></div>`).join('')}</div>${replyForm}` : `<p class="sf-muted wa-empty">${esc(waText('wa.choose', 'Elige una conversación.', 'Choose a conversation.'))}</p>`;
+    const person = selected ? `<aside class="wa-person"><strong>${esc(selected.name || unnamed)}</strong><span>${esc(selected.phone ? `+${selected.phone}` : noNumber)}</span>${selected.course ? `<small>${esc(waText('wa.course', 'Curso de interés', 'Course of interest'))}</small><span>${esc(selected.course)}</span>` : ''}</aside>` : '<aside class="wa-person"></aside>';
+    const pending = leads.filter((lead) => lead.status === 'pending').length;
+    const reactivate = status === 'connected' ? `<details class="wa-reactivate"><summary>${esc(waText('wa.reactivate', 'Reactivar leads', 'Reactivate leads'))}${pending ? ` · ${pending}` : ''}</summary><form class="sf-form" data-sf-form="wa-reactivate"><p class="sf-muted">${esc(waText('wa.reactivateHelp', 'Una línea por persona: teléfono, nombre y curso de interés. En el mensaje puedes usar {nombre} y {curso}.', 'One line per person: phone, name and course of interest. In the message you can use {nombre} and {curso}.'))}</p><label class="sf-field"><span>${esc(waText('wa.reactivateList', 'Lista', 'List'))}</span><textarea name="list" required rows="5" maxlength="20000" placeholder="34600000000, Ana Ruiz, Diseño de interiores"></textarea></label><label class="sf-field"><span>${esc(waText('wa.reactivateMessage', 'Mensaje', 'Message'))}</span><textarea name="text" required rows="3" maxlength="1000" placeholder="Hola {nombre}, te escribo por el curso de {curso}. Si quieres retomarlo, responde a este mensaje."></textarea></label><button class="sf-btn sf-primary" type="submit">${esc(waText('wa.reactivateSend', 'Enviar reactivación', 'Send reactivation'))}</button></form></details>` : '';
+    body.innerHTML = `<p class="sf-muted" data-focus data-wa-stamp="${esc(stamp)}">${esc(link.detail || statusText)}</p>
+      ${pairForm}
+      <div class="sf-actions">${status === 'connected' ? `<button type="button" class="sf-btn" data-sf="wa-disconnect">${esc(tx('wa.disconnect'))}</button>` : ''}</div>
+      ${reactivate}
+      <div class="wa-inbox"${selected ? ' data-open="true"' : ''}>
+        <div class="wa-list" aria-label="${esc(waText('wa.conversations', 'Conversaciones', 'Conversations'))}">${list}</div>
+        <section class="wa-chat">${thread}</section>
+        ${person}
+      </div>`;
+    const bubbles = body.querySelector('.wa-bubbles');
+    if (bubbles) bubbles.scrollTop = bubbles.scrollHeight;
+  }
+
+  function armWhatsappWatch() {
+    clearInterval(waWatch);
+    waWatch = 0;
+    if (panel !== 'whatsapp') return;
+    waWatch = setInterval(async () => {
+      if (panel !== 'whatsapp' || !drawer?.open || !ctx?.live) return;
+      const drafting = drawer.querySelector('[data-sf-form="wa-reply"], [data-sf-form="wa-pair"], [data-sf-form="wa-reactivate"]');
+      if (drafting && drafting.contains(document.activeElement)) return;
+      const current = drawer.querySelector('[data-wa-stamp]')?.dataset.waStamp;
+      try {
+        const [link, data, leadData] = await Promise.all([
+          ctx.api.api.get(`/rooms/${room().id}/whatsapp/link`),
+          ctx.api.api.get(`/rooms/${room().id}/whatsapp`),
+          ctx.api.api.get(`/rooms/${room().id}/whatsapp/leads`).catch(() => ({ leads: [] }))
+        ]);
+        const messages = data.messages || [];
+        const leads = leadData.leads || [];
+        const stamp = `${waStamp(link, messages)}:${leads.filter((lead) => lead.status === 'pending').length}:${leads.length}`;
+        if (stamp !== current) load();
+      } catch { /* el siguiente ciclo reintenta */ }
+    }, 3000);
+  }
+
+  async function saveWhatsapp(form, kind) {
+    const data = new FormData(form);
+    const path = kind === 'in' ? 'inbound' : kind === 'pair' ? 'pair' : 'reply';
+    const text = String(data.get('text') || '');
+    const keys = kind === 'reply' ? data.getAll('contactKey').map(String).filter(Boolean) : [];
+    if (kind === 'reply' && !keys.length) {
+      ctx.toast(tx('wa.replyTo'));
+      return;
+    }
+    const body = kind === 'pair'
+      ? { phone: String(data.get('phone') || '') }
+      : kind === 'in'
+        ? { from: String(data.get('from') || ''), name: String(data.get('name') || ''), text }
+        : null;
+    try {
+      if (kind === 'reply') {
+        for (const contactKey of keys) await ctx.api.api.post(`/rooms/${room().id}/whatsapp/reply`, { contactKey, text });
+      } else if (kind === 'reactivate') {
+        const result = await ctx.api.api.post(`/rooms/${room().id}/whatsapp/reactivate`, { list: String(data.get('list') || ''), text });
+        const queued = waText('wa.reactivateQueued', 'Quedaron {n} mensajes en la cola. Salen de a uno.', '{n} messages are queued. They go out one by one.');
+        ctx.toast(queued.replace('{n}', String(result.queued ?? 0)));
+      } else {
+        await ctx.api.api.post(`/rooms/${room().id}/whatsapp/${path}`, body);
+      }
+      if (kind !== 'pair' && kind !== 'reactivate') ctx.toast(tx(kind === 'in' ? 'wa.received' : 'wa.sent'));
+      load();
+    } catch (error) {
+      ctx.toast(error.message || tx('wa.empty'));
+    }
+  }
+
+  async function renderGhl(body, alive) {
+    if (!ctx.live) { body.innerHTML = notice('GoHighLevel', offlineText, 'users'); return; }
+    const base = '/rooms/' + room().id + '/ghl';
+    const { account, cards } = await ctx.api.api.get(base);
+    if (!alive()) return;
+    const labels = { pending:'Pendiente', expired:'Vencida', cancelled:'Cancelada', unknown:'Por confirmar en GHL', created:'Contacto creado', matched:'Coincidencia confirmada en GHL', failed:'Falló' };
+    const button = (label, action) => `<button class="sf-btn" type="submit" value="${action}">${label}</button>`;
+    body.innerHTML = `<section class="sf-section"><h3>Subcuenta de la empresa</h3><p>${account ? esc(account.location_id) + ' · Verificada ' + esc(fmtDate(account.checked_at)) : 'Sin conectar'}</p>
+      ${account?.issue ? '<p role="alert">'+esc(account.issue)+'</p>' : ''}
+      ${ctx.M.me?.orgRole === 'admin' ? `<details><summary>Configurar conexión</summary><form data-ghl="connect"><label>ID de subcuenta <input name="locationId" required></label><label>Token privado <input type="password" name="token" autocomplete="new-password" required></label>${button('Verificar y conectar','connect')}</form>
+      ${account ? '<form data-ghl="disconnect">'+button('Desconectar empresa','disconnect')+'</form>' : ''}</details>` : ''}</section>
+      ${account && canEditRoom() ? `<section class="sf-section"><h3>Preparar alta de contacto</h3><form data-ghl="prepare"><label>Nombre <input name="name" maxlength="160" required></label><label>Correo <input type="email" name="email" required></label>${button('Preparar propuesta','prepare')}</form><small>La propuesta queda en la sala. Al aprobarla se comparte con GHL.</small></section>` : ''}
+      <section class="sf-section"><h3>Propuestas de la sala</h3>${cards.map(card => `<article><strong>${esc(card.name)}</strong><p>${esc(card.email)} · GHL ${esc(card.location_id)}</p><p>${esc(labels[card.status] || card.status)} ${esc(card.external_id || '')}</p>
+      ${card.issue ? '<p>'+esc(card.issue)+'</p>' : ''}${card.status === 'unknown' && canEditRoom() ? `<form data-ghl="reconcile" data-id="${esc(card.id)}">${button('Consultar resultado','reconcile')}</form>` : ''}${card.status === 'pending' && canEditRoom() ? `<form data-ghl="decide" data-id="${esc(card.id)}">${button('Aprobar alta','approve')} ${button('Cancelar','cancel')}</form>` : ''}</article>`).join('') || '<p>Todavía no hay propuestas.</p>'}</section>`;
+    for (const form of body.querySelectorAll('form[data-ghl]')) form.onsubmit = async event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (form.dataset.busy) return;
+      form.dataset.busy = '1';
+      const data = Object.fromEntries(new FormData(form));
+      const kind = form.dataset.ghl;
+      const path = kind === 'prepare' ? base+'/contacts' : kind === 'reconcile' ? base+'/contacts/'+form.dataset.id+'/reconcile' : kind === 'decide' ? base+'/contacts/'+form.dataset.id+'/decision' : '/ghl/'+kind;
+      await guarded(event.submitter, () => ctx.api.api.post(path, kind === 'decide' ? {approve:event.submitter?.value === 'approve'} : data));
+      delete form.dataset.busy;
+      if (alive()) await load();
+    };
+  }
+  const renderers = { workspace: renderWorkspace, soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive, whatsapp: renderWhatsapp, ghl: renderGhl };
 
   // --- Eventos del cajón -------------------------------------------------------------
 
   function wire() {
     drawer = document.getElementById('surface');
     drawer.addEventListener('close', onClosed);
+    wireMeetDock();
     drawer.addEventListener('click', async (event) => {
       if (event.target === drawer) { close(); return; }
       const button = event.target.closest('[data-sf]');
@@ -1030,11 +1315,20 @@
           break;
         case 'ritual-add': button.previousElementSibling.insertAdjacentHTML('beforeend', ritualRow()); button.previousElementSibling.lastElementChild.querySelector('input').focus(); break;
         case 'ritual-remove': button.closest('.sf-ritual-row').remove(); break;
-        case 'meet-join': ctx.api.api.post(`/rooms/${r.id}/meet/join`, {}).then(() => load()).catch(() => undefined); break;
+        case 'meet-join': {
+          const url = button.dataset.url || view.meet?.joinUrl;
+          if (url && openJitsiDock(url)) break;
+          if (url) window.open(url, '_blank', 'noopener');
+          if (ctx.live) ctx.api.api.post(`/rooms/${r.id}/meet/join`, {}).then(() => load()).catch(() => undefined);
+          break;
+        }
         case 'meet-copy':
           try { await navigator.clipboard.writeText(view.meet.joinUrl.split('#')[0]); ctx.toast('Enlace copiado'); } catch { ctx.toast(view.meet.joinUrl.split('#')[0]); }
           break;
-        case 'meet-leave': if (await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/meet/leave`, {})) !== undefined) load(); break;
+        case 'meet-leave':
+          if (dockState.provider === 'jitsi' && dockState.roomId === r.id) { await leaveDock(); break; }
+          if (await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/meet/leave`, {})) !== undefined) load();
+          break;
         case 'wf-open': view.workflowId = button.dataset.id; view.runId = null; await load(); focusView(); break;
         case 'wf-back-list': view.workflowId = null; view.runId = null; await load(); focusView(); break;
         case 'wf-back-detail': view.runId = null; await load(); focusView(); break;
@@ -1054,6 +1348,18 @@
         case 'k-remove': button.closest('.sf-knowledge').remove(); break;
         case 'drive-folder': view.folder = button.dataset.has ? button.dataset.id : null; await load(); break;
         case 'local-open': { const m = r.messages.find((x) => x.id === button.dataset.id); if (m?.attachment) ctx.openLocalFile(m.attachment); break; }
+        case 'wa-open': view.waContact = button.dataset.id; await load(); break;
+        case 'wa-back': view.waContact = ''; await load(); break;
+        case 'wa-connect': {
+          const done = await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/whatsapp/connect`, {}));
+          if (done !== undefined) load();
+          break;
+        }
+        case 'wa-disconnect': {
+          const done = await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/whatsapp/disconnect`, {}));
+          if (done !== undefined) { ctx.toast(tx('wa.disconnected')); load(); }
+          break;
+        }
         case 'mc-ptt': break;
         default:
           if (action.startsWith('drive-')) driveAction(action, button);
@@ -1080,6 +1386,10 @@
       if (form.dataset.sfForm === 'agent') saveAgent(form);
       if (form.dataset.sfForm === 'meet-settings') saveMeetSettings(form);
       if (form.dataset.sfForm === 'schedule') saveSchedule(form);
+      if (form.dataset.sfForm === 'wa-in') saveWhatsapp(form, 'in');
+      if (form.dataset.sfForm === 'wa-reply') saveWhatsapp(form, 'reply');
+      if (form.dataset.sfForm === 'wa-pair') saveWhatsapp(form, 'pair');
+      if (form.dataset.sfForm === 'wa-reactivate') saveWhatsapp(form, 'reactivate');
     });
     drawer.addEventListener('input', (event) => {
       const form = event.target.closest('[data-sf-form="schedule"]');
@@ -1130,19 +1440,191 @@
     refreshTimer = setTimeout(() => { if (drawer.open) load(); }, 250);
   }
 
+  function hintEscape(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+  }
+
+  function hintMarkup(title, steps) {
+    const items = steps.map(([name, text]) => `<li><strong>${hintEscape(name)}.</strong> ${hintEscape(text)}</li>`).join('');
+    return `<span class="section-hint"><button type="button" class="hint-i" aria-label="${hintEscape(tx('hint.label'))}: ${hintEscape(title)}" aria-expanded="false"><span aria-hidden="true">i</span></button><template class="hint-source"><strong>${hintEscape(title)}</strong><ol>${items}</ol></template></span>`;
+  }
+
+  let hintFloat = null;
+  let hintPinned = null;
+  let hintHover = null;
+  let hintHideTimer = 0;
+
+  function ensureHintFloat() {
+    if (hintFloat) return hintFloat;
+    hintFloat = document.createElement('div');
+    hintFloat.id = 'hint-float';
+    hintFloat.className = 'hint-float';
+    hintFloat.hidden = true;
+    document.body.append(hintFloat);
+    hintFloat.addEventListener('pointerenter', () => clearTimeout(hintHideTimer));
+    hintFloat.addEventListener('pointerleave', () => scheduleHintHide());
+    return hintFloat;
+  }
+
+  function placeHint(anchor) {
+    const card = ensureHintFloat();
+    const rect = anchor.getBoundingClientRect();
+    card.hidden = false;
+    const width = card.offsetWidth;
+    const height = card.offsetHeight;
+    let left = rect.left;
+    if (left + width > window.innerWidth - 12) left = window.innerWidth - 12 - width;
+    if (left < 12) left = 12;
+    let top = rect.bottom + 8;
+    if (top + height > window.innerHeight - 12) top = Math.max(12, rect.top - height - 8);
+    card.style.left = `${Math.round(left)}px`;
+    card.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeHint(hint) {
+    if (!hint) return;
+    hint.classList.remove('is-open');
+    hint.querySelector('.hint-i')?.setAttribute('aria-expanded', 'false');
+    if (hintPinned === hint) hintPinned = null;
+    if (hintHover === hint) hintHover = null;
+  }
+
+  function openHint(hint, pin) {
+    const source = hint.querySelector('.hint-source');
+    if (!source) return;
+    const card = ensureHintFloat();
+    const same = hintHover === hint && !card.hidden;
+    if (pin && hintPinned && hintPinned !== hint) closeHint(hintPinned);
+    hintHover = hint;
+    if (pin) hintPinned = hint;
+    if (!same) card.innerHTML = source.innerHTML;
+    hint.classList.add('is-open');
+    hint.querySelector('.hint-i')?.setAttribute('aria-expanded', 'true');
+    placeHint(hint.querySelector('.hint-i') || hint);
+  }
+
+  function hideHintCard() {
+    if (hintHover) closeHint(hintHover);
+    if (!hintPinned && hintFloat) hintFloat.hidden = true;
+  }
+
+  function scheduleHintHide() {
+    clearTimeout(hintHideTimer);
+    hintHideTimer = setTimeout(() => { if (!hintPinned) hideHintCard(); }, 140);
+  }
+
+  function hintSteps(prefix, count) {
+    return Array.from({ length: count }, (_, index) => {
+      const n = index + 1;
+      return [tx(prefix + '.' + n + '.lead'), tx(prefix + '.' + n + '.body')];
+    });
+  }
+
+  function mountStaticHints() {
+    const lang = document.documentElement.lang || 'es';
+    if (mountStaticHints.lang === lang && document.querySelector('.section-hint')) return;
+    mountStaticHints.lang = lang;
+    if (hintFloat) hintFloat.hidden = true;
+    hintPinned = null;
+    hintHover = null;
+    document.querySelectorAll('.section-hint').forEach((node) => node.remove());
+    document.getElementById('side-hint')?.remove();
+    const place = (host, position, title, steps) => {
+      if (!host) return;
+      host.insertAdjacentHTML(position, hintMarkup(title, steps));
+    };
+    place(document.querySelector('.chat-tabs'), 'beforeend', tx('hint.column.title'), hintSteps('hint.column', 4));
+    place(document.getElementById('send')?.parentElement, 'beforeend', tx('hint.write.title'), hintSteps('hint.write', 5));
+    const send = document.getElementById('send');
+    const composerHint = send?.parentElement?.querySelector('.section-hint');
+    if (send && composerHint) send.before(composerHint);
+    place(document.querySelector('.meet-dock-actions'), 'beforeend', tx('hint.meet.title'), hintSteps('hint.meet', 3));
+    const search = document.querySelector('.sidebar .search');
+    if (search) search.insertAdjacentHTML('afterend', `<div class="side-hint" id="side-hint">${hintMarkup(tx('hint.space.title'), hintSteps('hint.space', 4))}</div>`);
+    place(document.querySelector('.home-actions'), 'beforeend', tx('hint.start.title'), hintSteps('hint.start', 3));
+  }
+
+  const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)');
+  document.addEventListener('pointerover', (event) => {
+    if (!finePointer.matches || hintPinned) return;
+    const hint = event.target.closest?.('.section-hint');
+    if (!hint || hintHover === hint) return;
+    clearTimeout(hintHideTimer);
+    openHint(hint, false);
+  });
+  document.addEventListener('pointerout', (event) => {
+    const hint = event.target.closest?.('.section-hint');
+    if (!hint || hintPinned) return;
+    const next = event.relatedTarget;
+    if (hint.contains(next) || hintFloat?.contains(next)) return;
+    scheduleHintHide();
+  });
+  document.addEventListener('focusin', (event) => {
+    const hint = event.target.closest?.('.section-hint');
+    if (!hint) return;
+    clearTimeout(hintHideTimer);
+    openHint(hint, false);
+  });
+  document.addEventListener('focusout', (event) => {
+    const hint = event.target.closest?.('.section-hint');
+    if (!hint || hintPinned) return;
+    const next = event.relatedTarget;
+    if (hint.contains(next) || hintFloat?.contains(next)) return;
+    scheduleHintHide();
+  });
+  document.addEventListener('click', (event) => {
+    const button = event.target.closest?.('.hint-i');
+    if (button) {
+      event.preventDefault();
+      event.stopPropagation();
+      const hint = button.closest('.section-hint');
+      if (hintPinned === hint) {
+        closeHint(hint);
+        if (hintFloat) hintFloat.hidden = true;
+        return;
+      }
+      openHint(hint, true);
+      return;
+    }
+    if (hintPinned && !hintFloat?.contains(event.target)) {
+      closeHint(hintPinned);
+      if (hintFloat) hintFloat.hidden = true;
+    }
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || (!hintPinned && !hintHover)) return;
+    closeHint(hintPinned || hintHover);
+    if (hintFloat) hintFloat.hidden = true;
+  });
+  window.addEventListener('scroll', () => {
+    const current = hintPinned || hintHover;
+    if (!current || hintFloat?.hidden) return;
+    placeHint(current.querySelector('.hint-i') || current);
+  }, true);
+  window.addEventListener('resize', () => {
+    const current = hintPinned || hintHover;
+    if (!current || hintFloat?.hidden) return;
+    placeHint(current.querySelector('.hint-i') || current);
+  });
+
+  window.AgoraHints = { markup: hintMarkup };
+
   window.AgoraSurface = {
     init(context) {
       ctx = context;
       renderMenu();
+      mountStaticHints();
       wire();
     },
     open,
     closeMenu,
     /** La sala visible cambió o se volvió a dibujar. */
     update() {
+      mountStaticHints();
       if (!ctx) return;
       const r = room();
       document.getElementById('room-menu').classList.toggle('is-disabled', !r);
+      if (dockState.roomId && (!r || r.id !== dockState.roomId)) leaveDock({ silent: true });
       if (!drawer.open || !r) return;
       if (r.id !== panelRoom) {
         panelRoom = r.id;
