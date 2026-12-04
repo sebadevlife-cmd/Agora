@@ -10,6 +10,7 @@ import { newId } from "../../lib/ids.ts";
 import { masterKey, seal, open } from "../vault/crypto.ts";
 import { runtimeOf } from "../jobs/runtime.ts";
 import { findContact, ghlRequest, verifyLocation } from "./client.ts";
+import "./tools.ts";
 
 const connection = z.object({ locationId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), token: z.string().trim().min(8).max(4096) }).strict();
 const contact = z.object({ name: z.string().trim().min(1).max(160), email: z.string().trim().email().max(254) }).strict();
