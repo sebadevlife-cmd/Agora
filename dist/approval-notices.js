@@ -1,9 +1,6 @@
 (() => {
   let api, toast, trigger, dialog, banner, items = [], currentRefresh, serviceWorker;
   let seen, deciding = false;
-  const bannerDurationMs = 7000;
-  const bannerFadeMs = 200;
-  let bannerKey, bannerTimer, bannerFadeTimer;
   const dismissed = new Set();
   const tx = (key) => window.AgoraI18n?.text(key) || key;
   const key = item => item.runId + ':' + item.stepId;
@@ -102,48 +99,17 @@
       element(details, 'pre', JSON.stringify(item.inputs, null, 2));
     }
   }
-  function resetBanner() {
-    clearTimeout(bannerTimer);
-    clearTimeout(bannerFadeTimer);
-    bannerKey = undefined;
-    banner.classList.remove('is-fading');
-    banner.inert = false;
-  }
-  function renderBanner() {
-    const active = items.find(item => key(item) === bannerKey && !dismissed.has(bannerKey));
-    const next = dialog.open ? null : active ?? items.findLast(item => !dismissed.has(key(item)));
-    if (!next) {
-      if (dialog.open && bannerKey) dismissed.add(bannerKey);
-      resetBanner();
-      banner.hidden = true;
-      return;
-    }
-    const nextKey = key(next);
-    if (bannerKey !== nextKey) {
-      resetBanner();
-      bannerKey = nextKey;
-      bannerTimer = setTimeout(() => {
-        const dismiss = () => { dismissed.add(nextKey); render(); };
-        if (banner.contains(document.activeElement)) trigger.focus();
-        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          dismiss();
-          return;
-        }
-        banner.inert = true;
-        banner.classList.add('is-fading');
-        bannerFadeTimer = setTimeout(dismiss, bannerFadeMs);
-      }, bannerDurationMs);
-    }
-    banner.hidden = false;
-    banner.replaceChildren();
-    decisionDetails(banner, next);
-    actionsFor(banner, next);
-    button(banner, tx('approval.hide'), () => { dismissed.add(nextKey); render(); });
-  }
   function render() {
     trigger.textContent = items.length ? tx('approval.title') + ' (' + items.length + ')' : tx('approval.title');
     trigger.classList.toggle('has-decisions', items.length > 0);
-    renderBanner();
+    const newest = items.findLast(item => !dismissed.has(key(item)));
+    banner.replaceChildren();
+    banner.hidden = !newest || dialog.open;
+    if (!banner.hidden) {
+      decisionDetails(banner, newest);
+      actionsFor(banner, newest);
+      button(banner, tx('approval.hide'), () => { dismissed.add(key(newest)); render(); });
+    }
     if (!dialog.open) return;
     const body = dialog.querySelector('.approval-list');
     body.replaceChildren();
