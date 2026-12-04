@@ -56,7 +56,8 @@ const SKILLS: Array<{ skill: string; task: RegExp; agent: RegExp }> = [
   { skill: "video", task: /reel|video|clip|montaje|subtitul|facial/, agent: /video|edicion|editor/ },
   { skill: "contenido", task: /copy|guion|texto|contenido|redacc/, agent: /contenido|copy|redacc/ },
   { skill: "legal", task: /contrato|legal|lopd|clausula/, agent: /legal|fiscal/ },
-  { skill: "tecnico", task: /typecheck|codigo|soul\.test|deploy|\bapi\b|\bpr\b/, agent: /tech|fullstack|frontend|\bqa\b|dev|arquitect/ }
+  { skill: "tecnico", task: /typecheck|codigo|soul\.test|deploy|\bapi\b|\bpr\b|implement|\bworker|backend|frontend|endpoint|encabezado|interfaz|refactor|pruebas (unitarias|de integracion)|\btests?\b/, agent: /tech|full ?stack|backend|frontend|\bqa\b|dev(?!ops)|arquitect/ },
+  { skill: "infra", task: /servidor|infraestructura|docker|\bssh\b|github|repositorio/, agent: /devops|infra|\bsre\b/ }
 ];
 
 export function skillFor(title: string): string | null {
@@ -87,6 +88,21 @@ export function agentForSkill(agents: DeskAgent[], skill: string | null): DeskAg
   if (!rule) return null;
   const specialists = agents.filter((agent) => !isCoordinatorRole(agent));
   return specialists.find((agent) => rule.agent.test(fold(`${agent.slug} ${agent.role} ${agent.name}`))) ?? null;
+}
+
+/**
+ * Responsable de una tarea nueva: el especialista de la skill; si no hay, el agente que la escribió;
+ * si la escribió una persona, el coordinador del proyecto cuando es un agente. Una tarea sin dueño
+ * no la retoma nadie.
+ */
+export function taskOwner(
+  specialist: DeskAgent | null,
+  author: Principal | null,
+  project: { coordinator_type: "human" | "agent"; coordinator_id: string }
+): Principal | null {
+  if (specialist) return { type: "agent", id: specialist.id };
+  if (author?.type === "agent") return author;
+  return project.coordinator_type === "agent" ? { type: "agent", id: project.coordinator_id } : null;
 }
 
 export interface DeskTaskView {
@@ -509,8 +525,7 @@ export async function syncDeskMessage(q: Queryable, input: {
     );
     if (!existing) {
       const skill = skillFor(title);
-      const match = agentForSkill(agents, skill);
-      const owner: Principal | null = match ? { type: "agent", id: match.id } : null;
+      const owner = taskOwner(agentForSkill(agents, skill), input.author, project);
       const sequence = await nextSequence(q, project.id, owner);
       await q.query(
         `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, skill, owner_type, owner_id, sequence)
@@ -547,8 +562,7 @@ export async function syncDeskMessage(q: Queryable, input: {
     const [existing] = await q.query("SELECT 1 FROM desk_task WHERE project_id = $1 AND stem = $2", [project.id, stem]);
     if (existing) continue;
     const skill = skillFor(part.title);
-    const match = agentForSkill(agents, skill);
-    const owner: Principal | null = match ? { type: "agent", id: match.id } : null;
+    const owner = taskOwner(agentForSkill(agents, skill), input.author, project);
     const sequence = await nextSequence(q, project.id, owner);
     await q.query(
       `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, skill, owner_type, owner_id, sequence, parent_id)
@@ -683,15 +697,21 @@ export async function addDeskTask(q: Queryable, actor: Actor, roomId: string, pr
   const { room } = await requireRoomAccess(q, actor, roomId, "write");
   const clean = title.trim().replace(/\s+/g, " ").slice(0, 220);
   if (clean.length < 3) throw badRequest("title", "La tarea es demasiado corta.");
-  const [project] = await q.query<{ id: string }>("SELECT id FROM desk_project WHERE id = $1 AND room_id = $2", [projectId, room.id]);
+  const [project] = await q.query<ProjectRow>(
+    "SELECT id, title, status, coordinator_type, coordinator_id FROM desk_project WHERE id = $1 AND room_id = $2",
+    [projectId, room.id]
+  );
   if (!project) throw notFound("No encontramos ese proyecto.");
   const stem = taskStem(clean);
   const [dup] = await q.query("SELECT 1 FROM desk_task WHERE project_id = $1 AND stem = $2", [projectId, stem]);
   if (dup) throw conflict("task_exists", "Ya hay una tarea con ese nombre.");
+  const skill = skillFor(clean);
+  const owner = taskOwner(agentForSkill(await roomAgents(q, room.id), skill), actor.principal, project);
+  const sequence = await nextSequence(q, projectId, owner);
   await q.query(
-    `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, skill)
-     VALUES ($1, $2, $3, $4, $5, 'pendiente', $6)`,
-    [newId(), projectId, room.id, clean, stem, skillFor(clean)]
+    `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, skill, owner_type, owner_id, sequence)
+     VALUES ($1, $2, $3, $4, $5, 'pendiente', $6, $7, $8, $9)`,
+    [newId(), projectId, room.id, clean, stem, skill, owner?.type ?? null, owner?.id ?? null, sequence]
   );
   return publishDesk(q, actor, room.id);
 }
@@ -740,12 +760,18 @@ export async function editDeskTask(q: Queryable, actor: Actor, roomId: string, t
 
 /** La tarea abierta más vieja de cada dueño agente, dentro del proyecto activo. */
 export async function agentWakes(q: Queryable, roomId: string): Promise<Array<{ agentId: string; title: string }>> {
+  // Una tarea sin dueño despierta al coordinador del proyecto si es un agente: si no, nadie la retoma.
   const rows = await q.query<{ owner_id: string; title: string }>(
-    `SELECT DISTINCT ON (owner_id) t.owner_id, t.title
-       FROM desk_task t
-       JOIN desk_project p ON p.id = t.project_id AND p.status = 'activo'
-      WHERE t.room_id = $1 AND t.owner_type = 'agent' AND t.status IN ('pendiente', 'en curso', 'en revision')
-      ORDER BY t.owner_id, t.sequence, t.created_at
+    `SELECT DISTINCT ON (owner_id) owner_id, title
+       FROM (
+         SELECT CASE WHEN t.owner_type = 'agent' THEN t.owner_id ELSE p.coordinator_id END AS owner_id,
+                t.title, t.sequence, t.created_at
+           FROM desk_task t
+           JOIN desk_project p ON p.id = t.project_id AND p.status = 'activo'
+          WHERE t.room_id = $1 AND t.status IN ('pendiente', 'en curso', 'en revision')
+            AND (t.owner_type = 'agent' OR (t.owner_type IS NULL AND p.coordinator_type = 'agent'))
+       ) open_task
+      ORDER BY owner_id, sequence, created_at
       LIMIT 4`,
     [roomId]
   );

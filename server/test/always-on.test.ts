@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeTool } from "../src/modules/tools/service.ts";
-import { agreesToWork, drainInbox, inferOutcome, isStall, parsePauseDecision, pauseDelta, planNeedsWatch, planUpdates, pulseState, rescueStalls, splitBuildTasks, watchAgreement, watchPause } from "../src/modules/always-on/service.ts";
+import { agreesToWork, drainInbox, inferOutcome, isStall, parsePauseDecision, pauseDelta, planNeedsWatch, planUpdates, pulseState, rescueStalls, splitBuildTasks, watchAgreement, watchCoordination, watchPause } from "../src/modules/always-on/service.ts";
 import { newId } from "../src/lib/ids.ts";
 import { runtimeOf } from "../src/modules/jobs/runtime.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
@@ -243,5 +243,45 @@ describe("always-on", () => {
     expect(pulseState({ jobs: 0, asking: 0, decision: "", reviewedAt: null, lastMessageAt: reviewed, lastAgentAt: reviewed, now: reviewed + 5_000 })).toBe("recent");
     expect(pulseState({ jobs: 0, asking: 0, decision: "", reviewedAt: null, lastMessageAt: reviewed, lastAgentAt: reviewed, now: reviewed + 21_000 })).toBe("idle");
     expect(pulseState({ jobs: 0, asking: 0, decision: "sleep", reviewedAt: reviewed, lastMessageAt: reviewed + 10_000, now: reviewed + 10_000 })).toBe("idle");
+  });
+
+  it("una tarea sin dueño despierta al coordinador aunque los agentes lleven horas callados", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.tecnologia!;
+    const agentId = t.seed.agents.teo!;
+    const later = new Date(Date.now() + 3 * 24 * 3_600_000);
+    await t.db.query(
+      "UPDATE job SET status = 'succeeded', finished_at = now() WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting')",
+      [roomId]
+    );
+    const projectId = newId();
+    const humanId = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id)
+       VALUES ($1, $2, $3, 'Backlog de la sala', 'agent', $4)`,
+      [projectId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status)
+       VALUES ($1, $2, $3, 'Reorganizar el backlog en proyectos', 'reorganizar backlog proyectos', 'en curso')`,
+      [newId(), projectId, roomId]
+    );
+    // Sin una persona en las últimas 24 horas, la sala olvidada no se despierta.
+    expect(await watchCoordination(runtime, later)).toBe(0);
+    await t.db.query(
+      `INSERT INTO message (id, room_id, author_type, author_id, text, created_at)
+       VALUES ($1, $2, 'human', $3, '¿Cómo va el backlog?', $4)`,
+      [humanId, roomId, t.seed.users.seba, new Date(later.getTime() - 3 * 3_600_000)]
+    );
+    expect(await watchCoordination(runtime, later)).toBeGreaterThanOrEqual(1);
+    const [wake] = await t.db.query<{ summary: string; detail: string }>(
+      "SELECT summary, detail FROM agent_inbox WHERE idempotency_key = $1",
+      [`desk:${agentId}:${Math.floor(later.getTime() / 150_000)}`]
+    );
+    expect(wake?.summary).toBe("Tu tarea");
+    expect(wake?.detail).toContain("Reorganizar el backlog en proyectos");
+    await t.db.query("DELETE FROM agent_inbox WHERE idempotency_key = $1", [`desk:${agentId}:${Math.floor(later.getTime() / 150_000)}`]);
+    await t.db.query("DELETE FROM message WHERE id = $1", [humanId]);
+    await t.db.query("DELETE FROM desk_project WHERE id = $1", [projectId]);
   });
 });
