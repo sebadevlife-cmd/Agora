@@ -1,0 +1,10 @@
+[Unit]
+Description=Comprobar cambios en el código de Ágora
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=5min
+Unit=agora-graphify.service
+
+[Install]
+WantedBy=timers.target
