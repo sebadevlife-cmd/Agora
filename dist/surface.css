@@ -7,7 +7,9 @@
 .approval-dialog .approval-card small{color:var(--quiet)}
 .approval-dialog .approval-card pre{margin:8px 0 0;white-space:pre-wrap}
 .approval-settings:not(:empty){margin-top:16px}
-.approval-banner{position:fixed;right:16px;top:60px;z-index:6;width:min(340px,calc(100% - 32px));display:grid;gap:8px;padding:12px;background:var(--white);border:1px solid var(--blue-border);border-radius:10px;box-shadow:var(--dialog-shadow);overflow-wrap:anywhere}
+.approval-banner{position:fixed;right:16px;top:60px;z-index:6;width:min(340px,calc(100% - 32px));display:grid;gap:8px;padding:12px;background:var(--white);border:1px solid var(--blue-border);border-radius:10px;box-shadow:var(--dialog-shadow);overflow-wrap:anywhere;transition:opacity 180ms ease-out}
+.approval-banner.is-fading{opacity:0;pointer-events:none}
+@media(prefers-reduced-motion:reduce){.approval-banner{transition:none}}
 body:has(.app.show-home) .approval-banner{top:auto;bottom:16px}
 .approval-banner small{color:var(--quiet)}
 .approval-banner h3{font-size:14px}

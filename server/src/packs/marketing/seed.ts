@@ -174,6 +174,7 @@ export async function seedMarketing(db: Db, seed: DemoSeed): Promise<void> {
     await saveSoul(db, seba, roomId, { baseVersion: soul.source === "room" ? soul.version : 0, ...GROWTH_SOUL, note: "Growth Squads del pack Marketing" });
   }
 
+  if (seed.samples === false) return;
   const growth: Actor = { orgId: seed.orgId, principal: { type: "agent", id: ids.get("mkt-growth-paid")! } };
   const revops: Actor = { orgId: seed.orgId, principal: { type: "agent", id: ids.get("mkt-revops")! } };
 
