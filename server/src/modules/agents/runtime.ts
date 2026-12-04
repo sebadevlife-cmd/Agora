@@ -62,9 +62,6 @@ export interface AgentRunResult {
 
 type ModelStep = Pick<CompleteResult, "response" | "provider" | "model" | "ref" | "fallbackFrom" | "pseudonymized" | "attempts" | "skipped">;
 
-const FACTORY_PILOT_TOOLS = new Set([
-  "artifact.read", "knowledge.search", "tools.discover", "local.read_tree", "local.read_file", "aifactory.save_artifact"
-]);
 
 export function composeSystemPrompt(config: AgentConfig, sections: ContextSection[], taskContext?: string): string {
   const method = config.methodology;
@@ -155,6 +152,38 @@ export function isDuplicateDraft(text: string, previousText: string | null | und
   return normalizeMessage(text) === normalizeMessage(previousText);
 }
 
+const DESK_STATUS = /\b(pendiente|en curso|listo|lista|hecho|bloquead[oa])\b/;
+
+/** Renglones y oraciones, con sus palabras normalizadas y el estado de tarea si lo nombran. */
+function sentencesOf(text: string) {
+  return text
+    .split(/\n+|(?<=[.!?])\s+(?=[¿¡"«(]?[A-ZÁÉÍÓÚÑ])/)
+    .map((sentence) => {
+      const normalized = normalizeMessage(sentence);
+      return { words: new Set(normalized.split(" ").filter(Boolean)), status: DESK_STATUS.exec(normalized)?.[1] ?? null };
+    })
+    .filter((sentence) => sentence.words.size);
+}
+
+/**
+ * Una respuesta repite la ronda cuando casi todo lo que dice ya lo dijo un agente
+ * (otro o el mismo) desde el último mensaje humano. Cuenta sólo oraciones de 4 palabras
+ * o más; una tarea con otro estado («en curso» → «listo») nunca cuenta como repetida.
+ */
+export function repeatsRecentMessages(text: string, recentTexts: readonly string[]): boolean {
+  const earlier = recentTexts.flatMap(sentencesOf);
+  if (!earlier.length) return false;
+  const sentences = sentencesOf(text).filter((sentence) => sentence.words.size >= 4);
+  if (!sentences.length) return false;
+  const seen = sentences.filter((sentence) => earlier.some((old) => {
+    if (sentence.status && old.status && sentence.status !== old.status) return false;
+    let shared = 0;
+    for (const word of sentence.words) if (old.words.has(word)) shared += 1;
+    return shared / (sentence.words.size + old.words.size - shared) >= 0.7;
+  }));
+  return seen.length / sentences.length >= 0.75;
+}
+
 async function lastOwnMessageText(q: Queryable, roomId: string, agentId: string, sinceSeq?: string): Promise<string | undefined> {
   const [row] = await q.query<{ text: string }>(
     `SELECT text FROM message
@@ -164,6 +193,18 @@ async function lastOwnMessageText(q: Queryable, roomId: string, agentId: string,
     [roomId, agentId, sinceSeq ?? null]
   );
   return row?.text;
+}
+
+async function recentAgentTexts(q: Queryable, roomId: string, sinceSeq?: string): Promise<string[]> {
+  const rows = await q.query<{ text: string }>(
+    `SELECT text FROM message
+      WHERE room_id = $1 AND author_type = 'agent'
+        AND ($2::bigint IS NULL OR seq > $2::bigint)
+        AND created_at > now() - interval '2 hours'
+      ORDER BY seq DESC LIMIT 30`,
+    [roomId, sinceSeq ?? null]
+  );
+  return rows.map((row) => row.text);
 }
 
 async function lastHumanMessageSeq(q: Queryable, roomId: string): Promise<string | undefined> {
@@ -237,7 +278,8 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
   const artifactData = sections.find((section) => section.key === "artifact")?.data as RulesHints["artifact"] | undefined;
   const pilot = env.providerEnv.SUBQ_ENABLED === "true";
   const factoryPilot = pilot && room.slug === "ai-factory" && resolved.templateKey?.startsWith("aifactory.");
-  const offeredIds = pilot ? (factoryPilot ? config.toolIds.filter(id => FACTORY_PILOT_TOOLS.has(id)) : []) : config.toolIds;
+  // Sin recorte por piloto: cada agente recibe todas sus herramientas, con SubQ o sin él.
+  const offeredIds = config.toolIds;
   const tools = (offeredIds.length ? await usableTools(db, room.id, role, offeredIds) : [])
     .filter(({ tool }) => input.allowArtifactEdit !== false || !["artifact.propose_revision", "aifactory.save_artifact"].includes(tool.id))
     .map(({ tool }) => ({ name: tool.id, description: tool.description, parameters: toolJsonSchema(tool) }));
@@ -525,7 +567,15 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
     finalText = "No lo registré. Sigue pendiente.";
   }
   const serverStall = proceedOnServer && !calls.some((call) => call.ok && (call.name === "ops.server_read" || call.name === "ops.server_health")) && !namesMissingServerConfig(finalText);
-  const again = unfinished ? depth < 1 : depth < 2 && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
+  // Repetido: no se publica lo que ya dijo este agente u otro desde el último mensaje humano.
+  // La mesa se arma con los renglones «Proyecto/Tarea/Avance» de cada mensaje publicado,
+  // así que callar la repetición también evita proyectos y tareas duplicados.
+  const humanSeq = await lastHumanMessageSeq(db, room.id);
+  const previousText = await lastOwnMessageText(db, room.id, agent.id, humanSeq);
+  const repeated = Boolean(finalText.trim()) && (isDuplicateDraft(finalText, previousText)
+    || repeatsRecentMessages(finalText, await recentAgentTexts(db, room.id, humanSeq)));
+  // Un solo seguimiento automático por pedido, y ninguno detrás de una respuesta repetida.
+  const again = unfinished ? depth < 1 : depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
   if (!armed && input.instruction.trim() && again) {
     const base = input.instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "");
     const next = serverStall
@@ -545,11 +595,8 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
         ? `${finalText}\n\nTodavía no quedó en la mesa. Sigo en un minuto para registrarlo y avanzar un paso.`
         : `${finalText}\n\nDejé un despertar en un minuto para seguir con esto.`;
   }
-  // Borrador duplicado: no se publica otra vez lo mismo dentro de la ráfaga actual.
-  const humanSeq = await lastHumanMessageSeq(db, room.id);
-  const previousText = await lastOwnMessageText(db, room.id, agent.id, humanSeq);
   let messageId: string | null = null;
-  if (input.postReply !== false && finalText.trim() && !isDuplicateDraft(finalText, previousText)) {
+  if (input.postReply !== false && finalText.trim() && !repeated) {
     const trace = decision ? `\n\n_Snap (${snapMode === "observe" ? "observación" : "lectura"}): ${decision.choice ?? "sin decisión"} · Herramienta: ${calls.filter(call => call.ok).map(call => call.name).join(", ") || "ninguna"} · Respuesta: ${last?.model ?? "local"}_` : "";
     const posted = await job.commitStep("reply", async (txdb) => {
       const { message } = await messages.postMessage(txdb, actor, room.id, {

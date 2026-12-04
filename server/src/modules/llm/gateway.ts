@@ -435,6 +435,12 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
       unique.push(extra);
     }
   }
+  // Si ningún modelo de la cadena acepta herramientas (SubQ no las soporta y Gemini no está),
+  // el turno sigue sin herramientas en lugar de quedarse sin respuesta.
+  if (needs.tools && !unique.length && skipped.some(item => item.reason === "capability")) {
+    const { tools: _tools, toolChoice: _toolChoice, ...plain } = input.request;
+    return complete(runtime, { ...input, request: plain });
+  }
   if (!pilot && unique.length === lastResort.size && !budget.block && !refs.includes("auto")) {
     unique.push({ type: "legacy", ref: "rules", provider: rulesProvider, model: "rules", free: true });
   }
