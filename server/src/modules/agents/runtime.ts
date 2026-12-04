@@ -65,6 +65,7 @@ type ModelStep = Pick<CompleteResult, "response" | "provider" | "model" | "ref" 
 const FACTORY_PILOT_TOOLS = new Set([
   "artifact.read", "knowledge.search", "tools.discover", "local.read_tree", "local.read_file", "aifactory.save_artifact"
 ]);
+const FACTORY_GITHUB_READ = new Set(["github.read_tree", "github.read_file"]);
 
 export function composeSystemPrompt(config: AgentConfig, sections: ContextSection[], taskContext?: string): string {
   const method = config.methodology;
@@ -237,9 +238,23 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
   const artifactData = sections.find((section) => section.key === "artifact")?.data as RulesHints["artifact"] | undefined;
   const pilot = env.providerEnv.SUBQ_ENABLED === "true";
   const factoryPilot = pilot && room.slug === "ai-factory" && resolved.templateKey?.startsWith("aifactory.");
-  const offeredIds = pilot ? (factoryPilot ? config.toolIds.filter(id => FACTORY_PILOT_TOOLS.has(id)) : []) : config.toolIds;
+  const factoryServerRead = factoryPilot && ["aifactory.fullstack", "aifactory.devops"].includes(resolved.templateKey ?? "");
+  const requestsAgoraRestart = factoryServerRead && /\breinici\w*\b/i.test(input.instruction) && /\bagora\b/.test(fold(input.instruction));
+  const githubCredentialStored = pilot && config.toolIds.some(id => FACTORY_GITHUB_READ.has(id)) && (await db.query(
+    "SELECT 1 FROM vault_secret WHERE org_id = $1 AND name = 'github.token'", [input.orgId]
+  )).length > 0;
+  const offeredIds = pilot ? config.toolIds.filter(id => id === "web.read_docs" || id === "code.graph_query" ||
+    (factoryPilot && (id === "desk.find_tasks" || id === "desk.move_task")) ||
+    (room.slug === "marketing" && id.startsWith("ghl.list_")) ||
+    (factoryServerRead && id === "ops.server_read") ||
+    (requestsAgoraRestart && id === "ops.restart_agora") ||
+    (factoryPilot && FACTORY_PILOT_TOOLS.has(id)) || (githubCredentialStored && FACTORY_GITHUB_READ.has(id))) : config.toolIds;
   const tools = (offeredIds.length ? await usableTools(db, room.id, role, offeredIds) : [])
-    .filter(({ tool }) => input.allowArtifactEdit !== false || !["artifact.propose_revision", "aifactory.save_artifact"].includes(tool.id))
+    .filter(({ tool, setting }) => !pilot || tool.id !== "ops.server_read" ||
+      (setting.config.mode === "live" && setting.config.identity === "agora-read"))
+    .filter(({ tool, setting }) => !pilot || !FACTORY_GITHUB_READ.has(tool.id) ||
+      (setting.config.mode === "live" && Array.isArray(setting.config.allowedRepos) && setting.config.allowedRepos.length > 0))
+    .filter(({ tool }) => input.allowArtifactEdit !== false || !["artifact.propose_revision", "aifactory.save_artifact", "desk.move_task"].includes(tool.id))
     .map(({ tool }) => ({ name: tool.id, description: tool.description, parameters: toolJsonSchema(tool) }));
   const modelToolConfig = pilot ? { ...config, toolIds: tools.map(tool => tool.name) } : config;
 
@@ -256,10 +271,15 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
   const inventoryRequest = config.toolIds.includes(INVENTORY_TOOL)
     && /integracion|conector|inventario|aplicaciones|herramientas|tenemos acceso|podemos usar|conectad|configurad/i.test(fold(input.instruction));
   const discoveryRequest = /\b(?:que herramientas|lista\w* (?:las |tus )?herramientas|herramientas tiene|tools\.discover)\b/.test(fold(input.instruction));
-  const proceedOnServer = !inventoryRequest && !discoveryRequest && asksToProceed(input.instruction) && serverTopic(`${input.instruction}\n${sections.find((section) => section.key === "messages")?.content ?? ""}`);
+  const canReadServer = tools.some(tool => tool.name === "ops.server_read");
+  const proceedOnServer = canReadServer && !inventoryRequest && !discoveryRequest && asksToProceed(input.instruction) && serverTopic(`${input.instruction}\n${sections.find((section) => section.key === "messages")?.content ?? ""}`);
+  const serverSteer = factoryServerRead
+    ? "Por SSH podés comprobar sólo el Hetzner de Ágora. Usá ops.server_read con host 116.203.134.115 y probe agora para consultar el servicio, o system para el sistema. Informá según la salida."
+    : SERVER_READ_STEER;
   let system = composeSystemPrompt(config, sections, input.taskContext)
-    + (proceedOnServer ? `\n\n## Relevamiento\n${SERVER_READ_STEER}` : "");
-  if (factoryPilot) system += "\n\n## Herramientas de AI Factory\nPodés leer código de la copia en Hetzner y registrar propuestas en la mesa con las herramientas del turno. Para demostrar avance citá los archivos que leíste y el artefacto guardado. Un artefacto de cambio de código es una propuesta. Sólo informá un commit o PR cuando una herramienta de GitHub devuelva evidencia real.";
+    + ((factoryServerRead && canReadServer) || proceedOnServer ? `\n\n## Relevamiento\n${serverSteer}` : "");
+  if (factoryPilot) system += "\n\n## Herramientas de AI Factory en Hetzner\nPodés leer código de la copia en Hetzner y registrar propuestas en la mesa con las herramientas del turno. github.connect no está disponible en este despliegue. Una persona administradora carga la credencial de GitHub desde Administración → Conectores → GitHub. Hasta verificar un resultado de lectura en vivo, el acceso a GitHub está pendiente. Para demostrar avance citá los archivos que leíste y el artefacto guardado. Sólo informá un commit o PR cuando una herramienta de GitHub devuelva evidencia real.";
+  if (tools.some(tool => tool.name === "desk.move_task")) system += "\nSi la persona pide mover una tarea existente, buscá los IDs con desk.find_tasks y ejecutá desk.move_task. Confirmá el movimiento sólo con el resultado de la herramienta. Cuando informes el resultado, usá texto normal, sin líneas Proyecto: o Tarea: que vuelvan a registrarla.";
   const hints: RulesHints = {
     agentName: agent.name,
     instruction: input.instruction,
@@ -438,7 +458,7 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
   }
   const readDone = () => calls.some((call) => call.ok && (call.name === "ops.server_read" || call.name === "ops.server_health"));
   if (proceedOnServer && !readDone() && !namesMissingServerConfig(text) && tools.some((tool) => tool.name === "ops.server_read")) {
-    history.push({ role: "user", content: SERVER_READ_STEER });
+    history.push({ role: "user", content: serverSteer });
     try {
       const retry = await job.memo<ModelStep>("model:server-read", async () => {
         await job.progress("Leyendo el servidor", { model: last?.model ?? chain.refs[0] });
@@ -529,7 +549,7 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
   if (!armed && input.instruction.trim() && again) {
     const base = input.instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "");
     const next = serverStall
-      ? SERVER_READ_STEER
+      ? serverSteer
       : talkedOnly
       ? `[seguimiento ${depth + 1}]\nEl turno anterior sólo habló. No repitas el diagnóstico. Dejá cada paso como una línea «Tarea: …», guardá la spec con aifactory.save_artifact y avanzá un cambio real. Pedido: ${base}`
       : `[seguimiento ${depth + 1}]\n${base}`;

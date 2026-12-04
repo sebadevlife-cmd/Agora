@@ -3,6 +3,8 @@ import { createTestContext, type ApiClient, type TestContext } from "./helpers.t
 import { requireRoomAccess } from "../src/lib/access.ts";
 import { loadAgentConfig } from "../src/modules/agents/config.ts";
 import { buildContext } from "../src/modules/agents/context.ts";
+import { runtimeOf } from "../src/modules/jobs/runtime.ts";
+import { executeTool, updateRoomTool } from "../src/modules/tools/service.ts";
 
 let t:TestContext, admin:ApiClient, other:ApiClient, member:ApiClient, base:string;
 const account = { locationId:"pilot01", token:"fixture-private-token" };
@@ -30,6 +32,28 @@ afterAll(async()=>{ await t?.close(); });
 afterEach(()=>vi.restoreAllMocks());
 
 describe("GHL en una sala",()=>{
+  it("una lectura de GHL respeta sala y asignación y sólo devuelve los metadatos", async () => {
+    const roomId = t.seed.rooms.marketing!;
+    const toolId = "ghl.list_workflows";
+    fixture();
+    expect((await admin.post("/ghl/connect", account)).statusCode).toBe(200);
+    vi.restoreAllMocks();
+    const fetchGhl = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+      workflows: [{ id: "flow1", name: "Prueba", status: "draft", privateField: "omitirme" }]
+    }));
+    try {
+      await updateRoomTool(t.db, t.actor("seba"), roomId, toolId, { enabled: true });
+      const input = { roomId, toolId, actor: t.actor("ines"), args: {} };
+      const rt = runtimeOf(t.app.agora);
+      expect(await executeTool(rt, { ...input, agentConfig: { toolIds: [] } })).toMatchObject({ ok: false, error: { code: "tool_not_assigned" } });
+      expect(fetchGhl).not.toHaveBeenCalled();
+      expect(await executeTool(rt, { ...input, agentConfig: { toolIds: [toolId] } })).toMatchObject({
+        ok: true, data: { source: "live", items: [{ id: "flow1", name: "Prueba", status: "draft" }] }
+      });
+      expect(fetchGhl.mock.calls[0]?.[0]).toBe("https://services.leadconnectorhq.com/workflows/?locationId=pilot01");
+      await expect(executeTool(rt, { ...input, actor: t.actor("ana") })).rejects.toMatchObject({ statusCode: 404 });
+    } finally { await admin.post("/ghl/disconnect"); }
+  });
   it("Inés recibe el estado de la subcuenta de Marketing incluso en un seguimiento sin mencionar GHL", async () => {
     const actor = t.actor("ines");
     const { room, role } = await requireRoomAccess(t.db, actor, t.seed.rooms.marketing!);

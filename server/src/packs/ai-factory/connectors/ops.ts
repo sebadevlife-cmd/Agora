@@ -39,6 +39,7 @@ export type ServerCommand = keyof typeof SERVER_COMMANDS;
 /** Lecturas fijas. Ninguna recibe texto del modelo. */
 export const SERVER_READS = {
   system: "uname -srm",
+  agora: "systemctl is-active agora",
   php: "php -v",
   database: "systemctl is-active mysql mariadb postgresql; exit 0",
   moodle: "for p in /var/www/html/moodle/version.php /var/www/moodle/version.php; do if [ -f \"$p\" ]; then php -r 'include $argv[1]; echo \"moodle \",($version??\"?\"),\" \",($release??\"\"),\"\\n\";' \"$p\"; fi; done; exit 0",
