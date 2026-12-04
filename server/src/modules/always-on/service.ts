@@ -8,7 +8,7 @@ import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
 import { agentWakes } from "../desk/ownership.ts";
 import { registerContextProvider } from "../agents/context.ts";
-import { runAgent } from "../agents/runtime.ts";
+import { runAgent, stripToolEcho } from "../agents/runtime.ts";
 import { registerJobHandler, type JobRow } from "../jobs/queue.ts";
 import type { Runtime } from "../jobs/runtime.ts";
 import { complete } from "../llm/gateway.ts";
@@ -39,7 +39,9 @@ export function isStall(text: string): boolean {
 
 /** Sin session.deliver, un cierre vacío no entra a la sala. */
 export function inferOutcome(text: string): "message" | "silent" {
-  const trimmed = text.trim();
+  // El modelo a veces escribe «session.deliver silent» en vez de llamar la herramienta.
+  if (/session\.deliver\W+(?:outcome\W+)?silent\b/i.test(text)) return "silent";
+  const trimmed = stripToolEcho(text);
   if (!trimmed || /^(listo\.?|ok\.?|nada\.?)$/i.test(trimmed)) return "silent";
   return "message";
 }
@@ -513,13 +515,33 @@ export function planNeedsWatch(lines: string[]): boolean {
 
 /** Quien coordinó el plan vuelve a leer el chat, pedir lo que falta y anotar el avance en la mesa. */
 export async function watchCoordination(runtime: Runtime, now = new Date()): Promise<number> {
+  // Salas con agentes activos en las últimas 2 horas, y también las que tienen tareas abiertas
+  // a cargo de un agente aunque los agentes lleven rato callados: si no, el trabajo queda abandonado.
+  // Para no despertar salas olvidadas, eso último exige un mensaje de una persona en las últimas 24 horas.
   const rooms = await runtime.db.query<{ org_id: string; room_id: string }>(
     `SELECT DISTINCT r.org_id, m.room_id
        FROM message m
        JOIN room r ON r.id = m.room_id AND r.archived_at IS NULL
       WHERE m.author_type = 'agent'
         AND m.created_at <= $1::timestamptz - interval '2 minutes'
-        AND m.created_at >= $1::timestamptz - interval '2 hours'`,
+        AND m.created_at >= $1::timestamptz - interval '2 hours'
+     UNION
+     SELECT DISTINCT r.org_id, t.room_id
+       FROM desk_task t
+       JOIN desk_project p ON p.id = t.project_id AND p.status = 'activo'
+       JOIN room r ON r.id = t.room_id AND r.archived_at IS NULL
+      WHERE t.status IN ('pendiente', 'en curso', 'en revision')
+        AND (t.owner_type = 'agent' OR (t.owner_type IS NULL AND p.coordinator_type = 'agent'))
+        AND EXISTS (
+          SELECT 1 FROM message h
+           WHERE h.room_id = t.room_id AND h.author_type = 'human'
+             AND h.created_at >= $1::timestamptz - interval '24 hours'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM message a
+           WHERE a.room_id = t.room_id AND a.author_type = 'agent'
+             AND a.created_at > $1::timestamptz - interval '2 minutes'
+        )`,
     [now]
   );
   let watched = 0;
@@ -1044,7 +1066,7 @@ async function deliverWake(tx: Db, job: JobRow, inboxId: string, text: string) {
     [job.id]
   );
   const outcome = chosen?.outcome ?? inferOutcome(text);
-  const body = (chosen?.body || text).trim();
+  const body = stripToolEcho(chosen?.body || text);
   let messageId: string | null = null;
   if (outcome !== "silent" && body) {
     const posted = outcome === "confirm" ? `Para seguir necesito un sí:\n\n${body}` : body;

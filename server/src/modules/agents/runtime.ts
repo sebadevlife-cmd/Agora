@@ -7,7 +7,7 @@ import type { Actor } from "../../lib/principal.ts";
 import * as messages from "../messages/service.ts";
 import type { JobContext } from "../jobs/queue.ts";
 import type { Runtime } from "../jobs/runtime.ts";
-import { toolJsonSchema } from "../tools/registry.ts";
+import { getTool, toolJsonSchema } from "../tools/registry.ts";
 import { INVENTORY_TOOL } from "../tools/inventory.ts";
 import { observe, type SnapDecision } from "./snap.ts";
 import { executeTool, usableTools, type ToolResult } from "../tools/service.ts";
@@ -146,6 +146,38 @@ const fold = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0
 
 function normalizeMessage(text: string): string {
   return fold(text).replace(/[^\w\s]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Renglones donde el modelo escribió el nombre de una herramienta en vez de llamarla
+ * («session.deliver silent»). No son para la sala.
+ */
+export function stripToolEcho(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !/^\s*[`*_]*session\.deliver\b/i.test(line) && !getTool(line.trim().replace(/^`|`$/g, "")))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** Herramientas que no prueban un trabajo terminado: leer, anotar o hablar no es entregar. */
+const NOT_EVIDENCE = new Set([
+  "session.deliver", "timer.arm", "memory.write", "room.post_message", "desk.add_task", "llm.ask_credential"
+]);
+const EVIDENCE_READS = new Set(["ops.server_read", "ops.server_health", "sandbox.run", "github.read_checks"]);
+
+export function hasWorkEvidence(calls: ReadonlyArray<{ name: string; ok: boolean }>): boolean {
+  return calls.some((call) => call.ok && !NOT_EVIDENCE.has(call.name)
+    && (EVIDENCE_READS.has(call.name) || (getTool(call.name)?.risk ?? "read") !== "read"));
+}
+
+const DONE_TASK_LINE = /^(\s*tarea\s*:.*?\s[-—–]\s*)(?:listo|lista|hecho|hecha)\b/gim;
+
+/** Una tarea que el agente da por lista sin trabajo verificable en el turno queda en revisión. */
+export function holdUnverifiedDone(text: string, calls: ReadonlyArray<{ name: string; ok: boolean }>, wrote: boolean): string {
+  if (wrote || hasWorkEvidence(calls) || !new RegExp(DONE_TASK_LINE.source, "im").test(text)) return text;
+  return `${text.replace(DONE_TASK_LINE, "$1en revision")}\n\nLa dejé en revisión: en este turno no hubo un cambio verificable.`;
 }
 
 export function isDuplicateDraft(text: string, previousText: string | null | undefined): boolean {
@@ -290,7 +322,7 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
       (setting.config.mode === "live" && setting.config.identity === "agora-read"))
     .filter(({ tool, setting }) => !pilot || !FACTORY_GITHUB_READ.has(tool.id) ||
       (setting.config.mode === "live" && Array.isArray(setting.config.allowedRepos) && setting.config.allowedRepos.length > 0))
-    .filter(({ tool }) => input.allowArtifactEdit !== false || !["artifact.propose_revision", "aifactory.save_artifact", "desk.move_task"].includes(tool.id))
+    .filter(({ tool }) => input.allowArtifactEdit !== false || !["artifact.propose_revision", "aifactory.save_artifact", "desk.move_task", "desk.add_task", "desk.update_task"].includes(tool.id))
     .map(({ tool }) => ({ name: tool.id, description: tool.description, parameters: toolJsonSchema(tool) }));
   const modelToolConfig = pilot ? { ...config, toolIds: tools.map(tool => tool.name) } : config;
 
@@ -314,7 +346,21 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
     : SERVER_READ_STEER;
   let system = composeSystemPrompt(config, sections, input.taskContext)
     + ((factoryServerRead && canReadServer) || proceedOnServer ? `\n\n## Relevamiento\n${serverSteer}` : "");
-  if (factoryPilot) system += "\n\n## Herramientas de AI Factory en Hetzner\nPodés leer código de la copia en Hetzner y registrar propuestas en la mesa con las herramientas del turno. github.connect no está disponible en este despliegue. Una persona administradora carga la credencial de GitHub desde Administración → Conectores → GitHub. Hasta verificar un resultado de lectura en vivo, el acceso a GitHub está pendiente. Para demostrar avance citá los archivos que leíste y el artefacto guardado. Sólo informá un commit o PR cuando una herramienta de GitHub devuelva evidencia real.";
+  if (factoryPilot) {
+    // El estado real de GitHub en este turno: no pedir una credencial que ya está en la bóveda.
+    const github = tools.some(tool => tool.name.startsWith("github."))
+      ? "GitHub está conectado con la credencial de la bóveda: usá las herramientas github.* del turno para leer, crear la rama, commitear y abrir el PR."
+      : githubCredentialStored
+      ? "La credencial de GitHub ya está guardada en la bóveda, pero en esta sala GitHub no está en modo en vivo con repos permitidos. Decilo así y pedí que lo habiliten en las herramientas de la sala. No pidas cargar la credencial."
+      : "No hay credencial de GitHub en la bóveda. Una persona administradora la carga desde Administración → Conectores → GitHub.";
+    system += `\n\n## Herramientas de AI Factory en Hetzner\nPodés leer código de la copia en Hetzner y registrar propuestas en la mesa con las herramientas del turno. github.connect no está disponible en este despliegue. ${github} Para demostrar avance citá los archivos que leíste y el artefacto guardado. Sólo informá un commit o PR cuando una herramienta de GitHub devuelva evidencia real.`;
+  }
+  if (tools.some(tool => tool.name === "tools.discover")) {
+    system += "\n\n## Credenciales y permisos\nAntes de decir que falta una credencial, un conector o un permiso, consultá tools.discover: muestra qué credenciales están guardadas en la bóveda (sin valores), qué herramientas las usan y qué agentes las tienen. Si la credencial está guardada y la herramienta está en tu turno, usala.";
+  }
+  if (tools.some(tool => tool.name === "desk.update_task")) {
+    system += "\n\n## Mesa de trabajo\nManejá la mesa con herramientas: desk.find_tasks para ver tareas, estados y responsables; desk.add_task para crear una tarea y asignarla; desk.update_task para tomarla (owner «yo»), asignarla a otro agente o persona de la sala, o cambiar su estado. Marcá listo sólo con evidence (PR, commit, artefacto o salida de una herramienta); si no la hay, dejala en curso o en revision.";
+  }
   if (tools.some(tool => tool.name === "desk.move_task")) system += "\nSi la persona pide mover una tarea existente, buscá los IDs con desk.find_tasks y ejecutá desk.move_task. Confirmá el movimiento sólo con el resultado de la herramienta. Cuando informes el resultado, usá texto normal, sin líneas Proyecto: o Tarea: que vuelvan a registrarla.";
   const hints: RulesHints = {
     agentName: agent.name,
@@ -580,6 +626,7 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
   } else if (claimsRegisteredWork(finalText) && !wrote) {
     finalText = "No lo registré. Sigue pendiente.";
   }
+  finalText = holdUnverifiedDone(stripToolEcho(finalText), calls, wrote);
   const serverStall = proceedOnServer && !calls.some((call) => call.ok && (call.name === "ops.server_read" || call.name === "ops.server_health")) && !namesMissingServerConfig(finalText);
   // Repetido: no se publica lo que ya dijo este agente u otro desde el último mensaje humano.
   // La mesa se arma con los renglones «Proyecto/Tarea/Avance» de cada mensaje publicado,
