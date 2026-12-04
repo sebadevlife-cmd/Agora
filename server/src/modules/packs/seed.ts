@@ -9,6 +9,7 @@ export interface DemoSeed {
   agents: Record<string, string>;
   rooms: Record<string, string>;
   artifacts: Record<string, string>;
+  samples?: boolean;
 }
 
 export type PackSeed = (db: Db, seed: DemoSeed) => Promise<void>;

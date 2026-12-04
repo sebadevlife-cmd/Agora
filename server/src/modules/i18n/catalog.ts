@@ -185,7 +185,7 @@ export const CATALOG: Array<{ key: string; es: string; en: string }> = [
   { key: "home.use.4.lead", es: "Aprueba lo sensible.", en: "Approve what is sensitive." },
   { key: "home.use.4.body", es: "Fusionar, desplegar o publicar espera un sí de una persona.", en: "Merging, deploying, or publishing waits for a person's yes." },
   { key: "dialog.create.title", es: "Crear sala", en: "Create room" },
-  { key: "dialog.create.body", es: "Reúne al equipo y elige la primera pieza que van a trabajar.", en: "Gather the team and choose the first piece you will work on." },
+  { key: "dialog.create.body", es: "Reuní al equipo en una sala con la mesa de trabajo vacía.", en: "Bring your team into a room with an empty workbench." },
   { key: "dialog.members.title", es: "Participantes", en: "Participants" },
   { key: "dialog.search.title", es: "Buscar en el espacio de trabajo", en: "Search the workspace" },
   { key: "dialog.edit.title", es: "Editar pieza", en: "Edit piece" },

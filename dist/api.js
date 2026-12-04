@@ -85,7 +85,7 @@
 
   const LIVE_EVENTS = [
     "snapshot", "room.created", "room.archived", "room.deleted", "room.member_added", "room.member_removed", "message.created",
-    "artifact.created", "artifact.revision_created", "soul.updated", "drive.file_added", "drive.file_removed",
+    "artifact.created", "artifact.revision_created", "artifact.archived", "soul.updated", "drive.file_added", "drive.file_removed",
     "meet.participant_joined", "meet.participant_left", "meet.started", "meet.finished", "meet.settings_updated",
     "meet.recording_changed", "meet.transcript_segment", "meet.agent_invited", "meet.agent_joined", "meet.agent_left",
     "meet.summary_ready", "meet.guest_link_created",
@@ -228,6 +228,20 @@
           upsertPiece(room, payload.artifact, payload.artifact.currentRevision);
           if (!room.artifactMeta) setArtifact(room, payload.artifact, []);
           break;
+        case "artifact.archived": {
+          room.pieces = (room.pieces || []).filter(piece => piece.id !== payload.artifactId);
+          if (room.artifactMeta?.id !== payload.artifactId) break;
+          room.artifact = null;
+          room.artifactMeta = null;
+          room.versions = [];
+          void api.get(`/rooms/${room.id}/artifacts`).then(({ artifacts }) => {
+            if (!room.artifactMeta && artifacts?.[0]) {
+              setArtifact(room, artifacts[0], []);
+              changed(room.id, { type: "artifact.archived" });
+            }
+          }).catch(() => {});
+          break;
+        }
         case "artifact.revision_created": {
           const meta = { ...payload.artifact, currentRevision: payload.revision };
           upsertPiece(room, meta, payload.revision);
@@ -395,11 +409,6 @@
       if (!name) return null;
       const members = (options.members || []).filter((id) => id !== me.id && directory[id]).map((id) => ({ type: directory[id].type, id }));
       const { room: dto } = await api.post("/rooms", { name, description: String(options.description || "").trim().slice(0, 500), kind: options.kind === "department" ? "department" : "project", members });
-      const description = String(options.description || "").trim();
-      const content = options.type === "poster"
-        ? { name: "Cartel de " + name, headline: name, subtitle: description, color: palette.azul, points: [] }
-        : { name: "Documento de trabajo", headline: name, subtitle: description, points: [], color: palette.azul, ...options.brief };
-      await api.post(`/rooms/${dto.id}/artifacts`, { type: options.type === "poster" ? "poster" : "document", title: content.name, content, note: "Creación de la pieza" });
       const room = blankRoom(dto);
       state.rooms.push(room);
       return room;

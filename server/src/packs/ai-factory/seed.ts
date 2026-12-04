@@ -195,5 +195,5 @@ export async function seedAiFactory(db: Db, seed: DemoSeed, options: { runtime?:
 }
 
 registerPackSeed("ai-factory", async (db, seed) => {
-  await seedAiFactory(db, seed);
+  await seedAiFactory(db, seed, { run: seed.samples !== false });
 });

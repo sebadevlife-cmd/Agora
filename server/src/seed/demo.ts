@@ -105,6 +105,7 @@ export interface SeedResult {
   rooms: Record<string, string>;
   artifacts: Record<string, string>;
   emails: Record<string, string>;
+  samples: boolean;
 }
 
 async function insertOrg(q: Queryable, slug: string, name: string) {
@@ -139,13 +140,13 @@ async function insertAgent(q: Queryable, orgId: string, agent: PersonSeed & { de
  * (Taller Sur) para probar el aislamiento entre organizaciones. Usa los servicios reales,
  * así que también deja los eventos en el outbox.
  */
-export async function seedDemo(db: Db, options: { password: string; packs?: boolean }): Promise<SeedResult | { created: false }> {
+export async function seedDemo(db: Db, options: { password: string; packs?: boolean; samples?: boolean }): Promise<SeedResult | { created: false }> {
   const [existing] = await db.query("SELECT id FROM organization WHERE slug = 'estudio-norte'");
   if (existing) return { created: false };
 
   const passwordHash = await hashPassword(options.password);
   const result: SeedResult = {
-    created: true, orgId: "", otherOrgId: "", users: {}, agents: {}, rooms: {}, artifacts: {}, emails: {}
+    created: true, orgId: "", otherOrgId: "", users: {}, agents: {}, rooms: {}, artifacts: {}, emails: {}, samples: options.samples === true
   };
 
   await db.tx(async (q) => {
@@ -175,6 +176,7 @@ export async function seedDemo(db: Db, options: { password: string; packs?: bool
       members: seed.members.map(principal)
     });
     result.rooms[seed.slug] = room.id;
+    if (!result.samples) continue;
     const author = seed.members.find((key) => result.agents[key]) ?? "seba";
     const artifact = await artifacts.createArtifact(db, as(author), room.id, {
       type: "document", title: seed.piece.name, content: seed.piece, note: "Primera versión"
@@ -191,31 +193,33 @@ export async function seedDemo(db: Db, options: { password: string; packs?: bool
     description: "Campaña de lanzamiento de la colección Forma.", members: ["nico", "clara", "julia"].map(principal)
   });
   result.rooms.forma = forma.id;
-  const clara = as("clara");
-  const earlierPoster = { ...posterPiece(), color: palette.negro, subtitle: "Diseño para todos los días." };
-  const poster = await artifacts.createArtifact(db, clara, forma.id, {
-    type: "poster", title: "Cartel de campaña", content: earlierPoster, note: "Composición inicial"
-  });
-  result.artifacts.forma = poster.id;
-  const v11 = await artifacts.createRevision(db, clara, forma.id, poster.id, {
-    baseRevisionId: poster.currentRevisionId, content: { ...earlierPoster, color: palette.azul }, note: "Primera prueba de color"
-  });
-  const v12 = await artifacts.createRevision(db, clara, forma.id, poster.id, {
-    baseRevisionId: v11.revision.id, content: posterPiece(), note: "Cartel en azul cobalto"
-  });
-  await messages.postMessage(db, seba, forma.id, {
-    idempotencyKey: "seed:forma:m1",
-    text: "Equipo, arranquemos con la identidad visual de Forma. Quiero que la pieza de lanzamiento ponga el objeto en primer plano."
-  });
-  await messages.postMessage(db, as("nico"), forma.id, {
-    idempotencyKey: "seed:forma:m2",
-    text: "Me quedaría con una idea simple: objetos para habitar. Habla de cómo se vive el diseño y nos da un hilo para toda la campaña."
-  });
-  await messages.postMessage(db, clara, forma.id, {
-    idempotencyKey: "seed:forma:m3",
-    text: "Probé la composición con azul cobalto y un fondo cálido. Les dejo la nueva versión del cartel en la mesa de trabajo.",
-    artifactRevisionId: v12.revision.id
-  });
+  if (result.samples) {
+    const clara = as("clara");
+    const earlierPoster = { ...posterPiece(), color: palette.negro, subtitle: "Diseño para todos los días." };
+    const poster = await artifacts.createArtifact(db, clara, forma.id, {
+      type: "poster", title: "Cartel de campaña", content: earlierPoster, note: "Composición inicial"
+    });
+    result.artifacts.forma = poster.id;
+    const v11 = await artifacts.createRevision(db, clara, forma.id, poster.id, {
+      baseRevisionId: poster.currentRevisionId, content: { ...earlierPoster, color: palette.azul }, note: "Primera prueba de color"
+    });
+    const v12 = await artifacts.createRevision(db, clara, forma.id, poster.id, {
+      baseRevisionId: v11.revision.id, content: posterPiece(), note: "Cartel en azul cobalto"
+    });
+    await messages.postMessage(db, seba, forma.id, {
+      idempotencyKey: "seed:forma:m1",
+      text: "Equipo, arranquemos con la identidad visual de Forma. Quiero que la pieza de lanzamiento ponga el objeto en primer plano."
+    });
+    await messages.postMessage(db, as("nico"), forma.id, {
+      idempotencyKey: "seed:forma:m2",
+      text: "Me quedaría con una idea simple: objetos para habitar. Habla de cómo se vive el diseño y nos da un hilo para toda la campaña."
+    });
+    await messages.postMessage(db, clara, forma.id, {
+      idempotencyKey: "seed:forma:m3",
+      text: "Probé la composición con azul cobalto y un fondo cálido. Les dejo la nueva versión del cartel en la mesa de trabajo.",
+      artifactRevisionId: v12.revision.id
+    });
+  }
 
   const ana = as("ana", result.otherOrgId);
   const { room: operaciones } = await rooms.createRoom(db, ana, {
@@ -223,7 +227,7 @@ export async function seedDemo(db: Db, options: { password: string; packs?: bool
     description: "Coordinación diaria del taller.", members: [principal("bruno")]
   });
   result.rooms.operaciones = operaciones.id;
-  await messages.postMessage(db, ana, operaciones.id, { idempotencyKey: "seed:operaciones:m0", text: "Hola, equipo del taller." });
+  if (result.samples) await messages.postMessage(db, ana, operaciones.id, { idempotencyKey: "seed:operaciones:m0", text: "Hola, equipo del taller." });
 
   await seedSouls(db, result);
   // Los packs de departamento siembran encima; en tests es opt-in (runPackSeeds) para no mover los datos base.
