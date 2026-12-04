@@ -10,7 +10,7 @@ async function query(ctx: ToolContext, path: (location: string) => string) {
   if (!account) throw conflict("ghl_disconnected", "Conectá primero una subcuenta de GoHighLevel.");
   const { location_id: location, token_ciphertext: ciphertext } = account;
   const token = open(masterKey(ctx.env.vaultMasterKey, ctx.env.production), ctx.actor.orgId, "ghl." + location, ciphertext);
-  return ghlRequest(token, path(encodeURIComponent(location)));
+  return z.record(z.string(), z.unknown()).parse(await ghlRequest(token, path(encodeURIComponent(location))));
 }
 
 const row = z.object({ id: z.string().optional(), name: z.string().optional(), status: z.string().optional(),
