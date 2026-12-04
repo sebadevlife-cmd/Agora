@@ -1,4 +1,5 @@
 import { z } from "zod";
+import "./tools.ts";
 import { actorOf } from "../../lib/auth.ts";
 import { defineModule } from "../../lib/module.ts";
 import { registerContextProvider } from "../agents/context.ts";

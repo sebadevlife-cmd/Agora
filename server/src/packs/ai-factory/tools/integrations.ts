@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { AppError, badRequest } from "../../../lib/errors.ts";
+import "./restart.ts";
+import { AppError, badRequest, forbidden } from "../../../lib/errors.ts";
 import * as artifacts from "../../../modules/artifacts/service.ts";
 import { registerTool, type ToolContext } from "../../../modules/packs/index.ts";
 import { flowEdgeSchema, flowNodeSchema } from "../artifacts.ts";
@@ -106,8 +107,10 @@ registerTool({
 
 // --- Servidores (SSH) ----------------------------------------------------------------------
 
-async function opsFor(ctx: ToolContext): Promise<OpsApi> {
-  const { mode, secret } = await resolveMode(ctx, SECRETS.ssh);
+const AGORA_READ_KEY = "ssh.agora_read";
+
+async function opsFor(ctx: ToolContext, secretName = SECRETS.ssh as string): Promise<OpsApi> {
+  const { mode, secret } = await resolveMode(ctx, secretName);
   if (mode === "mock") return new MockOps(ctx.db, ctx.actor.orgId);
   return new LiveOps(secret!, {
     user: setting(ctx, "user", "AIFACTORY_SSH_USER", "agora"),
@@ -141,14 +144,23 @@ registerTool({
   category: "ops",
   risk: "read",
   defaultEnabled: true,
-  secrets: [SECRETS.ssh],
+  secrets: [SECRETS.ssh, AGORA_READ_KEY],
   input: z.object({
     host,
     probe: z.enum(Object.keys(SERVER_READS) as [ServerRead, ...ServerRead[]]).default("survey")
   }),
   async handler(input, ctx) {
-    const api = await opsFor(ctx);
+    const dedicated = ctx.config.identity === "agora-read";
+    if (dedicated && ctx.actor.principal.type === "agent" &&
+        (!Array.isArray(ctx.config.allowedAgentIds) || !ctx.config.allowedAgentIds.includes(ctx.actor.principal.id))) {
+      throw forbidden("Este acceso SSH está asignado a Fede y Dani en AI Factory.");
+    }
+    if (dedicated && (ctx.config.mode !== "live" || !["system", "agora"].includes(input.probe))) {
+      throw badRequest("ssh_probe_not_enabled", "Usá el modo live y la lectura system o agora para este acceso.");
+    }
+    const api = await opsFor(ctx, dedicated ? AGORA_READ_KEY : SECRETS.ssh);
     const result = await api.read(input.host, input.probe);
+    if (dedicated && result.exitCode !== 0) throw badRequest("ssh_read_failed", `La lectura SSH devolvió el código ${result.exitCode}.`);
     return {
       data: { ...result, mode: api.mode },
       summary: `${input.host} ${input.probe}: código ${result.exitCode}. ${result.output.slice(0, 500)}`

@@ -3,6 +3,7 @@ import { requireRoomAccess } from "../../lib/access.ts";
 import { actorOf } from "../../lib/auth.ts";
 import { defineModule } from "../../lib/module.ts";
 import "./core.ts";
+import "./public-docs.ts";
 import * as service from "./service.ts";
 
 const roomParams = z.object({ roomId: z.string() });

@@ -1,0 +1,14 @@
+[Unit]
+Description=Actualizar el índice de código de Ágora
+
+[Service]
+Type=oneshot
+ExecStart=/data/agora-graphify/venv/bin/python /data/agora/server/src/modules/graphify/indexer.py
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/data/agora-graphify
+ProtectHome=true
+Environment=HOME=/data/agora-graphify
+Environment=PYTHONUTF8=1
