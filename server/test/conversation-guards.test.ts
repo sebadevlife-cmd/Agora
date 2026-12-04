@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { registerModelProvider } from "../src/modules/agents/models/index.ts";
-import { isDuplicateDraft, outcomeReply, readableReply, repeatsRecentMessages } from "../src/modules/agents/runtime.ts";
+import { hasWorkEvidence, holdUnverifiedDone, isDuplicateDraft, outcomeReply, readableReply, repeatsRecentMessages, stripToolEcho } from "../src/modules/agents/runtime.ts";
 import { triggerOf } from "../src/modules/agents/module.ts";
 import { AGENT_REPLY_JOB } from "../src/modules/agents/trigger.ts";
 import { runtimeOf, type Runtime } from "../src/modules/jobs/runtime.ts";
@@ -240,5 +240,24 @@ describe("guarda de ronda repetida entre agentes", () => {
   it("no toca respuestas cortas ni salas sin mensajes de agentes", () => {
     expect(repeatsRecentMessages("Listo, quedó.", [plan])).toBe(false);
     expect(repeatsRecentMessages(fede, [])).toBe(false);
+  });
+});
+
+describe("eco de herramientas y listo sin evidencia", () => {
+  it("saca de la sala el «session.deliver silent» escrito como texto", () => {
+    expect(stripToolEcho("session.deliver silent")).toBe("");
+    expect(stripToolEcho("Revisé la mesa.\n\n`session.deliver` message")).toBe("Revisé la mesa.");
+    expect(stripToolEcho("Revisé github.com y quedó así.")).toBe("Revisé github.com y quedó así.");
+  });
+
+  it("deja en revisión una tarea que el agente da por lista sin trabajo verificable", () => {
+    const claim = "Tarea: Revisar la maquetación de las tarjetas — listo\nAvance: aplicada la solución.";
+    const held = holdUnverifiedDone(claim, [{ name: "local.read_file", ok: true }], false);
+    expect(held).toContain("Tarea: Revisar la maquetación de las tarjetas — en revision");
+    expect(held).toContain("no hubo un cambio verificable");
+    expect(holdUnverifiedDone(claim, [{ name: "ops.server_read", ok: true }], false)).toBe(claim);
+    expect(holdUnverifiedDone(claim, [], true)).toBe(claim);
+    expect(holdUnverifiedDone("Tarea: Revisar — en curso", [], false)).toBe("Tarea: Revisar — en curso");
+    expect(hasWorkEvidence([{ name: "session.deliver", ok: true }, { name: "timer.arm", ok: true }])).toBe(false);
   });
 });
