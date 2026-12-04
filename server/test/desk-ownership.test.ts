@@ -1,11 +1,136 @@
-import { describe, expect, it } from "vitest";
-import { agentForSkill, humanCommitment, isCoordinatorRole, isPlaceholderPart, namedProjects, projectRemoval, serverReadEvidence, skillFor, surveyTaskTitle, taskOwner, taskStem } from "../src/modules/desk/ownership.ts";
+import { describe, expect, it, vi } from "vitest";
+import { agentForSkill, humanCommitment, isCoordinatorRole, isPlaceholderPart, namedProjects, projectRemoval, serverReadEvidence, skillFor, surveyTaskTitle, syncDeskMessage, taskOwner, taskStem } from "../src/modules/desk/ownership.ts";
+import { createTestContext } from "./helpers.ts";
+import { runtimeOf } from "../src/modules/jobs/runtime.ts";
+import { executeTool, updateRoomTool } from "../src/modules/tools/service.ts";
+import { triggerOf } from "../src/modules/agents/module.ts";
+import { updateRoomAgentConfig } from "../src/modules/agents/service.ts";
+import { postMessage } from "../src/modules/messages/service.ts";
+import { createRoom } from "../src/modules/rooms/service.ts";
+import { seedFactoryAgents } from "../src/packs/ai-factory/seed.ts";
 
 const tomas = { id: "tomas", slug: "tomas", name: "Tomás", role: "Automatización de marketing" };
 const facundo = { id: "facundo", slug: "facundo", name: "Facundo", role: "Edición de video" };
 const ines = { id: "ines", slug: "ines", name: "Inés", role: "Coordinación de marketing" };
 
 describe("responsable de la mesa", () => {
+  it("guarda cada tarea en su propio proyecto cuando un mensaje menciona varios", async () => {
+    const t = await createTestContext();
+    try {
+      const desk = await t.db.tx(q => syncDeskMessage(q, {
+        orgId: t.seed.orgId, roomId: t.seed.rooms.marketing!, author: t.actor("seba").principal,
+        text: "Proyecto: Automatización comercial de prueba\nTarea: Revisar formularios\n\nProyecto: Bandeja interna de preguntas\nTarea: Definir estados de cola"
+      }));
+      expect(desk?.projects).toEqual(expect.arrayContaining([
+        expect.objectContaining({ title: "Automatización comercial de prueba", tasks: [expect.objectContaining({ title: "Revisar formularios" })] }),
+        expect.objectContaining({ title: "Bandeja interna de preguntas", tasks: [expect.objectContaining({ title: "Definir estados de cola" })] })
+      ]));
+    } finally { await t.close(); }
+  });
+
+  it("mueve una tarea existente sin duplicarla y exige permiso de sala", async () => {
+    const t = await createTestContext();
+    try {
+      const roomId = t.seed.rooms.marketing!;
+      const owner = t.actor("seba");
+      const agent = t.actor("ines");
+      const desk = await t.db.tx(q => syncDeskMessage(q, {
+        orgId: t.seed.orgId, roomId, author: owner.principal,
+        text: "Proyecto: Automatización comercial de prueba\nTarea: Revisar formularios\n\nProyecto: Bandeja interna de preguntas"
+      }));
+      const from = desk!.projects.find(project => project.title.startsWith("Automatización"))!;
+      const to = desk!.projects.find(project => project.title.startsWith("Bandeja"))!;
+      const task = from.tasks[0]!;
+      const toolId = "desk.move_task";
+      await updateRoomTool(t.db, owner, roomId, toolId, { enabled: true, config: { allowedAgentIds: [agent.principal.id] } });
+      const rt = runtimeOf(t.app.agora);
+      const args = { taskId: task.id, sourceProjectId: from.id, destinationProjectId: to.id };
+      const input = { toolId, roomId, args, actor: agent, agentConfig: { toolIds: [toolId] } };
+      expect(await executeTool(rt, { ...input, actor: t.actor("nico") })).toMatchObject({ ok: false });
+      await expect(executeTool(rt, { ...input, actor: t.actor("ana") })).rejects.toMatchObject({ statusCode: 404 });
+      expect(await executeTool(rt, input)).toMatchObject({ ok: true, data: { moved: true, taskId: task.id } });
+      expect(await executeTool(rt, input)).toMatchObject({ ok: true, data: { moved: false } });
+      expect(await t.db.query("SELECT project_id,status FROM desk_task WHERE id=$1", [task.id])).toEqual([{ project_id: to.id, status: task.status }]);
+      expect(await t.db.query("SELECT status FROM tool_audit WHERE tool_id=$1 AND actor_id=$2", [toolId, agent.principal.id])).toHaveLength(2);
+    } finally { await t.close(); }
+  });
+
+  it("un agente crea, toma, asigna y cierra tareas de la mesa con herramientas", async () => {
+    const t = await createTestContext();
+    try {
+      const roomId = t.seed.rooms.marketing!;
+      const owner = t.actor("seba");
+      const ines = t.actor("ines");
+      const desk = await t.db.tx(q => syncDeskMessage(q, { orgId: t.seed.orgId, roomId, author: owner.principal, text: "Proyecto: Campaña de diciembre" }));
+      const projectId = desk!.projects.find(project => project.title === "Campaña de diciembre")!.id;
+      const rt = runtimeOf(t.app.agora);
+      const run = (toolId: string, args: object) => executeTool(rt, { toolId, roomId, args, actor: ines, agentConfig: { toolIds: [toolId] } });
+      const added = await run("desk.add_task", { title: "Preparar el informe semanal", projectId, owner: "yo" });
+      expect(added).toMatchObject({ ok: true });
+      const taskId = (added as { data: { taskId: string } }).data.taskId;
+      const state = async () => (await t.db.query<{ owner_id: string; status: string; details: string | null }>(
+        "SELECT owner_id, status, details FROM desk_task WHERE id = $1", [taskId]))[0];
+      expect(await state()).toMatchObject({ owner_id: ines.principal.id, status: "pendiente" });
+      expect(await run("desk.update_task", { taskId, owner: "Nico", status: "en curso" })).toMatchObject({ ok: true });
+      expect(await state()).toMatchObject({ owner_id: t.seed.agents.nico, status: "en curso" });
+      // Listo sin evidencia no pasa; con evidencia queda anotada en la tarea.
+      expect(await run("desk.update_task", { taskId, status: "listo" })).toMatchObject({ ok: false });
+      expect(await state()).toMatchObject({ status: "en curso" });
+      expect(await run("desk.update_task", { taskId, status: "listo", evidence: "PR #12 con el informe" })).toMatchObject({ ok: true });
+      expect(await state()).toMatchObject({ status: "listo", details: expect.stringContaining("Evidencia: PR #12 con el informe") });
+      expect(await run("desk.update_task", { taskId, owner: "Alguien que no está" })).toMatchObject({ ok: false });
+      expect(await run("desk.find_tasks", { query: "informe semanal" })).toMatchObject({
+        ok: true, data: { tasks: [expect.objectContaining({ id: taskId, owner: "Nico", status: "listo" })] }
+      });
+    } finally { await t.close(); }
+  });
+
+  it("una mención a Dani busca y mueve la tarea, y publica el evento para la mesa", async () => {
+    const t = await createTestContext();
+    const rt = runtimeOf(t.app.agora);
+    try {
+      const owner = t.actor("seba");
+      const seeded = (await seedFactoryAgents(t.db, t.seed))!;
+      const agentId = seeded.agents["aifactory.devops"]!;
+      const { room } = await createRoom(t.db, owner, {
+        name: "AI Factory", members: [{ id: agentId, type: "agent", role: "agent" }]
+      });
+      const fixture = (await t.db.tx(q => syncDeskMessage(q, { orgId: t.seed.orgId, roomId: room.id, author: owner.principal,
+        text: "Proyecto: Automatización comercial de prueba\nTarea: Revisar formularios\n\nProyecto: Bandeja interna de preguntas" })))!;
+      const from = fixture.projects.find(p => p.title.startsWith("Automatización"))!;
+      const to = fixture.projects.find(p => p.title.startsWith("Bandeja"))!;
+      const task = from.tasks[0]!;
+      const read = "desk.find_tasks", write = "desk.move_task";
+      await updateRoomTool(t.db, owner, room.id, read, { enabled: true });
+      await updateRoomTool(t.db, owner, room.id, write, { enabled: true, config: { allowedAgentIds: [agentId] } });
+      await updateRoomAgentConfig(rt, owner, room.id, agentId, { toolIds: [read, write] });
+      rt.env.providerEnv = { SUBQ_ENABLED: "true", GOOGLE_API_KEY: "synthetic" };
+      rt.env.maxTurns = 4;
+      rt.env.streaming = false;
+      const reply = (part: object) => Response.json({
+        candidates: [{ content: { role: "model", parts: [part] }, finishReason: "STOP" }]
+      });
+      const provider = vi.spyOn(globalThis, "fetch")
+        .mockResolvedValueOnce(reply({ functionCall: { name: "desk__find_tasks", args: { query: "Revisar formularios" } } }))
+        .mockResolvedValueOnce(reply({ functionCall: { name: "desk__move_task", args: {
+          taskId: task.id, sourceProjectId: from.id, destinationProjectId: to.id
+        } } }))
+        .mockResolvedValueOnce(reply({ text: "Moví la tarea a Bandeja interna de preguntas." }));
+      await triggerOf(rt).pollOnce();
+      const { message } = await postMessage(t.db, owner, room.id, {
+        idempotencyKey: "test-desk-move-chat", text: "@Dani, mové Revisar formularios a Bandeja interna de preguntas."
+      });
+      await triggerOf(rt).pollOnce();
+      await rt.queue.drain({ ignoreDelay: true });
+      expect(provider).toHaveBeenCalledTimes(3);
+      expect(await t.db.query("SELECT project_id FROM desk_task WHERE id=$1", [task.id])).toEqual([{ project_id: to.id }]);
+      expect(await t.db.query("SELECT tool_id,status FROM tool_audit WHERE actor_id=$1 AND room_id=$2 ORDER BY created_at", [agentId, room.id])).toEqual([
+        { tool_id: read, status: "ok" }, { tool_id: write, status: "ok" }
+      ]);
+      expect(await t.db.query("SELECT 1 FROM event_outbox WHERE room_id=$1 AND type='desk.updated'", [room.id])).toHaveLength(1);
+      expect(await t.db.query("SELECT text FROM message WHERE reply_to=$1", [message.id])).toEqual([{ text: "Moví la tarea a Bandeja interna de preguntas." }]);
+    } finally { vi.restoreAllMocks(); await t.close(); }
+  });
   it("anota lo que la persona declara que va a hacer", () => {
     expect(humanCommitment("yo buscaré los limones")).toBe("buscaré los limones");
     expect(humanCommitment("Me encargo de la prueba de WhatsApp")).toBe("la prueba de WhatsApp");

@@ -34,7 +34,7 @@ export async function createTestContext(overrides: Partial<Config> = {}): Promis
   const db = url ? createPgDb(url) : await createPgliteDb("memory://");
   if (url) await db.exec("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
   await migrate(db);
-  const seed = await seedDemo(db, { password: TEST_PASSWORD });
+  const seed = await seedDemo(db, { password: TEST_PASSWORD, samples: true });
   if (!seed.created) throw new Error("La base de prueba no estaba vacía.");
   const config = loadConfig(
     { NODE_ENV: "test" },

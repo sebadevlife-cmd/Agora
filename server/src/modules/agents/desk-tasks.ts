@@ -23,7 +23,7 @@ export function taskStem(text: string): string {
 
 function taskStatus(text: string): DeskTask["status"] | "" {
   const hit = fold(text).match(/\s+[-—–]\s+(pendiente|en curso|en revision|listo|hecho|bloqueado|bloqueada)\b/);
-  if (!hit) return "";
+  if (!hit?.[1]) return "";
   if (hit[1] === "listo" || hit[1] === "hecho") return "listo";
   if (hit[1].startsWith("bloquead")) return "bloqueado";
   if (hit[1] === "pendiente") return "pendiente";

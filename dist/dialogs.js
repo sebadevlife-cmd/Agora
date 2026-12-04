@@ -57,7 +57,6 @@
     return `<form data-form="create" class="ag-form"><label class="ag-field"><span>${escape(tt('dialog.template'))}</span><select name="workspaceTemplate"><option value="">${escape(tt('dialog.custom'))}</option>${window.AgoraWorkspace.templates.map((item,i)=>`<option value="${i}">${escape(item[0])}</option>`).join('')}</select></label>${field('name', tt('dialog.roomName'), '', { required: false, focus: true, max: 80, placeholder: tt('dialog.roomNameHint') })}
       ${field('description', tt('dialog.description'), '', { multi: true, max: 320, placeholder: tt('dialog.descriptionHint') })}
       <fieldset><legend>${escape(tt('dialog.roomKind'))}</legend>${options('kind', [['project', tt('tag.project'), ctx.icon('layers', 16)], ['department', tt('tag.department'), ctx.icon('building-2', 16)]], 'project')}</fieldset>
-      <fieldset><legend>${escape(tt('dialog.piece'))}</legend>${options('type', [['document', tt('dialog.document'), ctx.icon('file-text', 16)], ['poster', tt('dialog.poster'), ctx.icon('image', 16)]], 'document')}</fieldset>
       <fieldset><legend>${escape(tt('dialog.members.title'))}</legend><div class="ag-people">${people.map((p) => member(ctx, p, { select: true, checked: p.id === ctx.M.currentUser || (p.key ?? p.id) === 'nico', fixed: p.id === ctx.M.currentUser })).join('')}</div></fieldset>
       ${formActions(tt('dialog.create.title'), ctx.icon('plus', 15))}</form>`;
   }
@@ -170,7 +169,6 @@
       form.elements.namedItem('name').value = template?.[0] || '';
       form.elements.description.value = template?.[2] || '';
       form.elements.kind.value = template?.[1] || 'project';
-      form.elements.type.value = 'document';
       for (const box of form.querySelectorAll('[name="members"]:enabled')) {
         const person = ctx.M.people[box.value];
         const factorySlug = /^(tech-lead|fullstack|frontend|devops|qa|seguridad|automatizaciones|soporte-it)$/;
@@ -203,7 +201,7 @@
           const template = str('workspaceTemplate') === '' ? null : window.AgoraWorkspace.templates[Number(str('workspaceTemplate'))];
           if (!str('name') && !template) throw Error('Escribí un nombre para la sala.');
           const roster = [...new Set([ctx.M.currentUser, ...selected])];
-          const room = await ctx.M.createRoom(ctx.state, { name: str('name') || template?.[0], description: str('description'), kind: str('kind'), members: roster, type: str('type'), brief: template?.[3] === 'ai-factory' ? window.AgoraWorkspace.factoryBrief : null });
+          const room = await ctx.M.createRoom(ctx.state, { name: str('name') || template?.[0], description: str('description'), kind: str('kind'), members: roster });
           if (!room) throw Error('No se pudo crear la sala. Revisá el nombre.');
           dialog.close(); ctx.onRoom(room.id); ctx.toast('Sala creada');
         } else if (mode === 'members') {

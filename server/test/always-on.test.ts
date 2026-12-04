@@ -27,6 +27,8 @@ describe("always-on", () => {
     expect(inferOutcome("")).toBe("silent");
     expect(inferOutcome("Listo.")).toBe("silent");
     expect(inferOutcome("Hay un PR para revisar.")).toBe("message");
+    expect(inferOutcome("session.deliver silent")).toBe("silent");
+    expect(inferOutcome(["Nada nuevo.", "session.deliver outcome: silent"].join("\n"))).toBe("silent");
   });
 
   it("guarda memoria, encola un evento una sola vez y despierta de a una sesión", async () => {

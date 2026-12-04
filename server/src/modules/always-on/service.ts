@@ -8,7 +8,7 @@ import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
 import { agentWakes } from "../desk/ownership.ts";
 import { registerContextProvider } from "../agents/context.ts";
-import { runAgent } from "../agents/runtime.ts";
+import { runAgent, stripToolEcho } from "../agents/runtime.ts";
 import { registerJobHandler, type JobRow } from "../jobs/queue.ts";
 import type { Runtime } from "../jobs/runtime.ts";
 import { complete } from "../llm/gateway.ts";
@@ -39,7 +39,9 @@ export function isStall(text: string): boolean {
 
 /** Sin session.deliver, un cierre vacío no entra a la sala. */
 export function inferOutcome(text: string): "message" | "silent" {
-  const trimmed = text.trim();
+  // El modelo a veces escribe «session.deliver silent» en vez de llamar la herramienta.
+  if (/session\.deliver\W+(?:outcome\W+)?silent\b/i.test(text)) return "silent";
+  const trimmed = stripToolEcho(text);
   if (!trimmed || /^(listo\.?|ok\.?|nada\.?)$/i.test(trimmed)) return "silent";
   return "message";
 }
@@ -1064,7 +1066,7 @@ async function deliverWake(tx: Db, job: JobRow, inboxId: string, text: string) {
     [job.id]
   );
   const outcome = chosen?.outcome ?? inferOutcome(text);
-  const body = (chosen?.body || text).trim();
+  const body = stripToolEcho(chosen?.body || text);
   let messageId: string | null = null;
   if (outcome !== "silent" && body) {
     const posted = outcome === "confirm" ? `Para seguir necesito un sí:\n\n${body}` : body;

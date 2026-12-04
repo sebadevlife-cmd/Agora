@@ -157,7 +157,7 @@ async function roomAgents(q: Queryable, roomId: string): Promise<DeskAgent[]> {
   );
 }
 
-async function activeProject(q: Queryable, roomId: string): Promise<ProjectRow | undefined> {
+export async function activeProject(q: Queryable, roomId: string): Promise<ProjectRow | undefined> {
   const [row] = await q.query<ProjectRow>(
     `SELECT id, title, status, coordinator_type, coordinator_id
        FROM desk_project WHERE room_id = $1 AND status = 'activo'
@@ -331,13 +331,19 @@ async function removeByIntent(q: Queryable, roomId: string, removal: "active" | 
   return true;
 }
 
-function linesOf(text: string): string[] {
-  const found: string[] = [];
+function linesOf(text: string): Array<{ task: string; projectTitle?: string }> {
+  const found: Array<{ task: string; projectTitle?: string }> = [];
+  let projectTitle: string | undefined;
   for (const line of text.split("\n")) {
+    const project = line.match(/^\s*(?:[-*]\s*)?(?:\*\*)?proyecto(?:\*\*)?\s*:\s*(.+)$/i);
+    if (project?.[1]) {
+      projectTitle = project[1].replace(/\*\*/g, "").trim();
+      continue;
+    }
     const labeled = line.match(/^\s*(?:[-*]\s*)?(?:\*\*)?tarea(?:\*\*)?\s*:\s*(.+)$/i);
     if (!labeled) continue;
     const title = labeled[1]!.replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
-    if (title.length >= 8 && title.length <= 220) found.push(title);
+    if (title.length >= 8 && title.length <= 220) found.push({ task: title, projectTitle });
   }
   return found;
 }
@@ -501,21 +507,23 @@ export async function syncDeskMessage(q: Queryable, input: {
     return deskSnapshot(q, input.orgId, input.roomId);
   }
 
-  const project = tasks.length
+  const unscoped = tasks.filter(task => !task.projectTitle);
+  const defaultProject = unscoped.length
     ? opened.length === 1
       ? opened[0]
       : await ensureProject(q, {
       orgId: input.orgId,
       roomId: input.roomId,
-      title: tasks[0]!.replace(/\s+[-—–]\s+(pendiente|en curso|listo|hecho|bloqueado|bloqueada)\b.*$/i, "").slice(0, 80),
+      title: unscoped[0]!.task.replace(/\s+[-—–]\s+(pendiente|en curso|listo|hecho|bloqueado|bloqueada)\b.*$/i, "").slice(0, 80),
       author: input.author,
       agents,
-      deploying: tasks.length >= 2 && input.author.type === "agent"
+      deploying: unscoped.length >= 2 && input.author.type === "agent"
     })
     : undefined;
 
-  for (const raw of tasks) {
-    if (!project) continue;
+  for (const { task: raw, projectTitle } of tasks) {
+    const project = projectTitle ? opened.find(row => sameProject(row.title, projectTitle)) : defaultProject;
+    if (!project || project.status === "archivado") continue;
     const stem = taskStem(raw);
     const status = taskStatus(raw);
     const title = raw.replace(/\s+[-—–]\s+(pendiente|en curso|en revision|listo|hecho|bloqueado|bloqueada)\b.*$/i, "").trim();

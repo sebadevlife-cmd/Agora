@@ -118,9 +118,12 @@ export function templateFor(agent: { role: string }, templateKey: string | null)
 // --- Configuración efectiva -------------------------------------------------
 
 export const CORE_TOOL_IDS = [
+  "web.read_docs",
+  "code.graph_query",
   "artifact.read", "artifact.propose_revision", "room.post_message", "knowledge.search",
   "memory.list", "memory.read", "memory.write", "timer.arm", "session.deliver",
-  "drive.read_spreadsheet", "llm.ask_credential", "tools.discover"
+  "drive.read_spreadsheet", "llm.ask_credential", "tools.discover",
+  "desk.find_tasks", "desk.add_task", "desk.update_task"
 ];
 
 export const DEFAULT_METHODOLOGY: Methodology = {

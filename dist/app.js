@@ -391,6 +391,33 @@
       <button type="button" class="muted-btn" data-act="task-save" data-id="${esc(task.id)}">Guardar</button>
     </form>`;
   }
+  const projectDisclosureStates = new Map();
+  function projectDisclosureKey(id) {
+    return `agora.project-expanded.${M.me?.id ?? "local"}.${id}`;
+  }
+  function projectOpen(id, active) {
+    const key = projectDisclosureKey(id);
+    if (projectDisclosureStates.has(key)) return projectDisclosureStates.get(key);
+    try {
+      const saved = localStorage.getItem(key);
+      if (saved !== null) return saved === "1";
+    } catch {}
+    return active;
+  }
+  document.addEventListener("toggle", (event) => {
+    const card = event.target;
+    if (!card.isConnected || !card.matches?.("details[data-project-card]")) return;
+    const key = projectDisclosureKey(card.dataset.projectCard);
+    projectDisclosureStates.set(key, card.open);
+    try { localStorage.setItem(key, card.open ? "1" : "0"); } catch {}
+  }, true);
+  function projectCardHeader(project, count, active) {
+    return `<summary class="project-card-toggle">
+      <span class="project-card-chevron" aria-hidden="true">${icon("chevron-right", 16)}</span>
+      <span class="project-card-heading"><strong>${esc(project.title)}</strong><span class="project-card-meta">${active ? `<span>${esc(t("desk.active"))}</span>` : ""}${projectLead(project.coordinator)}</span></span>
+      <span class="plan-count">${esc(count)}</span>
+    </summary>`;
+  }
   function projectSummary(room) {
     const minutes = window.AgoraWorkspace.extractMinutes(room.messages || []);
     const desk = room.extra && room.extra.desk && room.extra.desk.project ? room.extra.desk : null;
@@ -413,16 +440,16 @@
         ${taskEditor(task, room)}
       </li>`;
     }).join("");
-    return `<section class="artifact-card project-summary is-working">
-      <header class="project-edit-head"><strong>${esc(t("desk.active"))}</strong>${projectLead(desk.project.coordinator)}<span class="plan-count">${esc(count)}</span><button type="button" class="text-btn" data-act="archive-project" data-id="${esc(desk.project.id)}" data-title="${esc(desk.project.title)}">Archivar</button></header>
+    return `<details class="artifact-card project-summary is-working project-disclosure" data-project-card="${esc(desk.project.id)}"${projectOpen(desk.project.id, true) ? " open" : ""}>
+      ${projectCardHeader(desk.project, count, true)}
       <div class="project-summary-content">
-        <input class="project-title-input" data-act="project-title" data-id="${esc(desk.project.id)}" value="${esc(desk.project.title)}" maxlength="120" aria-label="Título del proyecto">
+        <div class="project-title-row"><input class="project-title-input" data-act="project-title" data-id="${esc(desk.project.id)}" value="${esc(desk.project.title)}" maxlength="120" aria-label="Título del proyecto"><button type="button" class="muted-btn" data-act="archive-project" data-id="${esc(desk.project.id)}" data-title="${esc(desk.project.title)}">Archivar</button></div>
         ${tasks.length ? `<ul class="task-list linear-tasks">${rows}</ul>` : `<p>${esc(t("desk.noTasksYet"))}</p>`}
         <form class="task-add"><input data-act="task-add-input" placeholder="Nueva tarea" maxlength="220" aria-label="Nueva tarea"><button type="button" class="muted-btn" data-act="task-add" data-id="${esc(desk.project.id)}">Agregar</button></form>
         ${list(t("desk.decisions"), decisions)}
         ${room.artifact ? `<section><h3>${esc(t("desk.deliverable"))}</h3><p>${esc(room.artifact.name)}</p></section>` : ""}
       </div>
-    </section>`;
+    </details>`;
   }
   let piecePrompt = "", pieceCaret = 0;
   function fieldLabel(key) {
@@ -550,7 +577,7 @@
       const count = tasks.length ? t("desk.of", { done, total: tasks.length }) : t("desk.noTasks");
       const label = t("desk.workOn");
       const workOn = label && label !== "desk.workOn" ? label : "Trabajar en este proyecto";
-      return `<article class="artifact-card project-parked"><header class="project-edit-head"><h3 class="plan-title">${esc(project.title)}</h3>${projectLead(project.coordinator)}</header><p class="plan-count">${esc(count)}</p><div class="project-actions"><button type="button" class="muted-btn project-activate" data-act="activate-project" data-id="${esc(project.id)}">${esc(workOn)}</button><button type="button" class="muted-btn" data-act="archive-project" data-id="${esc(project.id)}" data-title="${esc(project.title)}">Archivar</button></div></article>`;
+      return `<details class="artifact-card project-parked project-disclosure" data-project-card="${esc(project.id)}"${projectOpen(project.id, false) ? " open" : ""}>${projectCardHeader(project, count, false)}<div class="project-actions"><button type="button" class="muted-btn project-activate" data-act="activate-project" data-id="${esc(project.id)}">${esc(workOn)}</button><button type="button" class="muted-btn" data-act="archive-project" data-id="${esc(project.id)}" data-title="${esc(project.title)}">Archivar</button></div></details>`;
     }).join("");
   }
   function leadLabel() {

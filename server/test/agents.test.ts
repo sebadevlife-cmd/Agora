@@ -62,6 +62,22 @@ describe("turnos conversacionales", () => {
     expect(JSON.stringify(result)).not.toContain("ciphertext");
     await expect(executeTool(rt, { ...input, actor: t.actor("ana") })).rejects.toMatchObject({ statusCode: 404 });
   });
+  it("muestra qué credenciales hay en la bóveda, incluso con otro nombre, sin el valor", async () => {
+    const roomId = t.seed.rooms.forma!;
+    const input = { toolId: "tools.discover", args: { query: "github" }, actor: t.actor("clara"), roomId };
+    const github = async () => ((await executeTool(rt, input)) as { data: { credentials: Array<{ service: string }> } })
+      .data.credentials.find(item => item.service === "GitHub");
+    await t.db.query(
+      "INSERT INTO vault_secret(id,org_id,name,ciphertext,created_by_type,created_by_id) VALUES(gen_random_uuid(),$1,'github_token','discover-sentinel','human',$2)",
+      [t.seed.orgId, t.seed.users.seba]);
+    expect(await github()).toMatchObject({ status: "stored_under_other_name", storedUnderOtherName: ["github_token"], secretNames: ["github.token"] });
+    await t.db.query(
+      "INSERT INTO vault_secret(id,org_id,name,ciphertext,created_by_type,created_by_id) VALUES(gen_random_uuid(),$1,'github.token','discover-sentinel','human',$2)",
+      [t.seed.orgId, t.seed.users.seba]);
+    expect(await github()).toMatchObject({ status: "stored" });
+    expect(JSON.stringify(await executeTool(rt, input))).not.toContain("discover-sentinel");
+    await t.db.query("DELETE FROM vault_secret WHERE org_id = $1 AND name IN ('github_token', 'github.token')", [t.seed.orgId]);
+  });
   it("Nina recibe el inventario real de su organización al responder en la sala", async () => {
     const factory = (await seedFactoryAgents(t.db, t.seed))!;
     const room = factory.roomId;
