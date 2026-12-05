@@ -98,7 +98,7 @@ function metricFor(statement: string): string {
 }
 
 const SPRINT_OWNERS: Record<string, string> = {
-  CPL: "Media Buyer", CTR: "Creative Technologist", ROAS: "Growth & Paid Ads", LTV: "Ciclo de Vida", "Speed-to-Lead": "RevOps Lead", Conversión: "RevOps Lead"
+  CPL: "Media Buyer", CTR: "Creative Technologist", ROAS: "Growth Lead", LTV: "Ciclo de Vida", "Speed-to-Lead": "RevOps Lead", Conversión: "RevOps Lead"
 };
 
 registerTool({
@@ -128,7 +128,7 @@ registerTool({
     if (input.approveHypotheses) hypotheses = hypotheses.map((h: any) => ({ ...h, status: h.status === "propuesta" ? "aprobada" : h.status }));
     const tasks = previous?.tasks ?? hypotheses.flatMap((h: any, index: number) => [
       { id: `T${index * 2 + 1}`, title: `Generar assets y copy para ${h.id}`, owner: "Creative Technologist", hypothesisId: h.id, status: "todo", due: addDays(startsOn, 2) },
-      { id: `T${index * 2 + 2}`, title: `Medir ${h.metric} de ${h.id}`, owner: SPRINT_OWNERS[h.metric] ?? "Growth & Paid Ads", hypothesisId: h.id, status: "todo", due: addDays(startsOn, 13) }
+      { id: `T${index * 2 + 2}`, title: `Medir ${h.metric} de ${h.id}`, owner: SPRINT_OWNERS[h.metric] ?? "Growth Lead", hypothesisId: h.id, status: "todo", due: addDays(startsOn, 13) }
     ]);
     const result = await upsertMarketingArtifact(ctx, {
       type: "sprint_board",
@@ -360,7 +360,7 @@ registerTool({
     const per = Math.max(1, Math.round(5 / input.postsPerWeek));
     const topics = (input.topicsText ?? "").split(/\r?\n/).map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim()).filter((line) => line.length > 5);
     const formats: Record<string, string> = { organic: "Reel", email: "Newsletter", seo: "Artículo", meta: "Anuncio", linkedin: "Post", whatsapp: "Difusión", web: "Landing" };
-    const owners: Record<string, string> = { organic: "RRSS & Embajadores", email: "Mailing", seo: "SEO/Blog", meta: "Growth & Paid Ads", linkedin: "RRSS & Embajadores", whatsapp: "Ciclo de Vida", web: "Webmaster" };
+    const owners: Record<string, string> = { organic: "RRSS & Embajadores", email: "Mailing", seo: "SEO/Blog", meta: "Meta Ads", linkedin: "LinkedIn Ads", google: "Google Ads", youtube: "YouTube Ads", whatsapp: "Ciclo de Vida", web: "Webmaster" };
     const entries = days.filter((_d, i) => i % per === 0).map((date, index) => {
       const channel = input.channels[index % input.channels.length]!;
       const pillar = input.pillars[index % input.pillars.length] ?? "General";

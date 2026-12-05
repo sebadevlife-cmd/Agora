@@ -27,7 +27,7 @@ export const CONNECTOR_CATALOG: ConnectorDef[] = [
     name: "GitHub",
     group: "Código",
     summary: "Repos, ramas, checks y pull requests de la fábrica.",
-    fields: [{ name: "github.token", label: "Token", hint: "Personal access token con acceso a los repos de la sala." }]
+    fields: [{ name: "github.token", label: "Token", hint: "Fine-grained PAT: Contents, Metadata; para CI agregá Actions y Commit statuses (Read-only). Checks no existe en Fine-grained." }]
   },
   {
     id: "git",
