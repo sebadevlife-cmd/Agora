@@ -350,6 +350,9 @@ async function runRemoteSsh(
       `${input.user}@${input.host}`,
       input.command
     ], repoRoot, 25_000);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw badRequest("ssh_failed", `Error SSH en ${input.user}@${input.host}: ${detail.slice(0, 260)}`);
   } finally {
     await rm(keyFile, { force: true }).catch(() => {});
   }
