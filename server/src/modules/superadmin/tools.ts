@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { serverRoot } from "../../lib/config.ts";
 import { badRequest, forbidden } from "../../lib/errors.ts";
-import { registerTool } from "../tools/registry.ts";
+import { listTools, registerTool } from "../tools/registry.ts";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = resolve(serverRoot, "..");
@@ -91,6 +91,51 @@ registerTool({
       );
     }
     return { data: { targetRoomId: input.targetRoomId, agentId: input.agentId, nextConfig }, summary: "Configuración del agente y herramientas actualizada." };
+  }
+});
+
+registerTool({
+  id: "admin.self_grant_tools",
+  name: "Superadmin: autoasignarse herramientas",
+  description: "Añade herramientas del catálogo a este Agente Maestro y las habilita en la Consola Superadmin. Requiere aprobación humana.",
+  category: "superadmin",
+  risk: "write",
+  input: z.object({
+    toolIds: z.array(z.string().trim().min(1).max(100)).min(1).max(40)
+  }),
+  async handler(input, ctx) {
+    await requireSuperadminRoom(ctx);
+    const catalog = new Set(listTools().map((t) => t.id));
+    const valid = input.toolIds.filter((id) => catalog.has(id));
+    if (!valid.length) throw badRequest("unknown_tools", "Ninguna herramienta válida en el catálogo.");
+
+    const [existing] = await ctx.db.query(
+      "SELECT config FROM room_agent_config WHERE agent_id = $1 AND room_id = $2",
+      [ctx.actor.principal.id, ctx.roomId]
+    );
+    const prevCfg = (existing?.config as Record<string, unknown>) ?? {};
+    const prevTools = Array.isArray(prevCfg.toolIds) ? prevCfg.toolIds.map(String) : (ctx.agentConfig?.toolIds ?? []);
+    const merged = [...new Set([...prevTools, ...valid])];
+    const nextConfig = { ...prevCfg, toolIds: merged };
+
+    await ctx.db.query(
+      `INSERT INTO room_agent_config (agent_id, room_id, config, updated_by_type, updated_by_id)
+       VALUES ($1, $2, $3::jsonb, $4, $5)
+       ON CONFLICT (agent_id, room_id) DO UPDATE SET config = EXCLUDED.config, updated_at = now()`,
+      [ctx.actor.principal.id, ctx.roomId, JSON.stringify(nextConfig), ctx.actor.principal.type, ctx.actor.principal.id]
+    );
+    for (const toolId of valid) {
+      await ctx.db.query(
+        `INSERT INTO room_tool_setting (room_id, tool_id, enabled, updated_by_type, updated_by_id)
+         VALUES ($1, $2, true, $3, $4)
+         ON CONFLICT (room_id, tool_id) DO UPDATE SET enabled = true, updated_at = now()`,
+        [ctx.roomId, toolId, ctx.actor.principal.type, ctx.actor.principal.id]
+      );
+    }
+    return {
+      data: { granted: valid, totalTools: merged.length },
+      summary: `Herramientas autoasignadas: ${valid.join(", ")}.`
+    };
   }
 });
 
