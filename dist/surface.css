@@ -447,3 +447,6 @@ button.sf-row:hover{border-color:var(--blue-border);background:var(--panel)}
 .credential-card label{display:grid;gap:4px;font-size:12px}
 .credential-card input,.credential-card select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--ink)}
 .credential-actions{display:flex;gap:8px;flex-wrap:wrap}
+
+.approval-card.is-reviewing{outline:2px solid var(--accent,#4f6bff);outline-offset:2px}
+.alert-origin{font-size:.85em;opacity:.8}

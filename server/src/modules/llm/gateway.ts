@@ -401,7 +401,7 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
     localOnly,
     budget
   };
-  const pilot = runtime.env.providerEnv.SUBQ_ENABLED === "true";
+  const pilot = !localOnly && res.conns.some(conn => conn.kind === "subq");
   const refs = pilot ? ["subq/subq-savant-1.4", "gemini/gemini-flash-latest", "gemini/gemini-flash-lite-latest"] : input.refs.map(ref => ref.trim());
   const allowed = res.conns.filter(conn => pilot ? (conn.kind === "subq" && conn.protocol === "openai" && conn.baseUrl === "https://api.subq.ai/v1") || (conn.kind === "gemini" && conn.protocol === "gemini" && conn.baseUrl === "https://generativelanguage.googleapis.com") : conn.kind !== "subq");
   res.conns = allowed;
@@ -494,6 +494,7 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
         request.temperature ??= candidate.conn.defaults.temperature;
         request.maxTokens ??= candidate.conn.defaults.maxTokens;
         request.timeoutMs ??= candidate.conn.timeoutMs;
+        if (pilot && candidate.conn.kind === "subq") request.timeoutMs = 300_000;
       }
       const started = Date.now();
       try {
@@ -527,7 +528,8 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
         runtime.log.warn({ provider: info.id, model: candidate.model, kind: error.kind, detail: error.detail.slice(0, 180) }, "El proveedor de modelos falló; probamos el siguiente.");
         lastError = error;
         if (candidate.type === "conn" && blacklistsConnection(error.kind)) failedConnections.add(info.id);
-        const wait = geminiRetryDelay(error, candidate.type === "conn" && candidate.conn.kind === "gemini", retriedRefs.has(candidate.ref));
+        const isSubqTransient = candidate.type === "conn" && candidate.conn.kind === "subq" && (error.kind === "unavailable" || error.kind === "timeout") && !retriedRefs.has(candidate.ref);
+        const wait = isSubqTransient ? 2_500 : geminiRetryDelay(error, candidate.type === "conn" && candidate.conn.kind === "gemini", retriedRefs.has(candidate.ref));
         if (wait !== null) {
           retriedRefs.add(candidate.ref);
           await new Promise(resolve => setTimeout(resolve, wait));

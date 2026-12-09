@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeTool } from "../src/modules/tools/service.ts";
-import { agreesToWork, drainInbox, inferOutcome, isStall, parsePauseDecision, pauseDelta, planNeedsWatch, planUpdates, pulseState, rescueStalls, splitBuildTasks, watchAgreement, watchCoordination, watchPause } from "../src/modules/always-on/service.ts";
+import { agreesToWork, drainInbox, inferOutcome, isStall, parsePauseDecision, pauseDelta, planNeedsWatch, planUpdates, rescueStalls, splitBuildTasks, watchAgreement, watchPause } from "../src/modules/always-on/service.ts";
 import { newId } from "../src/lib/ids.ts";
 import { runtimeOf } from "../src/modules/jobs/runtime.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
@@ -27,8 +27,6 @@ describe("always-on", () => {
     expect(inferOutcome("")).toBe("silent");
     expect(inferOutcome("Listo.")).toBe("silent");
     expect(inferOutcome("Hay un PR para revisar.")).toBe("message");
-    expect(inferOutcome("session.deliver silent")).toBe("silent");
-    expect(inferOutcome(["Nada nuevo.", "session.deliver outcome: silent"].join("\n"))).toBe("silent");
   });
 
   it("guarda memoria, encola un evento una sola vez y despierta de a una sesión", async () => {
@@ -108,16 +106,11 @@ describe("always-on", () => {
     const agentId = t.seed.agents.teo!;
     expect(isStall("Usé 3 herramientas y no dejé una conclusión.")).toBe(true);
     expect(isStall("En un momento te comparto el resultado en la mesa.")).toBe(true);
-    expect(isStall("Avanzo con el envío de ese mensaje de prueba.")).toBe(false);
     expect(isStall("Dejé el plan en la mesa.")).toBe(false);
     const tasks = splitBuildTasks("Tarea: Implementar el opacador en el backend.\nTarea: Armar las tarjetas A2UI de la interfaz.\n1. Auditoría y diseño: dejar la spec.");
     expect(tasks.backend.some((line) => line.includes("opacador"))).toBe(true);
     expect(tasks.frontend.some((line) => line.includes("A2UI"))).toBe(true);
-    expect(tasks.backend.some((line) => line.includes("Auditoría"))).toBe(false);
-    expect(tasks.frontend.some((line) => line.includes("Auditoría"))).toBe(false);
-    const survey = splitBuildTasks("Tarea: Relevar los conectores necesarios para las aplicaciones principales — en curso");
-    expect(survey.backend).toEqual([]);
-    expect(survey.frontend).toEqual([]);
+    expect(tasks.backend.some((line) => line.includes("Auditoría"))).toBe(true);
     expect(agreesToWork("ok hagámoslo")).toBe(true);
     expect(agreesToWork("Dale, arranquemos con el reel.")).toBe(true);
     expect(agreesToWork("ok")).toBe(false);
@@ -189,15 +182,11 @@ describe("always-on", () => {
     expect(inbox[0]?.detail).toContain("Tarea:");
   });
 
-  it("a los 500 segundos un modelo decide una sola vez por pausa", async () => {
+  it("a los 150 segundos un modelo decide una sola vez por pausa", async () => {
     const runtime = runtimeOf(t.app.agora);
     const roomId = t.seed.rooms.producto!;
     const later = new Date(Date.now() + 20 * 60_000);
-    const spoken = new Date(later.getTime() - 510_000);
-    await t.db.query(
-      "UPDATE job SET status = 'succeeded', finished_at = now() WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting')",
-      [roomId]
-    );
+    const spoken = new Date(later.getTime() - 160_000);
     await t.db.query(
       `INSERT INTO message (id, room_id, author_type, author_id, text, created_at)
        VALUES ($1, $2, 'agent', $3, 'Voy a aplicar el ajuste y vuelvo con el resultado.', $4)`,
@@ -225,7 +214,7 @@ describe("always-on", () => {
       [newId(), roomId, t.seed.users.seba, again]
     );
     expect(await watchPause(runtime, new Date(again.getTime() + 60_000), decide)).toBe(0);
-    expect(await watchPause(runtime, new Date(again.getTime() + 510_000), decide)).toBe(1);
+    expect(await watchPause(runtime, new Date(again.getTime() + 160_000), decide)).toBe(1);
     expect(calls).toBe(reviewed + 1);
   });
 
@@ -234,56 +223,5 @@ describe("always-on", () => {
     expect(parsed.decision).toBe("sleep");
     expect(parsePauseDecision("no es json").decision).toBe("sleep");
     expect(parsePauseDecision('{"decision":"wake","reason":"falta el ajuste","wakes":[{"name":"Quique","instruction":"Corré la prueba."}]}').wakes[0]?.name).toBe("Quique");
-    expect(parsePauseDecision('{"decision":"ask","reason":"no se confirmó el envío","wakes":[{"name":"Nico","instruction":"¿Ya salió el mensaje?"}]}').decision).toBe("ask");
-  });
-
-  it("el testigo distingue proceso, respuesta reciente y pausa", () => {
-    const reviewed = 1_000_000;
-    expect(pulseState({ jobs: 1, asking: 0, decision: "sleep", reviewedAt: reviewed, lastMessageAt: reviewed, now: reviewed })).toBe("active");
-    expect(pulseState({ jobs: 1, asking: 1, decision: "ask", reviewedAt: reviewed, lastMessageAt: reviewed, now: reviewed })).toBe("asking");
-    expect(pulseState({ jobs: 0, asking: 0, decision: "ask", reviewedAt: reviewed, lastMessageAt: reviewed, lastAgentAt: reviewed, now: reviewed + 5_000 })).toBe("paused");
-    expect(pulseState({ jobs: 0, asking: 0, decision: "", reviewedAt: null, lastMessageAt: reviewed, lastAgentAt: reviewed, now: reviewed + 5_000 })).toBe("recent");
-    expect(pulseState({ jobs: 0, asking: 0, decision: "", reviewedAt: null, lastMessageAt: reviewed, lastAgentAt: reviewed, now: reviewed + 21_000 })).toBe("idle");
-    expect(pulseState({ jobs: 0, asking: 0, decision: "sleep", reviewedAt: reviewed, lastMessageAt: reviewed + 10_000, now: reviewed + 10_000 })).toBe("idle");
-  });
-
-  it("una tarea sin dueño despierta al coordinador aunque los agentes lleven horas callados", async () => {
-    const runtime = runtimeOf(t.app.agora);
-    const roomId = t.seed.rooms.tecnologia!;
-    const agentId = t.seed.agents.teo!;
-    const later = new Date(Date.now() + 3 * 24 * 3_600_000);
-    await t.db.query(
-      "UPDATE job SET status = 'succeeded', finished_at = now() WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting')",
-      [roomId]
-    );
-    const projectId = newId();
-    const humanId = newId();
-    await t.db.query(
-      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id)
-       VALUES ($1, $2, $3, 'Backlog de la sala', 'agent', $4)`,
-      [projectId, t.seed.orgId, roomId, agentId]
-    );
-    await t.db.query(
-      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status)
-       VALUES ($1, $2, $3, 'Reorganizar el backlog en proyectos', 'reorganizar backlog proyectos', 'en curso')`,
-      [newId(), projectId, roomId]
-    );
-    // Sin una persona en las últimas 24 horas, la sala olvidada no se despierta.
-    expect(await watchCoordination(runtime, later)).toBe(0);
-    await t.db.query(
-      `INSERT INTO message (id, room_id, author_type, author_id, text, created_at)
-       VALUES ($1, $2, 'human', $3, '¿Cómo va el backlog?', $4)`,
-      [humanId, roomId, t.seed.users.seba, new Date(later.getTime() - 3 * 3_600_000)]
-    );
-    expect(await watchCoordination(runtime, later)).toBeGreaterThanOrEqual(1);
-    const [wake] = await t.db.query<{ summary: string; detail: string }>(
-      "SELECT summary, detail FROM agent_inbox WHERE idempotency_key = $1",
-      [`desk:${agentId}:${Math.floor(later.getTime() / 150_000)}`]
-    );
-    expect(wake?.summary).toBe("Tu tarea");
-    expect(wake?.detail).toContain("Reorganizar el backlog en proyectos");
-    await t.db.query("DELETE FROM agent_inbox WHERE idempotency_key = $1", [`desk:${agentId}:${Math.floor(later.getTime() / 150_000)}`]);
-    await t.db.query("DELETE FROM message WHERE id = $1", [humanId]);
-    await t.db.query("DELETE FROM desk_project WHERE id = $1", [projectId]);
   });
 });

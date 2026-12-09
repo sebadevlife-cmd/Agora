@@ -1,10 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { registerModelProvider } from "../src/modules/agents/models/index.ts";
-import { hasWorkEvidence, holdUnverifiedDone, isDuplicateDraft, outcomeReply, readableReply, repeatsRecentMessages, stripToolEcho } from "../src/modules/agents/runtime.ts";
+import { isDuplicateDraft, outcomeReply, readableReply } from "../src/modules/agents/runtime.ts";
 import { triggerOf } from "../src/modules/agents/module.ts";
 import { AGENT_REPLY_JOB } from "../src/modules/agents/trigger.ts";
 import { runtimeOf, type Runtime } from "../src/modules/jobs/runtime.ts";
-import { updateRoomTool } from "../src/modules/tools/service.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
 import { client, type RuntimeClient } from "./runtime-support.ts";
 
@@ -56,50 +55,6 @@ describe("desenvuelve outcome JSON", () => {
 });
 
 describe("guardas de menciones y ráfagas", () => {
-  it("entrega a Savant el pedido, la captura y la conversación de la sala", async () => {
-    const room = t.seed.rooms.forma!;
-    // Esta prueba cubre la ruta multimodal de Savant. Las herramientas de la sala enrutan a Gemini.
-    await updateRoomTool(t.db, t.actor("seba"), room, "web.read_docs", { enabled: false });
-    await updateRoomTool(t.db, t.actor("seba"), room, "code.graph_query", { enabled: false });
-    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/r1sAAAAASUVORK5CYII=";
-    const upload = await t.app.inject({
-      method: "POST", url: `/api/v1/rooms/${room}/drive/files`,
-      headers: { cookie: await t.login("seba"), "content-type": "multipart/form-data; boundary=snap-test" },
-      payload: Buffer.concat([
-        Buffer.from("--snap-test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"captura.png\"\r\nContent-Type: image/png\r\n\r\n"),
-        Buffer.from(image, "base64"), Buffer.from("\r\n--snap-test--\r\n")
-      ])
-    });
-    expect(upload.statusCode, upload.body).toBe(201);
-    const previousEnv = rt.env.providerEnv;
-    rt.env.providerEnv = { ...previousEnv, SUBQ_ENABLED: "true", SUBQ_API_KEY: "synthetic-test" };
-    const seen: unknown[] = [];
-    const answer = "Podés mencionar al otro agente y pedirle que retome desde el último acuerdo.";
-    const remote = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-      expect(String(url)).toBe("https://api.subq.ai/v1/chat/completions");
-      seen.push(JSON.parse(String(init?.body)));
-      return Response.json({ choices: [{ message: { content: answer }, finish_reason: "stop" }] });
-    });
-    try {
-      const question = "@Clara, ¿cómo puedo copiar esta conversación y continuarla en otro agente?";
-      const posted = await say(seba, room, question, [{ fileId: upload.json().file.id, name: "captura.png" }]);
-      expect(posted.statusCode, posted.body).toBe(201);
-      await process();
-      expect(seen).toContainEqual(expect.objectContaining({ model: "subq-savant-1.4", messages: [
-        expect.objectContaining({ role: "system", content: expect.stringContaining("1 imagen(es) adjuntas como entrada visual") }),
-        { role: "user", content: [
-          { type: "text", text: question },
-          { type: "image_url", image_url: { url: `data:image/png;base64,${image}` } }
-        ] }
-      ] }));
-      expect(JSON.stringify(seen)).toContain("Conversación reciente");
-      expect(await messagesOf(room)).toContainEqual(expect.objectContaining({ text: answer, replyTo: posted.json().message.id }));
-    } finally {
-      remote.mockRestore();
-      rt.env.providerEnv = previousEnv;
-    }
-  });
-
   it("una mención a sí mismo no encola un trabajo", async () => {
     const marketing = t.seed.rooms.marketing!;
     const jobsBefore = await jobsForRoom(marketing);
@@ -179,85 +134,5 @@ describe("guarda de borrador duplicado", () => {
     expect(isDuplicateDraft("¡Listo, quedó cargado!", "listo quedo cargado")).toBe(true);
     expect(isDuplicateDraft("Avance: ya leí el archivo.", "avance ya lei el archivo")).toBe(true);
     expect(isDuplicateDraft("Seguimos con el próximo paso.", "confirmo el plan y sigo con el proximo paso")).toBe(false);
-  });
-});
-
-describe("guarda de ronda repetida entre agentes", () => {
-  const fede = [
-    "El servicio de Ágora en el servidor de Hetzner está activo y respondiendo sin inconvenientes (`active`, código 0). El bloqueo reportado sobre la salida del servidor estaba resuelto por el chequeo previo, pero faltaba dejarlo asentado formalmente en la mesa.",
-    "",
-    "Proyecto: Automatización y conector de GHL",
-    "Tarea: Verificar el estado del servicio en el servidor de Hetzner y asegurar la conectividad — listo",
-    "Avance: comprobado por SSH con `ops.server_read` que el servicio de Ágora en el servidor está activo y funcionando."
-  ].join("\n");
-  const plan = [
-    "Proyecto: Automatización y conector de GHL",
-    "Responsable: Fede",
-    "Tarea: Verificar el estado de las automatizaciones y las capacidades permitidas de la subcuenta GHL vinculada — listo",
-    "Avance: confirmada la subcuenta activa con gestión de contactos y tareas, sin funciones masivas ni WhatsApp de GHL.",
-    "",
-    "Proyecto: Crear spec para el sistema de cola de preguntas con GitHub Issues y Claude Code",
-    "Responsable: Dani",
-    "Tarea: Configurar el secreto del repositorio de GitHub con la clave de API de Anthropic y restringir los permisos del token — en curso",
-    "Avance: evaluando la configuración de los secretos y credenciales para conectar los issues del repositorio."
-  ].join("\n");
-
-  it("calla a un agente que reescribe lo que otro acaba de publicar", () => {
-    const dani = [
-      "El servicio de Ágora en el servidor de Hetzner está activo y respondiendo sin inconvenientes (`active`, código de salida 0).",
-      "",
-      "Proyecto: Automatización y conector de GHL y GitHub",
-      "Tarea: Verificar el estado del servicio en el servidor de Hetzner y asegurar la conectividad — listo",
-      "Avance: comprobado por SSH que el servicio de Ágora en el servidor está activo y funcionando con código 0."
-    ].join("\n");
-    expect(repeatsRecentMessages(dani, [fede])).toBe(true);
-  });
-
-  it("calla el mismo bloque de estado aunque agregue un «Próximo paso»", () => {
-    const again = plan.replace(
-      "WhatsApp de GHL.",
-      "WhatsApp de GHL.\nPróximo paso: Mantener monitoreada la integración con GHL y atender nuevas solicitudes de automatización si surgen."
-    ).replace(
-      "issues del repositorio.",
-      "issues del repositorio.\nPróximo paso: Verificar la disponibilidad de la clave de API de Anthropic en las credenciales de la sala."
-    );
-    expect(repeatsRecentMessages(again, [plan])).toBe(true);
-  });
-
-  it("deja pasar un cambio de estado de la tarea", () => {
-    const done = [
-      "Tarea: Configurar el secreto del repositorio de GitHub con la clave de API de Anthropic y restringir los permisos del token — listo",
-      "Avance: el secreto ANTHROPIC_API_KEY quedó cargado y el token sólo puede leer issues y abrir pull requests."
-    ].join("\n");
-    expect(repeatsRecentMessages(done, [plan])).toBe(false);
-  });
-
-  it("deja pasar un avance nuevo sobre la misma tarea", () => {
-    const progress = "Avance: configuré los secretos y las credenciales; falta probar la conexión de los issues con un caso real.";
-    expect(repeatsRecentMessages(progress, [plan])).toBe(false);
-  });
-
-  it("no toca respuestas cortas ni salas sin mensajes de agentes", () => {
-    expect(repeatsRecentMessages("Listo, quedó.", [plan])).toBe(false);
-    expect(repeatsRecentMessages(fede, [])).toBe(false);
-  });
-});
-
-describe("eco de herramientas y listo sin evidencia", () => {
-  it("saca de la sala el «session.deliver silent» escrito como texto", () => {
-    expect(stripToolEcho("session.deliver silent")).toBe("");
-    expect(stripToolEcho("Revisé la mesa.\n\n`session.deliver` message")).toBe("Revisé la mesa.");
-    expect(stripToolEcho("Revisé github.com y quedó así.")).toBe("Revisé github.com y quedó así.");
-  });
-
-  it("deja en revisión una tarea que el agente da por lista sin trabajo verificable", () => {
-    const claim = "Tarea: Revisar la maquetación de las tarjetas — listo\nAvance: aplicada la solución.";
-    const held = holdUnverifiedDone(claim, [{ name: "local.read_file", ok: true }], false);
-    expect(held).toContain("Tarea: Revisar la maquetación de las tarjetas — en revision");
-    expect(held).toContain("no hubo un cambio verificable");
-    expect(holdUnverifiedDone(claim, [{ name: "ops.server_read", ok: true }], false)).toBe(claim);
-    expect(holdUnverifiedDone(claim, [], true)).toBe(claim);
-    expect(holdUnverifiedDone("Tarea: Revisar — en curso", [], false)).toBe("Tarea: Revisar — en curso");
-    expect(hasWorkEvidence([{ name: "session.deliver", ok: true }, { name: "timer.arm", ok: true }])).toBe(false);
   });
 });

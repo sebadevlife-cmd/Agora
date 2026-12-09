@@ -193,7 +193,7 @@
           : (en ? "Writing…" : "Escribiendo…");
         return `<article class="msg is-provisional">${avatar(job.agentId,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(name || "El agente")}</strong>${role}<span class="msg-status is-provisional">${esc(label)}</span></div><div class="msg-part"><p>${esc(job.draft)}</p></div></div></article>`;
       }
-      const action = job.absence || (job.writing ? "está escribiendo…" : "está pensando…");
+      const action = job.absence || agentProgressLabel(job, en);
       return `<div class="feedback-line"${job.absence ? ' title="Inferencia no disponible"' : ""}>${icon("sparkles",14)}${esc((name || "El agente") + " " + action)}</div>`;
     }).join("");
     if (statusMarkup !== lines) {
@@ -203,8 +203,26 @@
     agentStatus.hidden = !lines;
   }
 
+  function agentProgressLabel(job, en) {
+    if (job.writing) return en ? "is writing…" : "está escribiendo…";
+    if (job.tool?.startsWith("github.read_") || job.tool === "github.list_tree") {
+      return en ? "is reading the repository…" : "está leyendo el repositorio…";
+    }
+    if (job.tool?.startsWith("desk.")) {
+      return en ? "is working on the workbench…" : "está trabajando en la mesa…";
+    }
+    if (job.tool === "ops.server_read" || job.phase === "Leyendo el servidor") {
+      return en ? "is reading the server…" : "está consultando el servidor…";
+    }
+    if (job.tool) return en ? "is using a tool…" : "está usando una herramienta…";
+    if (job.phase === "Leyendo el contexto de la sala") {
+      return en ? "is reading the room context…" : "está leyendo el contexto de la sala…";
+    }
+    return en ? "is thinking…" : "está pensando…";
+  }
+
   function trackAgentJob(key, room, agentId, absence, expires = false) {
-    const job = { roomId: room, agentId, absence, writing: false, draft: "", provisional: false };
+    const job = { roomId: room, agentId, absence, writing: false, draft: "", provisional: false, phase: "", tool: "" };
     jobs.set(key, job);
     if (!expires) return;
     setTimeout(() => {
@@ -755,7 +773,58 @@
       const age = Date.now() - lastAgentAt(room, room.extra && room.extra.pulse);
       pulseTimer = window.setTimeout(paintPulse, Math.max(250, 20000 - age + 40));
     }
+    const pm = $("pulse-menu");
+    if (pm) {
+      const pulse = (room.extra && room.extra.pulse) || {};
+      const pauseBtn = pm.querySelector('[data-pulse="pause"] .rail-label');
+      if (pauseBtn) pauseBtn.textContent = pulse.paused ? "Reanudar agentes" : "Pausar agentes";
+      const level = pulse.autonomy || "autonomous";
+      pm.querySelectorAll("[data-autonomy]").forEach(b => b.setAttribute("aria-pressed", b.dataset.autonomy === level ? "true" : "false"));
+    }
   }
+  $("room-pulse")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const pm = $("pulse-menu"), btn = $("room-pulse");
+    if (!pm || !btn) return;
+    const open = pm.hidden;
+    pm.hidden = !open;
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  $("pulse-menu")?.addEventListener("click", async (e) => {
+    const room = !viewingHome && current();
+    if (!room) return;
+    const act = e.target.closest("[data-pulse]");
+    const auto = e.target.closest("[data-autonomy]");
+    if (act) {
+      const kind = act.dataset.pulse;
+      const paused = !(room.extra && room.extra.pulse && room.extra.pulse.paused);
+      const r = await fetch(`/api/v1/rooms/${room.id}/pulse/${kind}`, {
+        method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
+        body: JSON.stringify(kind === "pause" ? { paused } : {})
+      });
+      const res = r.ok ? await r.json().catch(() => null) : null;
+      if (res && res.pulse) { room.extra = { ...(room.extra || {}), pulse: res.pulse }; paintPulse(); }
+      $("pulse-menu").hidden = true;
+      $("room-pulse")?.setAttribute("aria-expanded", "false");
+    } else if (auto) {
+      const level = auto.dataset.autonomy;
+      const r = await fetch(`/api/v1/rooms/${room.id}/pulse/autonomy`, {
+        method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ level })
+      });
+      const res = r.ok ? await r.json().catch(() => null) : null;
+      if (res && res.pulse) { room.extra = { ...(room.extra || {}), pulse: res.pulse }; paintPulse(); }
+      $("pulse-menu").hidden = true;
+      $("room-pulse")?.setAttribute("aria-expanded", "false");
+    }
+  });
+  document.addEventListener("click", (e) => {
+    const pm = $("pulse-menu");
+    if (pm && !pm.hidden && !e.target.closest("#pulse-menu") && !e.target.closest("#room-pulse")) {
+      pm.hidden = true;
+      $("room-pulse")?.setAttribute("aria-expanded", "false");
+    }
+  });
   function render() {
     window.AgoraI18n?.apply();
     paintPulse();
@@ -805,7 +874,7 @@
   function revealDecision() {
     const anchor = decisionAnchor;
     if (!anchor || anchor.roomId !== roomId) return;
-    const message = decisionMessage(current(), anchor);
+    const message = (anchor.messageId && (current()?.messages || []).find((entry) => entry.id === anchor.messageId)) || decisionMessage(current(), anchor);
     decisionAnchor = null;
     const board = $("messages");
     if (!message) { board.scrollTop = board.scrollHeight; return; }
@@ -858,7 +927,11 @@
           else if(!payload.retrying){
             if(!jobs.has(key))trackAgentJob(key,id,job.agentId);
             const tracked=jobs.get(key);
-            tracked.writing=job.progress?.message==="Escribiendo";
+            tracked.absence=undefined;
+            tracked.phase=job.progress?.message||"";
+            tracked.tool=job.progress?.tool||"";
+            tracked.writing=tracked.phase==="Escribiendo";
+            if(tracked.tool){tracked.draft="";tracked.provisional=false;}
             if(job.progress?.provisional&&job.progress?.text){
               tracked.provisional=true;
               tracked.draft=String(job.progress.text);
@@ -892,8 +965,8 @@
       const authorId=event.data?.payload?.message?.author?.id;
       if(authorId)for(const tracked of jobs.values()){if(tracked.roomId===id&&tracked.agentId===authorId){tracked.draft="";tracked.provisional=false;}}
     }
-    if(type==="tool.approval_requested")toast("Un agente pide aprobación para usar una herramienta. Abrí Workflows o Tools para revisarlo.");
-    if(type.startsWith("workflow.")||type==="room.member_removed")window.AgoraApprovals?.refresh();
+    if(type==="tool.approval_requested")toast("Un agente pide aprobación para usar una herramienta. La ves en Avisos.");
+    if(type.startsWith("workflow.")||type.startsWith("alert.")||type.startsWith("tool.approval_")||type==="desk.updated"||type==="room.member_removed")window.AgoraApprovals?.refresh();
     window.AgoraSurface?.notify(id,event);
     if (!viewingHome && id === roomId) {
       const liveJob = event?.data?.payload?.job;
