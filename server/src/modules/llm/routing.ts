@@ -119,3 +119,11 @@ export function selectChain(routing: RoutingConfig, input: {
   for (const fallback of routing.fallbacks) push(fallback);
   return { refs, source, profile };
 }
+
+/** Rota circularmente la cascada según el turno concurrente activo (0 = primaria, 1 = 1er fallback, etc.). */
+export function rotateChain<T extends { refs: string[] }>(chain: T, slot: number): T {
+  if (chain.refs.length <= 1 || slot <= 0) return chain;
+  const offset = slot % chain.refs.length;
+  if (offset === 0) return chain;
+  return { ...chain, refs: [...chain.refs.slice(offset), ...chain.refs.slice(0, offset)] };
+}
