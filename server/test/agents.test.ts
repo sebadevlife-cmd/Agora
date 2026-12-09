@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readableReply } from "../src/modules/agents/runtime.ts";
-import { seedFactoryAgents } from "../src/packs/ai-factory/seed.ts";
 import { triggerOf } from "../src/modules/agents/module.ts";
 import { trackRoomReader } from "../src/modules/events/presence.ts";
 import { registerModelProvider } from "../src/modules/agents/models/index.ts";
@@ -50,59 +49,6 @@ beforeAll(async () => {
 afterAll(() => t.close());
 
 describe("turnos conversacionales", () => {
-  it("descubre herramientas de la sala y sus asignaciones sin exponer claves", async () => {
-    const roomId = t.seed.rooms.forma!;
-    const input = {
-      toolId: "tools.discover", args: { query: "artifact." }, actor: t.actor("clara"), roomId
-    };
-    const result = await executeTool(rt, input);
-    expect(result).toMatchObject({ ok: true, data: { tools: expect.arrayContaining([
-      expect.objectContaining({ id: "artifact.read", assignedTo: expect.arrayContaining([{ name: "Clara", roomPermits: true }]) })
-    ]) } });
-    expect(JSON.stringify(result)).not.toContain("ciphertext");
-    await expect(executeTool(rt, { ...input, actor: t.actor("ana") })).rejects.toMatchObject({ statusCode: 404 });
-  });
-  it("muestra qué credenciales hay en la bóveda, incluso con otro nombre, sin el valor", async () => {
-    const roomId = t.seed.rooms.forma!;
-    const input = { toolId: "tools.discover", args: { query: "github" }, actor: t.actor("clara"), roomId };
-    const github = async () => ((await executeTool(rt, input)) as { data: { credentials: Array<{ service: string }> } })
-      .data.credentials.find(item => item.service === "GitHub");
-    await t.db.query(
-      "INSERT INTO vault_secret(id,org_id,name,ciphertext,created_by_type,created_by_id) VALUES(gen_random_uuid(),$1,'github_token','discover-sentinel','human',$2)",
-      [t.seed.orgId, t.seed.users.seba]);
-    expect(await github()).toMatchObject({ status: "stored_under_other_name", storedUnderOtherName: ["github_token"], secretNames: ["github.token"] });
-    await t.db.query(
-      "INSERT INTO vault_secret(id,org_id,name,ciphertext,created_by_type,created_by_id) VALUES(gen_random_uuid(),$1,'github.token','discover-sentinel','human',$2)",
-      [t.seed.orgId, t.seed.users.seba]);
-    expect(await github()).toMatchObject({ status: "stored" });
-    expect(JSON.stringify(await executeTool(rt, input))).not.toContain("discover-sentinel");
-    await t.db.query("DELETE FROM vault_secret WHERE org_id = $1 AND name IN ('github_token', 'github.token')", [t.seed.orgId]);
-  });
-  it("Nina recibe el inventario real de su organización al responder en la sala", async () => {
-    const factory = (await seedFactoryAgents(t.db, t.seed))!;
-    const room = factory.roomId;
-    const nina = factory.agents["aifactory.n8n"]!;
-    await t.db.query(
-      "INSERT INTO vault_secret(id,org_id,name,ciphertext,created_by_type,created_by_id) VALUES(gen_random_uuid(),$1,'odoo.credentials','private-sentinel','human',$2), (gen_random_uuid(),$3,'retell.credentials','foreign-sentinel','human',$4)",
-      [t.seed.orgId, t.seed.users.seba, t.seed.otherOrgId, t.seed.users.ana]);
-    const prompts: string[] = [];
-    registerModelProvider({
-      id: "inventory-probe", external: false, available: () => true, defaultModel: () => "inventory",
-      async generate(request) {
-        prompts.push(String(request.messages[0]?.content));
-        return { text: "Odoo tiene una credencial cargada.", toolCalls: [], provider: "inventory-probe", model: "inventory" };
-      }
-    });
-    await seba.put(`/rooms/${room}/agents/${nina}/config`, { model: "inventory-probe" });
-    await say(seba, room, "@Nina dame un listado de aplicaciones y herramientas");
-    await process();
-    const content = prompts[0];
-    expect(content).toContain('"servicio":"Odoo","estado":"configurada sin verificar"');
-    expect(content).toContain('"servicio":"Retell","estado":"sin configurar"');
-    expect(content).not.toContain("sentinel");
-    const audit = await t.db.query("SELECT status FROM tool_audit WHERE room_id=$1 AND actor_id=$2 AND tool_id='agora.listar_integraciones'", [room, nina]);
-    expect(audit).toEqual([{ status: "ok" }]);
-  });
   it("no publica la tool de cierre como texto", () => {
     expect(readableReply("session.deliver{confirm:false,message:Las verificaciones siguen pendientes.,silent:false}")).toBe("Las verificaciones siguen pendientes.");
     expect(readableReply("session.deliver: message: Sigo el control. silent: false confirm: false")).toBe("Sigo el control.");

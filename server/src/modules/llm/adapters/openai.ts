@@ -160,6 +160,7 @@ export function parseChat(data: any, model: string): ChatResponse {
  * OpenAI-compatibles (GLM, Ollama, la API de plataforma) sigue en chat.
  */
 export function usesResponses(conn: Connection, model: string): boolean {
+  if (conn.kind === "subq") return true;
   if (conn.kind !== "openai") return false;
   const forced = quirksOf(conn).responses;
   if (forced === false) return false;

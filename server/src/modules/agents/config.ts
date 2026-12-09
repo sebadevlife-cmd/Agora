@@ -122,9 +122,11 @@ export const CORE_TOOL_IDS = [
   "code.graph_query",
   "artifact.read", "artifact.propose_revision", "room.post_message", "knowledge.search",
   "memory.list", "memory.read", "memory.write", "timer.arm", "session.deliver",
-  "drive.read_spreadsheet", "llm.ask_credential", "tools.discover",
+  "drive.list_files", "drive.read_file", "drive.read_spreadsheet", "llm.ask_credential", "tools.discover",
   "desk.find_tasks", "desk.add_task", "desk.update_task"
 ];
+
+const REPO_READ_TOOL_IDS = new Set(["github.read_tree", "github.read_file", "github.read_checks", "local.read_tree", "local.read_file"]);
 
 export const DEFAULT_METHODOLOGY: Methodology = {
   name: "Método Ágora",
@@ -206,7 +208,8 @@ export function layerConfig(agent: AgentRowLite, defaultModel: string, templateK
       }
     }
   }
-  config.toolIds = [...new Set([...(config.toolIds as string[]), ...CORE_TOOL_IDS])];
+  const templateRepoRead = template?.toolIds?.filter((id) => REPO_READ_TOOL_IDS.has(id)) ?? [];
+  config.toolIds = [...new Set([...(config.toolIds as string[]), ...CORE_TOOL_IDS, ...templateRepoRead])];
   return {
     config: config as unknown as AgentConfig,
     sources,

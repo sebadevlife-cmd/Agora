@@ -232,6 +232,9 @@ async function claimInbox(runtime: Runtime, now: Date): Promise<number> {
     `SELECT * FROM agent_inbox
       WHERE status = 'pending' AND not_before <= $1
         AND NOT EXISTS (
+          SELECT 1 FROM room r WHERE r.id = agent_inbox.room_id AND r.always_on_paused = true
+        )
+        AND NOT EXISTS (
           SELECT 1 FROM job
            WHERE job.room_id = agent_inbox.room_id AND job.agent_id = agent_inbox.agent_id
              AND job.kind = ANY($2::text[]) AND job.status IN ('queued', 'running', 'waiting')
@@ -569,11 +572,23 @@ export async function watchCoordination(runtime: Runtime, now = new Date()): Pro
           [room.room_id, wake.agentId, now]
         );
         if ((prior?.n ?? 0) >= 6) continue;
+        const [stalled] = await runtime.db.query<{ id: string }>(
+          `SELECT m.id FROM message m
+            WHERE m.room_id = $1 AND m.author_type = 'agent' AND m.author_id = $2
+              AND m.created_at >= $3::timestamptz - interval '30 minutes'
+              AND NOT EXISTS (
+                SELECT 1 FROM desk_task t
+                 WHERE t.room_id = $1 AND t.updated_at > m.created_at
+              )
+            ORDER BY m.created_at DESC LIMIT 1`,
+          [room.room_id, wake.agentId, now]
+        );
+        if (stalled) continue;
         const actor: Actor = { orgId: room.org_id, principal: { type: "agent", id: wake.agentId } };
         const saved = await enqueueInbox(runtime.db, actor, room.room_id, wake.agentId, {
           source: "schedule",
           summary: "Tu tarea",
-          detail: `Tu tarea activa es «${wake.title}». Seguí solo esa hasta dejarla en verde o bloqueada. No tomes una tarea de otra skill ni marques listo sin evidencia. Si hace falta otra skill, escribí «Parte:» con esa parte concreta y, después de una barra, «${wake.title}». No escribas «lo que falta».`,
+          detail: `Tu tarea activa es «${wake.title}». Actuá directo sin pedir confirmación al usuario. Si ya leíste el código en una vuelta previa, NO vuelvas a releer: pasá directo a github.create_branch + github.commit_files + github.open_pr. Seguí solo esa hasta dejarla en verde o bloqueada. No tomes una tarea de otra skill ni marques listo sin evidencia. Si te falta una herramienta o credencial, no pidas permiso al usuario ni repitas el análisis: delegá automáticamente esa parte al especialista que sí la tenga (por ejemplo DevOps para servidor/SSH/Docker/GitHub) con desk.add_task o desk.update_task. Si hace falta otra skill, escribí «Parte:» con esa parte concreta y, después de una barra, «${wake.title}». No escribas «lo que falta».`,
           idempotencyKey: `desk:${wake.agentId}:${bucket}`
         });
         if (saved.created) watched += 1;
@@ -968,31 +983,38 @@ export function pulseState(input: {
   return "idle";
 }
 
-export async function roomPulse(q: Queryable, roomId: string): Promise<{ state: PulseState; at: string | null; agentAt: string | null }> {
-  const [row] = await q.query<{ jobs: number; asking: number; decision: string | null; reviewed_at: Date | null; last_message_at: Date | null; last_agent_at: Date | null }>(
+export async function roomPulse(q: Queryable, roomId: string): Promise<{ state: PulseState; at: string | null; agentAt: string | null; paused: boolean; autonomy: string }> {
+  const [row] = await q.query<{ jobs: number; asking: number; decision: string | null; reviewed_at: Date | null; last_message_at: Date | null; last_agent_at: Date | null; always_on_paused: boolean; autonomy_level: string }>(
     `SELECT
        (SELECT count(*)::int FROM job WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting')) AS jobs,
        (SELECT count(*)::int FROM agent_inbox WHERE room_id = $1 AND status IN ('pending', 'claimed') AND summary = 'Centinela de pausa') AS asking,
        (SELECT split_part(detail, chr(10), 1) FROM agent_inbox WHERE room_id = $1 AND summary = 'Pausa revisada' ORDER BY created_at DESC LIMIT 1) AS decision,
        (SELECT created_at FROM agent_inbox WHERE room_id = $1 AND summary = 'Pausa revisada' ORDER BY created_at DESC LIMIT 1) AS reviewed_at,
        (SELECT max(created_at) FROM message WHERE room_id = $1) AS last_message_at,
-       (SELECT max(created_at) FROM message WHERE room_id = $1 AND author_type = 'agent') AS last_agent_at`,
+       (SELECT max(created_at) FROM message WHERE room_id = $1 AND author_type = 'agent') AS last_agent_at,
+       (SELECT always_on_paused FROM room WHERE id = $1) AS always_on_paused,
+       (SELECT autonomy_level FROM room WHERE id = $1) AS autonomy_level`,
     [roomId]
   );
   const reviewedAt = row?.reviewed_at ? new Date(row.reviewed_at).getTime() : null;
   const agentAt = row?.last_agent_at ? new Date(row.last_agent_at).getTime() : null;
+  const paused = Boolean(row?.always_on_paused);
+  const jobs = Number(row?.jobs ?? 0);
+  const computed = pulseState({
+    jobs,
+    asking: Number(row?.asking ?? 0),
+    decision: row?.decision ?? "",
+    reviewedAt,
+    lastMessageAt: row?.last_message_at ? new Date(row.last_message_at).getTime() : null,
+    lastAgentAt: agentAt,
+    now: Date.now()
+  });
   return {
-    state: pulseState({
-      jobs: Number(row?.jobs ?? 0),
-      asking: Number(row?.asking ?? 0),
-      decision: row?.decision ?? "",
-      reviewedAt,
-      lastMessageAt: row?.last_message_at ? new Date(row.last_message_at).getTime() : null,
-      lastAgentAt: agentAt,
-      now: Date.now()
-    }),
+    state: paused && jobs === 0 ? "paused" : computed,
     at: reviewedAt ? new Date(reviewedAt).toISOString() : null,
-    agentAt: agentAt ? new Date(agentAt).toISOString() : null
+    agentAt: agentAt ? new Date(agentAt).toISOString() : null,
+    paused,
+    autonomy: row?.autonomy_level ?? "autonomous"
   };
 }
 
@@ -1122,5 +1144,43 @@ export async function postTimer(db: Db, actor: Actor, roomId: string, agentId: s
     const { room, role } = await requireRoomAccess(q, actor, roomId);
     editor(actor, role);
     return armTimer(q, actor, room.id, agentId, { ...input, fireAt: new Date(input.fireAt) });
+  });
+}
+
+export async function setRoomPaused(db: Db, actor: Actor, roomId: string, paused: boolean) {
+  return db.tx(async (q) => {
+    const { room, role } = await requireRoomAccess(q, actor, roomId);
+    editor(actor, role);
+    await q.query("UPDATE room SET always_on_paused = $2 WHERE id = $1", [room.id, paused]);
+    await publishPulse(q, actor.orgId, room.id);
+    return roomPulse(q, room.id);
+  });
+}
+
+export async function stopRoomJobs(db: Db, actor: Actor, roomId: string) {
+  return db.tx(async (q) => {
+    const { room, role } = await requireRoomAccess(q, actor, roomId);
+    editor(actor, role);
+    const jobs = await q.query("UPDATE job SET status = 'cancelled' WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting') RETURNING id", [room.id]);
+    await q.query("UPDATE agent_timer SET status = 'cancelled' WHERE room_id = $1 AND status = 'pending'", [room.id]);
+    await q.query("UPDATE agent_inbox SET status = 'cancelled' WHERE room_id = $1 AND status = 'pending'", [room.id]);
+    await publishPulse(q, actor.orgId, room.id);
+    return { stopped: jobs.length, pulse: await roomPulse(q, room.id) };
+  });
+}
+
+export async function setRoomAutonomy(db: Db, actor: Actor, roomId: string, level: "supervised" | "semi" | "autonomous") {
+  return db.tx(async (q) => {
+    const { room, role } = await requireRoomAccess(q, actor, roomId);
+    editor(actor, role);
+    await q.query("UPDATE room SET autonomy_level = $2 WHERE id = $1", [room.id, level]);
+    const ghWrite = ["github.create_branch", "github.commit_files", "github.open_pr", "github.merge_pr"];
+    const opsDeploy = ["deploy.trigger", "ops.restart_agora"];
+    const ghApproval = level === "supervised";
+    const opsApproval = level !== "autonomous";
+    await q.query("UPDATE room_tool_setting SET requires_approval = $3, updated_at = now() WHERE room_id = $1 AND tool_id = ANY($2::text[])", [room.id, ghWrite, ghApproval]);
+    await q.query("UPDATE room_tool_setting SET requires_approval = $3, updated_at = now() WHERE room_id = $1 AND tool_id = ANY($2::text[])", [room.id, opsDeploy, opsApproval]);
+    await publishPulse(q, actor.orgId, room.id);
+    return roomPulse(q, room.id);
   });
 }

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Queryable } from "../../../lib/db.ts";
-import { badRequest, conflict, notFound } from "../../../lib/errors.ts";
+import { AppError, badRequest, conflict, notFound } from "../../../lib/errors.ts";
 import { unifiedDiff } from "../diff.ts";
 import { httpJson, loadMock, saveMock, shortSha, type ConnectorMode } from "../mode.ts";
 
@@ -38,6 +38,7 @@ export interface CheckRun {
   status: string;
   conclusion: string | null;
   url?: string;
+  failedSteps?: string[];
 }
 
 export interface ChecksSummary {
@@ -391,16 +392,97 @@ export class LiveGitHub implements GitHubApi {
 
   async checks(repo: string, ref: string): Promise<ChecksSummary> {
     const sha = await this.refSha(repo, ref);
-    const { body: runs } = await this.call("GET", `/repos/${repo}/commits/${sha}/check-runs?per_page=100`);
-    const { body: combined } = await this.call("GET", `/repos/${repo}/commits/${sha}/status`);
-    const checks: CheckRun[] = [
-      ...((runs.check_runs ?? []) as any[]).map((run) => ({ name: String(run.name), status: String(run.status), conclusion: run.conclusion ?? null, url: run.html_url })),
-      ...((combined.statuses ?? []) as any[]).map((s) => ({ name: String(s.context), status: s.state === "pending" ? "in_progress" : "completed", conclusion: s.state === "pending" ? null : s.state, url: s.target_url ?? undefined }))
-    ];
     const bad = new Set(["failure", "error", "cancelled", "timed_out", "action_required"]);
-    const status = checks.some((c) => c.conclusion && bad.has(c.conclusion)) ? "failure"
-      : checks.some((c) => c.status !== "completed") || !checks.length ? "pending" : "success";
-    return { sha, status, checks };
+    const summarize = (checks: CheckRun[]): ChecksSummary => {
+      const status = checks.some((c) => c.conclusion && bad.has(c.conclusion)) ? "failure"
+        : checks.some((c) => c.status !== "completed") || !checks.length ? "pending" : "success";
+      return { sha, status, checks };
+    };
+
+    // Check Runs API: classic PAT / GitHub App. Los Fine-grained PAT no tienen permiso «Checks».
+    try {
+      const { body: runs } = await this.call("GET", `/repos/${repo}/commits/${sha}/check-runs?per_page=100`);
+      const { body: combined } = await this.call("GET", `/repos/${repo}/commits/${sha}/status`);
+      return summarize([
+        ...((runs.check_runs ?? []) as any[]).map((run) => ({
+          name: String(run.name), status: String(run.status), conclusion: run.conclusion ?? null, url: run.html_url
+        })),
+        ...((combined.statuses ?? []) as any[]).map((s) => ({
+          name: String(s.context),
+          status: s.state === "pending" ? "in_progress" : "completed",
+          conclusion: s.state === "pending" ? null : s.state,
+          url: s.target_url ?? undefined
+        }))
+      ]);
+    } catch (error) {
+      if (!(error instanceof Error) || !/respondió 403/.test(error.message)) throw error;
+    }
+
+    // Fallback Fine-grained: Actions (workflow runs) + Commit statuses.
+    const checks: CheckRun[] = [];
+    let denied = 0;
+    try {
+      const { body: actions } = await this.call("GET", `/repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`);
+      for (const run of (actions.workflow_runs ?? []) as any[]) {
+        const conclusion = run.conclusion ?? null;
+        let failedSteps: string[] | undefined;
+        if (conclusion && bad.has(String(conclusion)) && run.id) {
+          try {
+            const { body: jobsBody } = await this.call("GET", `/repos/${repo}/actions/runs/${run.id}/jobs?per_page=30`);
+            const steps: string[] = [];
+            for (const j of (jobsBody.jobs ?? []) as any[]) {
+              const badSteps = ((j.steps ?? []) as any[]).filter((s) => s.conclusion && bad.has(String(s.conclusion)));
+              for (const s of badSteps) {
+                steps.push(`${j.name} > ${s.name} (${s.conclusion})`);
+              }
+              if (badSteps.length && j.id) {
+                try {
+                  const logRes = await fetch(`https://api.github.com/repos/${repo}/actions/jobs/${j.id}/logs`, {
+                    headers: { authorization: `Bearer ${this.token}`, "user-agent": "agora-github" },
+                    signal: AbortSignal.timeout(8000)
+                  });
+                  if (logRes.ok) {
+                    const tail = (await logRes.text()).split("\n").slice(-35).join("\n").slice(-3000);
+                    if (tail.trim()) steps.push(`LOG(${j.name}):\n${tail}`);
+                  }
+                } catch { /* ignorar si no puede leer el log */ }
+              }
+            }
+            if (steps.length) failedSteps = steps;
+          } catch { /* ignorar si no tiene permiso de jobs */ }
+        }
+        checks.push({
+          name: String(run.name ?? run.display_title ?? "Actions"),
+          status: String(run.status ?? "completed"),
+          conclusion,
+          url: run.html_url,
+          ...(failedSteps ? { failedSteps } : {})
+        });
+      }
+    } catch (error) {
+      if (!(error instanceof Error) || !/respondió 403/.test(error.message)) throw error;
+      denied += 1;
+    }
+    try {
+      const { body: combined } = await this.call("GET", `/repos/${repo}/commits/${sha}/status`);
+      for (const s of (combined.statuses ?? []) as any[]) {
+        checks.push({
+          name: String(s.context),
+          status: s.state === "pending" ? "in_progress" : "completed",
+          conclusion: s.state === "pending" ? null : s.state,
+          url: s.target_url ?? undefined
+        });
+      }
+    } catch (error) {
+      if (!(error instanceof Error) || !/respondió 403/.test(error.message)) throw error;
+      denied += 1;
+    }
+    // Sólo es falta de permiso si GitHub negó las dos fuentes. Un commit sin ejecuciones es CI vacío (pendiente).
+    if (denied === 2) {
+      throw new AppError(400, "connector_forbidden",
+        "El token de GitHub no puede leer el CI. En un token de grano fino, agregá Actions y Commit statuses en lectura (Checks no existe en ese tipo de token).");
+    }
+    return summarize(checks);
   }
 
   async comment(repo: string, number: number, body: string) {

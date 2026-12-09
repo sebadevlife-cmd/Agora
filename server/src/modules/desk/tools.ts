@@ -113,6 +113,13 @@ registerTool({
     status: z.enum(["pendiente", "en curso"]).default("pendiente")
   }).strict(),
   async handler({ title, projectId, owner, status }, ctx) {
+    const [existing] = await ctx.db.query<{ id: string; project_id: string }>(
+      "SELECT id, project_id FROM desk_task WHERE room_id = $1 AND stem = $2 AND status <> 'listo' LIMIT 1",
+      [ctx.roomId, taskStem(title)]
+    );
+    if (existing) {
+      return { data: { taskId: existing.id, projectId: existing.project_id, duplicate: true }, summary: `Ya existe una tarea abierta similar («${title}») en la mesa.` };
+    }
     const project = projectId ?? (await activeProject(ctx.db, ctx.roomId))?.id;
     if (!project) throw notFound("No hay un proyecto activo en la sala. Abrí uno con una línea «Proyecto: …» o pasá projectId.");
     await addDeskTask(ctx.db, ctx.actor, ctx.roomId, project, title);

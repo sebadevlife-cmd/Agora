@@ -448,6 +448,8 @@ button.sf-row:hover{border-color:var(--blue-border);background:var(--panel)}
 .credential-card input,.credential-card select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--white);color:var(--ink)}
 .credential-actions{display:flex;gap:8px;flex-wrap:wrap}
 
+.approval-card.is-reviewing{outline:2px solid var(--accent,#4f6bff);outline-offset:2px}
+.alert-origin{font-size:.85em;opacity:.8}
 
 .sf-ws-tabs { display: flex; gap: 6px; margin-bottom: 10px; border-bottom: 1px solid #e5e7eb; padding-bottom: 8px; }
 .sf-ws-tab { border: 1px solid #d1d5db; background: #fff; color: #374151; border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 600; cursor: pointer; }

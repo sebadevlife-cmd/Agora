@@ -684,7 +684,7 @@ export async function removeDeskProject(q: Queryable, actor: Actor, roomId: stri
   return publishDesk(q, actor, room.id);
 }
 
-async function publishDesk(q: Queryable, actor: Actor, roomId: string): Promise<DeskView> {
+export async function publishDesk(q: Queryable, actor: Actor, roomId: string): Promise<DeskView> {
   const desk = await deskSnapshot(q, actor.orgId, roomId);
   await emit(q, { orgId: actor.orgId, roomId, type: "desk.updated", payload: { desk }, actor: actor.principal });
   return desk;
@@ -776,7 +776,7 @@ export async function agentWakes(q: Queryable, roomId: string): Promise<Array<{ 
                 t.title, t.sequence, t.created_at
            FROM desk_task t
            JOIN desk_project p ON p.id = t.project_id AND p.status = 'activo'
-          WHERE t.room_id = $1 AND t.status IN ('pendiente', 'en curso', 'en revision')
+          WHERE t.room_id = $1 AND t.status IN ('pendiente', 'en curso')
             AND (t.owner_type = 'agent' OR (t.owner_type IS NULL AND p.coordinator_type = 'agent'))
        ) open_task
       ORDER BY owner_id, sequence, created_at
@@ -784,4 +784,43 @@ export async function agentWakes(q: Queryable, roomId: string): Promise<Array<{ 
     [roomId]
   );
   return rows.map((row) => ({ agentId: row.owner_id, title: row.title }));
+}
+
+export interface ActiveTask {
+  id: string;
+  title: string;
+  status: string;
+  project_id: string;
+  room_id: string;
+  idle_turns: number;
+  updated_at: Date;
+}
+
+/**
+ * La tarea que el agente tiene entre manos: la misma que lo despierta (la primera abierta que
+ * es suya, o sin dueño en un proyecto que coordina). «en revision» ya no es suya: la mira una persona.
+ */
+export async function activeTaskOf(q: Queryable, roomId: string, agentId: string): Promise<ActiveTask | null> {
+  const [row] = await q.query<ActiveTask>(
+    `SELECT t.id, t.title, t.status, t.project_id, t.room_id, t.idle_turns, t.updated_at
+       FROM desk_task t
+       JOIN desk_project p ON p.id = t.project_id AND p.status = 'activo'
+      WHERE t.room_id = $1 AND t.status IN ('pendiente', 'en curso')
+        AND ((t.owner_type = 'agent' AND t.owner_id = $2)
+          OR (t.owner_type IS NULL AND p.coordinator_type = 'agent' AND p.coordinator_id = $2))
+      ORDER BY (t.owner_type = 'agent') DESC, t.sequence, t.created_at
+      LIMIT 1`,
+    [roomId, agentId]
+  );
+  return row ?? null;
+}
+
+/** Frena una tarea con un motivo; el aviso que la acompaña es el que la destraba. */
+export async function blockTask(q: Queryable, taskId: string, kind: string, reason: string): Promise<boolean> {
+  const rows = await q.query(
+    `UPDATE desk_task SET status = 'bloqueado', block_kind = $2, block_reason = $3
+      WHERE id = $1 AND status <> 'listo' RETURNING id`,
+    [taskId, kind, reason.slice(0, 600)]
+  );
+  return rows.length > 0;
 }
