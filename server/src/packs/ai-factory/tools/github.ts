@@ -102,17 +102,30 @@ registerTool({
 registerTool({
   id: "github.read_file",
   name: "GitHub: leer un archivo",
-  description: "Lee el contenido de un archivo del repositorio. Si la sala tiene un solo repo habilitado, podés omitir repo.",
+  description: "Lee el contenido de un archivo del repositorio (con offset y limit en caracteres para archivos grandes). Si la sala tiene un solo repo habilitado, podés omitir repo.",
   category: "github",
   risk: "read",
   secrets,
-  input: z.object({ repo: repoName.optional(), path: repoPath, ref: z.string().max(200).optional() }),
+  input: z.object({
+    repo: repoName.optional(),
+    path: repoPath,
+    ref: z.string().max(200).optional(),
+    offset: z.number().int().min(0).default(0),
+    limit: z.number().int().min(1).max(100_000).default(100_000)
+  }),
   async handler(input, ctx) {
     const repo = requireRepo(ctx, input.repo);
     const api = await connectedGitHub(ctx, repo);
     const file = await api.file(repo, input.path, input.ref);
     if (!file) throw badRequest("file_not_found", `No existe ${input.path} en ${repo}.`);
-    return { data: { ...file, content: file.content.slice(0, 100_000), truncated: file.content.length > 100_000, mode: api.mode }, summary: `Leí ${input.path} (${file.size} bytes).` };
+    const offset = input.offset ?? 0;
+    const limit = input.limit ?? 100_000;
+    const content = file.content.slice(offset, offset + limit);
+    const truncated = offset + limit < file.content.length;
+    return {
+      data: { ...file, content, offset, limit, totalLength: file.content.length, truncated, mode: api.mode },
+      summary: `Leí ${input.path} (${file.size} bytes, tramo ${offset}..${offset + content.length} de ${file.content.length}).`
+    };
   }
 });
 
