@@ -22,6 +22,7 @@ registerAgentTemplate({
     "admin.system_overview",
     "admin.manage_agent",
     "admin.checkout_status",
+    "admin.checkout_read",
     "admin.checkout_write",
     "admin.checkout_git",
     "local.read_tree",

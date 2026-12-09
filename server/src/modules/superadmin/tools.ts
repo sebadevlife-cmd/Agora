@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -111,6 +111,32 @@ registerTool({
     return {
       data: { status: status.stdout, branches: branches.stdout, log: log.stdout },
       summary: `Checkout revisado (${status.stdout.split("\n")[0] ?? "git"}).`
+    };
+  }
+});
+
+registerTool({
+  id: "admin.checkout_read",
+  name: "Superadmin: leer archivo o diff del checkout",
+  description: "Lee un archivo o su git diff en el checkout del servidor (bloqueando .env, .git, .data y claves).",
+  category: "superadmin",
+  risk: "read",
+  input: z.object({
+    path: z.string().trim().min(1).max(300),
+    mode: z.enum(["file", "diff"]).default("file"),
+    offset: z.number().int().min(0).default(0),
+    limit: z.number().int().min(1).max(100_000).default(40_000)
+  }),
+  async handler(input, ctx) {
+    await requireSuperadminRoom(ctx);
+    const full = safeRepoPath(input.path);
+    const raw = input.mode === "diff"
+      ? (await runCmd("git", ["diff", "--", input.path])).stdout || "(sin cambios en git diff)"
+      : await readFile(full, "utf8");
+    const content = raw.slice(input.offset, input.offset + input.limit);
+    return {
+      data: { path: input.path, mode: input.mode, content, totalLength: raw.length, truncated: input.offset + input.limit < raw.length },
+      summary: `${input.mode} de ${input.path} (${content.length}/${raw.length} chars).`
     };
   }
 });
