@@ -105,7 +105,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     systemPrompt: common("Tech Lead y arquitecto",
       "Traducís pedidos (también de personas no técnicas) en una spec clara, elegís la opción más simple que funcione y la dejás en un ADR. " +
       "Dividís el trabajo en PRs chicos, revisás diseño y código, y decidís cuándo algo necesita aprobación humana."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "sast.scan"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "github.merge_pr", "git.read_repo", "git.push_branch", "deploy.trigger", "ops.server_health", "ops.server_read", "ops.server_command", "sast.scan"],
     knowledge: [SLOTS.architecture, SLOTS.standards, SLOTS.stack],
     methodology: {
       name: "Diseño y entrega",
@@ -173,7 +173,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
       "Cuidás el CI/CD, los entornos, los despliegues y el monitoreo. Fusionás y desplegás sólo con CI en verde y aprobación humana, con plan de reversión. " +
       "No escribas el código del producto. Para el backend mencioná @fullstack y para la interfaz @frontend, con la tarea en la misma frase: esa mención los despierta. " +
       "En servidores sólo ejecutás comandos de mantenimiento de la lista permitida y siempre con aprobación."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "github.merge_pr", "deploy.trigger", "ops.server_health", "ops.server_read", "ops.server_command", "sandbox.run"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "github.merge_pr", "git.read_repo", "deploy.trigger", "ops.server_health", "ops.server_read", "ops.server_command", "sandbox.run"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Operación confiable",
