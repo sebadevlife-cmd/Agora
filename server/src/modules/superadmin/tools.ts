@@ -115,7 +115,11 @@ registerTool({
       [ctx.actor.principal.id, ctx.roomId]
     );
     const prevCfg = (existing?.config as Record<string, unknown>) ?? {};
-    const prevTools = Array.isArray(prevCfg.toolIds) ? prevCfg.toolIds.map(String) : (ctx.agentConfig?.toolIds ?? []);
+    const prevTools = Array.isArray(prevCfg.toolIds)
+      ? prevCfg.toolIds.map(String)
+      : Array.isArray(ctx.agentConfig?.toolIds)
+        ? ctx.agentConfig.toolIds.map(String)
+        : [];
     const merged = [...new Set([...prevTools, ...valid])];
     const nextConfig = { ...prevCfg, toolIds: merged };
 
