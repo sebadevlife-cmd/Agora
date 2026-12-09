@@ -1031,7 +1031,9 @@
       return el;
     };
 
-    const wsTabs = append(body, 'div', '');
+    const wsSlot = document.getElementById('ws-tabs-slot');
+    const wsTabs = wsSlot || append(body, 'div', '');
+    if (wsSlot) wsSlot.replaceChildren();
     wsTabs.className = 'sf-ws-tabs';
     const tabBtn = (id, label) => {
       const b = append(wsTabs, 'button', label);
@@ -1040,7 +1042,7 @@
       b.onclick = () => { window.__agoraWsTab = id; renderWorkspace(body, alive); };
     };
     tabBtn('projects', 'Proyectos');
-    tabBtn('dev', 'Desarrollo · Git & Deploy');
+    tabBtn('dev', 'Desarrollo');
 
     if ((window.__agoraWsTab || 'projects') === 'dev') {
       const devSec = section('Estado de desarrollo');
