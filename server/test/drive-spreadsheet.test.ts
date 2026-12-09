@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { readFile } from "node:fs/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import XLSX from "xlsx";
 import { getAgentTemplate } from "../src/modules/agents/config.ts";
@@ -92,12 +93,8 @@ describe("drive.read_spreadsheet", () => {
   });
 
   it("lee xls legacy y devuelve dimensiones, header y filas", async () => {
-    const workbook = XLSX.utils.book_new();
-    const rows = Array.from({ length: 110 }, (_, row) =>
-      Array.from({ length: 17 }, (_, column) => row === 0 ? "Columna " + column : row + column));
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), "Sheet 1");
-    const bytes = XLSX.write(workbook, { type: "buffer", bookType: "biff8" });
-    const file = await upload(forma, "ejemplo.xls", bytes, "application/vnd.ms-excel");
+    const bytes = await readFile("test/fixtures/QU 2024 online.xls");
+    const file = await upload(forma, "QU 2024 online.xls", bytes, "application/vnd.ms-excel");
     const result = await readSheet(file.id, { maxRows: 5 });
     expect(result.ok).toBe(true);
     if (!result.ok) return;

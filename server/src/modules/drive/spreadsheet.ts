@@ -49,14 +49,14 @@ async function readBytes(stream: Readable, max: number): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-async function readDriveFile(q: Queryable, roomId: string, fileId: string, maxBytes: number): Promise<{ row: { name: string; mime: string; size: number; storage_key: string }; bytes: Buffer }> {
+export async function readDriveFile(q: Queryable, roomId: string, fileId: string, maxBytes: number): Promise<{ row: { name: string; mime: string; size: number; storage_key: string }; bytes: Buffer }> {
   if (!isUuid(fileId)) throw notFound("No encontramos el archivo.");
   const row = await findFile(q, roomId, fileId);
   if (!row) throw notFound("No encontramos el archivo.");
   const stream = await driveStorage().read(row.storage_key);
   const bytes = await readBytes(stream, maxBytes + 1);
   if (bytes.length > maxBytes) {
-    throw badRequest("file_too_large", `El archivo supera el límite de ${Math.round(maxBytes / 1024 / 1024)} MB para lectura de planillas.`);
+    throw badRequest("file_too_large", `El archivo supera el límite de ${Math.round(maxBytes / 1024 / 1024)} MB para lectura.`);
   }
   return { row: { ...row, size: Number(row.size) }, bytes };
 }

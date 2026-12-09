@@ -33,7 +33,7 @@ const seed = (kind: string, verified: string | null, rows: Seed[]): CatalogModel
 /** Catálogo base (editable por organización). Precios de lista estándar; sin cache ni batch. */
 export const BUILTIN_MODELS: CatalogModel[] = [
   ...seed("subq", "2026-12-03", [
-    ["subq-savant-1.4", "SubQ Savant 1.4", 4_000_000, 0.1, 0.5, { vision: true, reasoning: true, tools: false, streaming: false }]
+    ["subq-savant-1.4", "SubQ Savant 1.4", 4_000_000, 0.1, 0.5, { vision: true, reasoning: true, tools: true, streaming: false }]
   ]),
   ...seed("openai", V, [
     ["gpt-6.2-sol", "GPT-6.2 Sol", null, 2, 10, { vision: true, reasoning: true }],

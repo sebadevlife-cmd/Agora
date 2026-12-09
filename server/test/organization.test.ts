@@ -38,7 +38,6 @@ describe("Empresa", () => {
       "SELECT id, org_id, name, role, slug, department FROM agent WHERE org_id = $1 LIMIT 1",
       [t.actor("seba").orgId]
     );
-    if (!room || !agent) throw new Error('Falta la sala o el agente de prueba.');
     const sections = await buildContext({
       db: t.db,
       actor: t.actor("seba"),

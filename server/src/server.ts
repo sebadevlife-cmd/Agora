@@ -10,12 +10,17 @@ const config = loadConfig();
 const db = await createDb(config);
 
 // En desarrollo migramos al arrancar; en producción se corre npm run migrate antes del deploy.
+// Los ensure* son idempotentes: en prod también constituyen especialistas faltantes al levantar.
 let factorySpecialists = 0;
-if (config.env !== "production") {
-  await migrate(db);
+let marketingSpecialists = 0;
+if (config.env !== "production") await migrate(db);
+{
   const { ensureFactorySpecialists } = await import("./packs/ai-factory/seed.ts");
   const placed = await ensureFactorySpecialists(db);
   factorySpecialists = placed.reduce((sum, item) => sum + item.agents, 0);
+  const { ensureMarketingSpecialists } = await import("./packs/marketing/seed.ts");
+  const marketing = await ensureMarketingSpecialists(db);
+  marketingSpecialists = marketing.reduce((sum, item) => sum + item.agents, 0);
 }
 
 const app = await buildApp({ config, db });
@@ -27,6 +32,7 @@ const backups = startLogicalBackups(db, {
 });
 if (!config.databaseUrl) app.log.info(`Sin DATABASE_URL: usando PGlite en ${config.pgliteDir}`);
 if (factorySpecialists) app.log.info(`Especialistas de AI Factory listos: ${factorySpecialists}.`);
+if (marketingSpecialists) app.log.info(`Especialistas de Marketing listos: ${marketingSpecialists}.`);
 if (config.env !== "production") {
   const { ensureFactoryRepoAccess } = await import("./packs/ai-factory/repo.ts");
   const repoAccess = await ensureFactoryRepoAccess(db);
