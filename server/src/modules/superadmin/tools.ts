@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, relative, resolve } from "node:path";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { serverRoot } from "../../lib/config.ts";
@@ -245,5 +246,152 @@ registerTool({
         return { data: res, summary: "Servicio agora reiniciado." };
       }
     }
+  }
+});
+
+function parseWpSecret(raw: string): { url: string; user: string; password: string } {
+  try {
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    const url = String(obj.url ?? obj.baseUrl ?? "https://www.ised.es").replace(/\/+$/, "");
+    const user = String(obj.user ?? obj.username ?? "");
+    const password = String(obj.appPassword ?? obj.password ?? "");
+    if (!user || !password) throw new Error("missing");
+    return { url, user, password };
+  } catch {
+    throw badRequest("wp_invalid_secret", "El secreto de WordPress debe ser JSON con { url, user, appPassword }.");
+  }
+}
+
+async function getWpCredentials(ctx: { secret(name: string): Promise<string | null> }) {
+  const raw = (await ctx.secret("wordpress_ised")) ?? (await ctx.secret("wordpress.credentials"));
+  if (!raw) throw badRequest("wp_unconfigured", "Falta el secreto wordpress_ised o wordpress.credentials en Bóveda.");
+  return parseWpSecret(raw);
+}
+
+registerTool({
+  id: "wp.read",
+  name: "WordPress: leer ajustes o páginas",
+  description: "Consulta la REST API de WordPress (settings, pages, posts) usando credenciales de Bóveda.",
+  category: "wordpress",
+  risk: "read",
+  secrets: ["wordpress_ised", "wordpress.credentials"],
+  input: z.object({
+    endpoint: z.enum(["settings", "pages", "posts"]).default("settings"),
+    perPage: z.number().int().min(1).max(50).default(20)
+  }),
+  async handler(input, ctx) {
+    const wp = await getWpCredentials(ctx);
+    const path = input.endpoint === "settings" ? "/wp-json/wp/v2/settings" : `/wp-json/wp/v2/${input.endpoint}?per_page=${input.perPage}`;
+    const auth = Buffer.from(`${wp.user}:${wp.password}`).toString("base64");
+    const res = await fetch(`${wp.url}${path}`, {
+      headers: { Authorization: `Basic ${auth}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(10_000)
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw badRequest("wp_api_error", `WordPress devolvió ${res.status}: ${JSON.stringify(data).slice(0, 200)}`);
+    return { data, summary: `WordPress ${input.endpoint} consultado (${wp.url}).` };
+  }
+});
+
+registerTool({
+  id: "wp.update",
+  name: "WordPress: actualizar ajuste o página",
+  description: "Modifica ajustes de lectura o contenido de una página vía WordPress REST API. Requiere aprobación humana.",
+  category: "wordpress",
+  risk: "write",
+  secrets: ["wordpress_ised", "wordpress.credentials"],
+  input: z.object({
+    target: z.enum(["settings", "page"]),
+    pageId: z.number().int().positive().optional(),
+    payload: z.record(z.string(), z.unknown())
+  }),
+  async handler(input, ctx) {
+    const wp = await getWpCredentials(ctx);
+    const path = input.target === "settings"
+      ? "/wp-json/wp/v2/settings"
+      : `/wp-json/wp/v2/pages/${input.pageId ?? (() => { throw badRequest("missing_page_id", "Indicá pageId."); })()}`;
+    const auth = Buffer.from(`${wp.user}:${wp.password}`).toString("base64");
+    const res = await fetch(`${wp.url}${path}`, {
+      method: "POST",
+      headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(input.payload),
+      signal: AbortSignal.timeout(10_000)
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw badRequest("wp_api_error", `WordPress devolvió ${res.status}: ${JSON.stringify(data).slice(0, 200)}`);
+    return { data, summary: `WordPress ${input.target} actualizado en ${wp.url}.` };
+  }
+});
+
+async function runRemoteSsh(
+  ctx: { secret(name: string): Promise<string | null> },
+  input: { host: string; user: string; command: string; secretName?: string }
+) {
+  const key =
+    (input.secretName ? await ctx.secret(input.secretName) : null) ??
+    (await ctx.secret("ssh.aws_ised")) ??
+    (await ctx.secret("ssh.private_key")) ??
+    (await ctx.secret("ssh.agora_read"));
+  if (!key) throw badRequest("ssh_unconfigured", "Falta la clave SSH en Bóveda (ssh.aws_ised, ssh.private_key o ssh.agora_read).");
+
+  const keyFile = join(tmpdir(), `rooms-ssh-${Date.now()}-${Math.random().toString(36).slice(2)}.pem`);
+  await writeFile(keyFile, key.endsWith("\n") ? key : `${key}\n`, { encoding: "utf8", mode: 0o600 });
+  await chmod(keyFile, 0o600).catch(() => {});
+  try {
+    return await runCmd("ssh", [
+      "-o", "BatchMode=yes",
+      "-o", "ConnectTimeout=10",
+      "-o", "StrictHostKeyChecking=accept-new",
+      "-i", keyFile,
+      `${input.user}@${input.host}`,
+      input.command
+    ], repoRoot, 25_000);
+  } finally {
+    await rm(keyFile, { force: true }).catch(() => {});
+  }
+}
+
+const READ_ONLY_REMOTE = /^(curl\b|cat\b|head\b|tail\b|ls\b|grep\b|find\b|wp\s+(option|post|plugin|theme|core)\s+(get|list|version)\b|nginx\s+-T|apache2ctl\s+-S|systemctl\s+status)/;
+
+registerTool({
+  id: "admin.remote_read",
+  name: "Superadmin: lectura por SSH en servidor remoto",
+  description: "Ejecuta comandos de sólo lectura (curl -I, cat, ls, wp option/post get/list, nginx -T) en un servidor SSH usando la clave de Bóveda.",
+  category: "superadmin",
+  risk: "read",
+  secrets: ["ssh.aws_ised", "ssh.private_key", "ssh.agora_read"],
+  input: z.object({
+    host: z.string().trim().min(3).max(120),
+    user: z.string().trim().min(1).max(60).default("ubuntu"),
+    command: z.string().trim().min(2).max(600),
+    secretName: z.enum(["ssh.aws_ised", "ssh.private_key", "ssh.agora_read"]).optional()
+  }),
+  async handler(input, ctx) {
+    await requireSuperadminRoom(ctx);
+    if (!READ_ONLY_REMOTE.test(input.command) || /[;&|`$<>]/.test(input.command)) {
+      throw forbidden("Sólo se permiten comandos simples de lectura sin encadenamiento.");
+    }
+    const res = await runRemoteSsh(ctx, input);
+    return { data: res, summary: `Lectura SSH en ${input.user}@${input.host} completada.` };
+  }
+});
+
+registerTool({
+  id: "admin.remote_exec",
+  name: "Superadmin: ejecutar comando SSH en servidor remoto",
+  description: "Ejecuta un comando administrativo en un servidor remoto por SSH. Requiere aprobación humana.",
+  category: "superadmin",
+  risk: "write",
+  secrets: ["ssh.aws_ised", "ssh.private_key", "ssh.agora_read"],
+  input: z.object({
+    host: z.string().trim().min(3).max(120),
+    user: z.string().trim().min(1).max(60).default("ubuntu"),
+    command: z.string().trim().min(2).max(1000),
+    secretName: z.enum(["ssh.aws_ised", "ssh.private_key", "ssh.agora_read"]).optional()
+  }),
+  async handler(input, ctx) {
+    await requireSuperadminRoom(ctx);
+    const res = await runRemoteSsh(ctx, input);
+    return { data: res, summary: `Comando SSH ejecutado en ${input.user}@${input.host}.` };
   }
 });
