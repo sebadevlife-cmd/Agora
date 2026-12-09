@@ -1031,6 +1031,71 @@
       return el;
     };
 
+    const wsTabs = append(body, 'div', '');
+    wsTabs.className = 'sf-ws-tabs';
+    const tabBtn = (id, label) => {
+      const b = append(wsTabs, 'button', label);
+      b.type = 'button';
+      b.className = 'sf-ws-tab' + ((window.__agoraWsTab || 'projects') === id ? ' is-active' : '');
+      b.onclick = () => { window.__agoraWsTab = id; renderWorkspace(body, alive); };
+    };
+    tabBtn('projects', 'Proyectos');
+    tabBtn('dev', 'Desarrollo · Git & Deploy');
+
+    if ((window.__agoraWsTab || 'projects') === 'dev') {
+      const devSec = section('Estado de desarrollo');
+      const info = append(devSec, 'p', 'Cargando ramas, CI y despliegues…');
+      info.className = 'sf-muted';
+      const dev = ctx.live ? await ctx.api.api.get(base + '/dev-status').catch(() => null) : null;
+      if (!alive()) return;
+      info.remove();
+      if (!dev) {
+        append(devSec, 'p', 'No pudimos consultar el estado de desarrollo de esta sala.').className = 'sf-muted';
+        return;
+      }
+      const head = append(devSec, 'div', '');
+      head.className = 'sf-dev-head';
+      append(head, 'span', dev.repo ? 'Repo: ' + dev.repo : 'Sin repositorio configurado');
+      button(head, 'Actualizar', () => renderWorkspace(body, alive));
+      if (!dev.configured) {
+        append(devSec, 'p', 'Conectá github.token en Bóveda y configurá el repo de la sala para ver ramas y CI.').className = 'sf-muted';
+      } else {
+        const ciLabel = { passing: 'CI OK', failing: 'CI Falló', pending: 'CI Pendiente', none: 'Sin checks' };
+        const brSec = section('Ramas y CI (' + dev.branches.length + ')');
+        if (!dev.branches.length) append(brSec, 'p', 'Sin ramas detectadas.').className = 'sf-muted';
+        for (const b of dev.branches) {
+          const row = append(brSec, 'div', '');
+          row.className = 'sf-dev-row';
+          append(row, 'span', b.name + (b.protected ? ' 🔒' : '')).className = 'sf-dev-name';
+          append(row, 'code', b.sha).className = 'sf-dev-sha';
+          const pill = append(row, 'span', ciLabel[b.ci] || b.ci);
+          pill.className = 'sf-ci-pill is-' + b.ci;
+        }
+        const prSec = section('Pull Requests abiertos (' + dev.pulls.length + ')');
+        if (!dev.pulls.length) append(prSec, 'p', 'No hay PRs abiertos.').className = 'sf-muted';
+        for (const p of dev.pulls) {
+          const row = append(prSec, 'div', '');
+          row.className = 'sf-dev-row';
+          const link = append(row, 'a', '#' + p.number + ' ' + p.title);
+          link.href = p.url;
+          link.target = '_blank';
+          link.rel = 'noopener';
+          append(row, 'span', p.head + ' → ' + p.base + ' · ' + p.author).className = 'sf-muted';
+        }
+      }
+      const depSec = section('Últimos despliegues (' + (dev.deploys || []).length + ')');
+      if (!(dev.deploys || []).length) append(depSec, 'p', 'Sin despliegues registrados aún.').className = 'sf-muted';
+      for (const d of (dev.deploys || [])) {
+        const row = append(depSec, 'div', '');
+        row.className = 'sf-dev-row';
+        const ok = d.status === 'ok';
+        const pill = append(row, 'span', ok ? 'OK' : d.status);
+        pill.className = 'sf-ci-pill ' + (ok ? 'is-passing' : d.status === 'pending_approval' ? 'is-pending' : 'is-failing');
+        append(row, 'span', new Date(d.created_at).toLocaleString() + (d.error_code ? ' · ' + d.error_code : '')).className = 'sf-muted';
+      }
+      return;
+    }
+
     const desk = r.extra && r.extra.desk && r.extra.desk.project ? r.extra.desk : null;
     if (desk) {
       const owners = section('Responsables');
