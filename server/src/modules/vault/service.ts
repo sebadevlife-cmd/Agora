@@ -43,6 +43,13 @@ async function requireAdmin(q: Queryable, actor: Actor) {
   if (row?.org_role !== "admin") throw forbidden("Sólo la administración de la organización puede gestionar secretos.");
 }
 
+/** Quién quiere enterarse de que se guardó un secreto (p. ej. para destrabar tareas que lo esperaban). */
+export type SecretStoredHook = (db: Db, actor: Actor, name: string) => Promise<unknown>;
+const secretStoredHooks: SecretStoredHook[] = [];
+export function onSecretStored(hook: SecretStoredHook): void {
+  if (!secretStoredHooks.includes(hook)) secretStoredHooks.push(hook);
+}
+
 export class Vault {
   constructor(private readonly env: Pick<RuntimeEnv, "vaultMasterKey" | "production">) {}
 
@@ -57,6 +64,18 @@ export class Vault {
   }
 
   async put(db: Db, actor: Actor, name: string, value: string, description = ""): Promise<{ secret: SecretDto; created: boolean }> {
+    const result = await this.store(db, actor, name, value, description);
+    for (const hook of secretStoredHooks) {
+      try {
+        await hook(db, actor, name);
+      } catch {
+        // Un aviso que no se pudo destrabar no debe impedir guardar el secreto.
+      }
+    }
+    return result;
+  }
+
+  private async store(db: Db, actor: Actor, name: string, value: string, description: string): Promise<{ secret: SecretDto; created: boolean }> {
     const sealed = seal(this.key(), actor.orgId, name, value);
     return db.tx(async (q) => {
       await requireAdmin(q, actor);

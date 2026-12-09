@@ -25,6 +25,17 @@ export const SQUAD_SEED = [
   { slug: "malena", name: "Malena", template: "mkt-art-director", color: "#F2C9C9" },
   { slug: "facundo", name: "Facundo", template: "mkt-video", color: "#CDE3D6" },
   { slug: "agustina", name: "Agustina", template: "mkt-growth-paid", color: "#D3DDF2" },
+  { slug: "lara", name: "Lara", template: "mkt-ads-google", color: "#D9E8FF" },
+  { slug: "mateo", name: "Mateo", template: "mkt-ads-meta", color: "#E4D7FF" },
+  { slug: "valentina", name: "Valentina", template: "mkt-ads-linkedin", color: "#D6F0E8" },
+  { slug: "bruno", name: "Bruno", template: "mkt-ads-youtube", color: "#FFE0D6" },
+  { slug: "oriana", name: "Oriana", template: "mkt-ads-otros", color: "#E8E4D4" },
+  { slug: "bianca", name: "Bianca", template: "mkt-ads-copy", color: "#FFF0C8" },
+  { slug: "renata", name: "Renata", template: "mkt-ads-visuals", color: "#F5D0DE" },
+  { slug: "hector", name: "Héctor", template: "mkt-ads-optimization", color: "#D4E5F7" },
+  { slug: "celeste", name: "Celeste", template: "mkt-ads-reporting", color: "#D8F3F0" },
+  { slug: "ivy", name: "Ivy", template: "mkt-ab-tester", color: "#E8D9F5" },
+  { slug: "axel", name: "Axel", template: "mkt-sdr", color: "#DDE8C8" },
   { slug: "ramiro", name: "Ramiro", template: "mkt-seo", color: "#E5E0C8" },
   { slug: "delfina", name: "Delfina", template: "mkt-social", color: "#F3D3EA" },
   { slug: "emilia", name: "Emilia", template: "mkt-mailing", color: "#D9EEF0" },
@@ -36,10 +47,11 @@ const SOUL_MARKER = "Growth Squads";
 const GROWTH_SOUL = {
   markdown: `Marketing funciona con ${SOUL_MARKER}: equipos chicos de personas y agentes, cada uno dueño de una métrica, que trabajan en sprints de dos semanas.
 
-- **Squad A · Adquisición** (CPL y volumen): Media Buyer, Creative Technologist y Content Architect.
+- **Squad A · Adquisición** (CPL y volumen): Media Buyer, especialistas por canal (Google, Meta, LinkedIn, YouTube y otros), Creative Technologist, Content Architect, Copy de anuncios, Visuales, Optimización, Reporting y A/B Tester.
 - **Squad B · Retención y LTV**: Ciclo de Vida y Automatización.
-- **Squad C · Conversión / RevOps**: speed-to-lead menor a 60 segundos, agentes de voz y WhatsApp, campañas de recuperación.
-- **Transversales**: Brand Voice Guardian, Copy, Dirección de arte, Vídeo, Growth & Paid Ads, SEO, Redes y embajadores, Mailing y Webmaster.
+- **Squad C · Conversión / RevOps**: speed-to-lead menor a 60 segundos, SDR, agentes de voz y WhatsApp, campañas de recuperación.
+- **Transversales**: Brand Voice Guardian, Copy, Dirección de arte, Vídeo, Growth Lead (Agustina), SEO, Redes y embajadores, Mailing y Webmaster.
+- **Estrategia / GTM**: Nico cubre Go-to-Market (segmento, promesa, canales de llegada y oferta de entrada).
 
 El sprint tiene cinco momentos: hipótesis el lunes, generación de assets y copy en horas, curaduría (auditoría de marca y aprobación humana), despliegue automatizado y feedback diario con las métricas. Los agentes preparan y proponen; las personas aprueban todo lo que se publica, gasta o contacta a alguien.`,
   fields: {
@@ -96,9 +108,65 @@ async function ensureAgent(db: Db, orgId: string, member: (typeof SQUAD_SEED)[nu
       );
       return id;
     }
+    // Agustina pasó de «Growth y Paid Ads» a «Growth Lead»: actualizamos el rol si coincide la plantilla.
     if (existing.role === template.role) return existing.id;
+    if (member.template === "mkt-growth-paid") {
+      await db.query("UPDATE agent SET role = $3, name = $4 WHERE id = $1 AND org_id = $2", [existing.id, orgId, template.role, member.name]);
+      return existing.id;
+    }
   }
   throw new Error(`No pude sembrar al agente ${member.slug}.`);
+}
+
+/** En una base ya sembrada, constituye los especialistas nuevos del squad y los suma a Marketing. */
+export async function ensureMarketingSpecialists(db: Db): Promise<Array<{ orgId: string; agents: number }>> {
+  const roomsFound = await db.query<{ org_id: string; room_id: string; user_id: string }>(`
+    SELECT DISTINCT ON (r.org_id) r.org_id, r.id AS room_id, r.created_by_id AS user_id
+      FROM room r
+     WHERE r.archived_at IS NULL
+       AND r.created_by_type = 'human'
+       AND (r.slug = 'marketing' OR r.name = 'Marketing')
+     ORDER BY r.org_id, CASE WHEN r.slug = 'marketing' THEN 0 ELSE 1 END
+  `);
+  const placed: Array<{ orgId: string; agents: number }> = [];
+  for (const row of roomsFound) {
+    const seba: Actor = { orgId: row.org_id, principal: { type: "human", id: row.user_id } };
+    const ids: string[] = [];
+    for (const member of SQUAD_SEED) {
+      const id = await ensureAgent(db, row.org_id, member);
+      ids.push(id);
+      await saveProfile(db, row.org_id, id, member.template, {}, seba.principal);
+    }
+    const present = new Set((await db.query<{ principal_id: string }>(
+      "SELECT principal_id FROM room_membership WHERE room_id = $1 AND principal_type = 'agent'", [row.room_id]
+    )).map((item) => item.principal_id));
+    const missing = ids.filter((id) => !present.has(id));
+    if (missing.length) {
+      await rooms.addMembers(db, seba, row.room_id, missing.map((id) => ({ type: "agent" as const, id, role: "agent" as const })));
+    }
+    const soul = await getSoul(db, seba, row.room_id);
+    if (!soul.markdown?.includes("especialistas por canal") || !soul.markdown?.includes("SDR")) {
+      await saveSoul(db, seba, row.room_id, {
+        baseVersion: soul.source === "room" ? soul.version : 0,
+        ...GROWTH_SOUL,
+        note: "Growth Squads ampliados (canales, ads, SDR, GTM)"
+      });
+    }
+    // Actualizar Nico (Estrategia) a Estrategia & Go-to-Market si existe en la org.
+    const [nico] = await db.query<{ id: string }>(
+      "SELECT id FROM agent WHERE org_id = $1 AND slug = 'nico' AND archived_at IS NULL",
+      [row.org_id]
+    );
+    if (nico) {
+      await db.query(
+        "UPDATE agent SET role = $3, name = COALESCE(NULLIF(name, ''), 'Nico') WHERE id = $1 AND org_id = $2",
+        [nico.id, row.org_id, "Estrategia & Go-to-Market"]
+      );
+      await saveProfile(db, row.org_id, nico.id, "estrategia", {}, seba.principal);
+    }
+    placed.push({ orgId: row.org_id, agents: ids.length });
+  }
+  return placed;
 }
 
 /** Ejecución de muestra del sprint: hipótesis y tablero hechos, esperando la aprobación de hipótesis. */

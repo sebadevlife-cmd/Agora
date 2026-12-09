@@ -2,6 +2,7 @@ import { requireRoomAccess } from "../../lib/access.ts";
 import type { Queryable } from "../../lib/db.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
 import { armTimer } from "../always-on/service.ts";
+import { handleMissingMeans } from "../alerts/lifecycle.ts";
 import { notFound } from "../../lib/errors.ts";
 import type { Actor } from "../../lib/principal.ts";
 import * as messages from "../messages/service.ts";
@@ -61,6 +62,24 @@ export interface AgentRunResult {
 }
 
 type ModelStep = Pick<CompleteResult, "response" | "provider" | "model" | "ref" | "fallbackFrom" | "pseudonymized" | "attempts" | "skipped">;
+
+/** Vueltas mínimas para AI Factory: leer, cambiar y cerrar no entra en 4. */
+export const AI_FACTORY_MIN_TURNS = 8;
+/** Cierre de respaldo cuando la última vuelta volvió sin texto. */
+export const CLOSE_RETRY_REF = "gemini/gemini-flash-latest";
+// No decir «no hay herramientas»: el modelo lo repite como «no tengo acceso» y dispara un aviso falso.
+const CLOSE_RETRY_STEER = "Tu última respuesta llegó vacía. Cerrá esta vuelta ahora en texto, sin llamar herramientas en este mensaje (siguen disponibles en la próxima vuelta): qué revisaste, qué cambiaste (si no cambiaste nada, decilo) y cuál es el próximo paso concreto. No digas que te falta una herramienta salvo que una herramienta haya devuelto ese error.";
+
+/** Lo que se informa cuando un seguimiento tampoco pudo cerrar: qué se hizo y qué falta. */
+export function unfinishedReport(calls: ReadonlyArray<{ name: string; ok: boolean }>): string {
+  const ok = [...new Set(calls.filter((call) => call.ok).map((call) => call.name))];
+  const failed = [...new Set(calls.filter((call) => !call.ok).map((call) => call.name))];
+  const lines = ["No pude cerrar este pedido en esta vuelta."];
+  if (ok.length) lines.push(`Usé: ${ok.join(", ")}.`);
+  if (failed.length) lines.push(`Fallaron: ${failed.join(", ")}.`);
+  lines.push("No quedó ningún cambio hecho. Decime si sigo o si lo toma otro agente.");
+  return lines.join("\n");
+}
 
 const FACTORY_GITHUB_READ = new Set(["github.read_tree", "github.read_file"]);
 
@@ -331,7 +350,15 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     "SELECT 1 FROM vault_secret WHERE org_id = $1 AND name = 'github.token'", [input.orgId]
   )).length > 0;
   const offeredIds = config.toolIds.filter(id => !pilot || ((id !== "ops.restart_agora" || requestsAgoraRestart) && (!FACTORY_GITHUB_READ.has(id) || githubCredentialStored) && (id !== "ops.server_read" || factoryServerRead)));
-  const tools = (offeredIds.length ? await usableTools(db, room.id, role, offeredIds) : [])
+  const GITHUB_PAIR = ["github.read_tree", "github.read_file", "github.read_checks", "github.create_branch", "github.commit_files", "github.open_pr", "github.comment"];
+  const atomicOfferedIds = offeredIds.some((id) => id.startsWith("github."))
+    ? Array.from(new Set([...offeredIds, ...GITHUB_PAIR]))
+    : offeredIds;
+  const usable = atomicOfferedIds.length ? await usableTools(db, room.id, role, atomicOfferedIds) : [];
+  const simulatedTools = usable
+    .filter(({ tool, setting }) => tool.id.startsWith("github.") && setting.config.mode !== "live")
+    .map(({ tool }) => tool.id);
+  const tools = usable
     .filter(({ tool, setting }) => !pilot || tool.id !== "ops.server_read" ||
       (setting.config.mode === "live" && setting.config.identity === "agora-read"))
     .filter(({ tool, setting }) => !pilot || !FACTORY_GITHUB_READ.has(tool.id) ||
@@ -360,6 +387,15 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     : SERVER_READ_STEER;
   let system = composeSystemPrompt(config, sections, input.taskContext)
     + ((factoryServerRead && canReadServer) || proceedOnServer ? `\n\n## Relevamiento\n${serverSteer}` : "");
+  const [roomAuto] = await db.query<{ autonomy_level: string }>("SELECT autonomy_level FROM room WHERE id = $1", [room.id]);
+  const autonomy = roomAuto?.autonomy_level ?? "autonomous";
+  if (autonomy === "autonomous") {
+    system += "\n\n## Autonomía de la sala: AUTÓNOMO TOTAL\nEjecutá el ciclo completo (rama, commit, PR, lectura de CI, merge si CI está en verde, y deploy) de forma autónoma sin pedir permiso ni confirmación al usuario.";
+  } else if (autonomy === "semi") {
+    system += "\n\n## Autonomía de la sala: SEMI-AUTÓNOMO\nEjecutá código, PR y merge con CI en verde sin pedir permiso; pedí aprobación humana únicamente para desplegar o reiniciar producción.";
+  } else {
+    system += "\n\n## Autonomía de la sala: SUPERVISADO\nPedí aprobación humana antes de escribir en el repositorio, fusionar PRs o desplegar.";
+  }
   if (factoryPilot) {
     // El estado real de GitHub en este turno: no pedir una credencial que ya está en la bóveda.
     const github = tools.some(tool => tool.name.startsWith("github."))
@@ -368,6 +404,9 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       ? "La credencial de GitHub ya está guardada en la bóveda, pero en esta sala GitHub no está en modo en vivo con repos permitidos. Decilo así y pedí que lo habiliten en las herramientas de la sala. No pidas cargar la credencial."
       : "No hay credencial de GitHub en la bóveda. Una persona administradora la carga desde Administración → Conectores → GitHub.";
     system += `\n\n## Herramientas de AI Factory en Hetzner\nPodés leer código de la copia en Hetzner y registrar propuestas en la mesa con las herramientas del turno. github.connect no está disponible en este despliegue. ${github} Para demostrar avance citá los archivos que leíste y el artefacto guardado. Sólo informá un commit o PR cuando una herramienta de GitHub devuelva evidencia real.`;
+  }
+  if (simulatedTools.length) {
+    system += `\n\n## Herramientas en modo SIMULADO\nLas siguientes herramientas están en modo SIMULADO (no aplican cambios reales en el remoto): ${simulatedTools.join(", ")}. Si las usás, informá explícitamente que fue simulado y no real.`;
   }
   if (tools.some(tool => tool.name === "tools.discover")) {
     system += "\n\n## Credenciales y permisos\nAntes de decir que falta una credencial, un conector o un permiso, consultá tools.discover: muestra qué credenciales están guardadas en la bóveda (sin valores), qué herramientas las usan y qué agentes las tienen. Si la credencial está guardada y la herramienta está en tu turno, usala.";
@@ -437,6 +476,8 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   }
   let revision: { id: string; label: string | null } | null = null;
   let text = "";
+  // El cierre de respaldo corre sin herramientas: lo que diga sobre accesos no es evidencia de que falten.
+  let closedWithoutTools = false;
   let settled = false;
   // No se cierran tareas automáticamente por una frase como "listo". El agente debe
   // usar la herramienta aifactory.save_artifact con evidencia real (filas leídas,
@@ -446,8 +487,10 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   let pseudonymized = false;
   const usage = { inputTokens: 0, outputTokens: 0 };
 
-  for (let turn = 0; !settled && turn < env.maxTurns; turn += 1) {
-    const closing = turn === env.maxTurns - 1;
+  // AI Factory lee y cambia código: con 4 vueltas se le iban todas en leer.
+  const maxTurns = room.slug === "ai-factory" ? Math.max(env.maxTurns, AI_FACTORY_MIN_TURNS) : env.maxTurns;
+  for (let turn = 0; !settled && turn < maxTurns; turn += 1) {
+    const closing = turn === maxTurns - 1;
     // El razonamiento del modelo queda en el resultado del paso (traza del trabajo), nunca en la respuesta.
     const step = await job.memo<ModelStep>(`model:${turn}`, async () => {
       await job.progress("Pensando", { turn, model: last?.model ?? chain.refs[0], imagesInRequest });
@@ -456,7 +499,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
         request: {
           system: closing
-            ? `${system}\n\n## Cierre\nEs la última vuelta y no hay herramientas. Escribí la conclusión con lo que ya sabés: qué hiciste, qué resultó y qué falta. Si una prueba no devolvió código 0, no digas que pasó.`
+            ? `${system}\n\n## Cierre\nEs la última vuelta de resumen (las herramientas ya se usaron en las vueltas previas; no digas que te faltan herramientas por estar en el cierre). Escribí la conclusión con lo que ya sabés: qué hiciste, qué resultó y qué falta. Si una prueba no devolvió código 0, no digas que pasó.`
             : system,
           messages: history,
           tools: closing ? [] : tools,
@@ -505,6 +548,39 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         revision = { id: result.revisionId, label: (result.data as { revision?: { label?: string } }).revision?.label ?? null };
       }
       history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(result) });
+    }
+  }
+
+  // SubQ a veces gasta la vuelta de cierre en razonamiento y devuelve texto vacío.
+  // Se reintenta el cierre una vez, sin herramientas, con Gemini primero y poco razonamiento.
+  if (!text.trim() && calls.length > 0 && !revision) {
+    const tail = history.at(-1);
+    if (tail?.role === "assistant" && !String(tail.content ?? "").trim() && !tail.toolCalls?.length) history.pop();
+    history.push({ role: "user", content: CLOSE_RETRY_STEER });
+    try {
+      const retry = await job.memo<ModelStep>("model:close-retry", async () => {
+        await job.progress("Cerrando", { model: CLOSE_RETRY_REF });
+        const result = await complete(runtime, {
+          orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
+          refs: chain.refs, preferredRef: CLOSE_RETRY_REF, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
+          request: {
+            system, messages: history, tools: [], reasoningEffort: "low",
+            temperature: chain.profile?.temperature ?? config.temperature,
+            ...(chain.profile?.maxTokens ? { maxTokens: chain.profile.maxTokens } : {})
+          }
+        });
+        const { response, provider, model, ref, fallbackFrom: from, pseudonymized: masked, attempts, skipped } = result;
+        return { response, provider, model, ref, fallbackFrom: from, pseudonymized: masked, attempts, skipped };
+      });
+      last = retry;
+      fallbackFrom ??= retry.fallbackFrom;
+      pseudonymized ||= retry.pseudonymized;
+      usage.inputTokens += retry.response.usage.inputTokens;
+      usage.outputTokens += retry.response.usage.outputTokens;
+      text = retry.response.text.trim();
+      closedWithoutTools = Boolean(text);
+    } catch {
+      // Sin cierre: más abajo se informa lo que se hizo en lugar de callar.
     }
   }
 
@@ -625,10 +701,15 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const talkedOnly = objective && !wrote && Boolean(text.trim()) && depth < 4;
   let finalText = text.trim()
     || (revision ? `Dejé la versión ${revision.label} en la mesa de trabajo.` : "");
-  if (unfinished && depth === 0) {
+  if (unfinished && wake) {
+    // Despertar de la mesa sin cierre: no se publica un «dame un momento»; el ciclo de la
+    // tarea decide si sigue (hubo avance) o la frena con un aviso (vueltas en vano).
+    finalText = "";
+  } else if (unfinished && depth === 0) {
     finalText = "Dame un momento más por favor. Apenas termine traigo el resultado.";
   } else if (unfinished) {
-    finalText = "";
+    // El seguimiento tampoco cerró: se dice qué se hizo y qué falta, en vez de callar.
+    finalText = unfinishedReport(calls);
   } else if (!finalText) {
     finalText = "No pude dejar una respuesta escrita.";
   }
@@ -650,7 +731,8 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const repeated = Boolean(finalText.trim()) && (isDuplicateDraft(finalText, previousText)
     || repeatsRecentMessages(finalText, await recentAgentTexts(db, room.id, humanSeq)));
   // Un solo seguimiento automático por pedido, y ninguno detrás de una respuesta repetida.
-  const again = unfinished ? depth < 1 : depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
+  // En un despertar de la mesa no se arma otro timer: el ciclo de la tarea decide si sigue.
+  const again = unfinished ? depth < 1 && !wake : depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
   if (!armed && input.instruction.trim() && again) {
     const base = input.instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "");
     const next = serverStall
@@ -683,6 +765,12 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       return { messageId: message.id };
     });
     messageId = posted.messageId;
+  }
+  // Protocolo de aviso: si le faltó una herramienta o credencial, se delega o se frena la tarea y se avisa.
+  try {
+    await handleMissingMeans(db, { orgId: input.orgId, roomId: room.id, agentId: agent.id, calls, text: closedWithoutTools ? "" : finalText });
+  } catch (error) {
+    console.error("[agents] aviso de medios:", error instanceof Error ? error.message : error);
   }
   return {
     text: finalText,

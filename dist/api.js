@@ -92,6 +92,7 @@
     "schedule.created", "schedule.updated", "schedule.deleted", "schedule.triggered",
     "agent.job_started", "agent.job_progress", "agent.job_finished", "agent.job_failed",
     "workflow.run_started", "workflow.step_updated", "workflow.run_finished", "tool.approval_requested",
+    "tool.approval_decided", "alert.raised", "alert.resolved",
     "room.pulse",
     "desk.updated"
   ];

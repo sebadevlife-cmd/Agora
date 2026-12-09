@@ -62,10 +62,29 @@ function allowedRepo(ctx: ToolContext, repo: string) {
   }
 }
 
-/** Si la sala tiene un solo repo habilitado, se puede omitir el campo. */
-function requireRepo(ctx: ToolContext, repo?: string): string {
+/** El repo que la sala ya configuró en otra herramienta de GitHub (p. ej. github.read_tree). */
+async function roomRepo(ctx: ToolContext): Promise<string | undefined> {
+  const rows = await ctx.db.query<{ config: Record<string, unknown> | null }>(
+    "SELECT config FROM room_tool_setting WHERE room_id = $1 AND tool_id LIKE 'github.%' AND config IS NOT NULL",
+    [ctx.roomId]
+  ).catch(() => []);
+  for (const { config } of rows) {
+    const allowed = Array.isArray(config?.allowedRepos) ? config.allowedRepos.map(String).filter(Boolean) : [];
+    if (allowed.length === 1) return allowed[0];
+    if (typeof config?.repo === "string" && config.repo.trim()) return config.repo.trim();
+  }
+  return undefined;
+}
+
+/**
+ * Si la sala tiene un solo repo habilitado, o uno configurado en otra herramienta de GitHub,
+ * o un repo por defecto (config.defaultRepo o AIFACTORY_DEFAULT_REPO), se puede omitir el campo.
+ */
+async function requireRepo(ctx: ToolContext, repo?: string): Promise<string> {
   const allowed = Array.isArray(ctx.config.allowedRepos) ? ctx.config.allowedRepos.map((item) => String(item)).filter(Boolean) : [];
-  const chosen = repo ?? (allowed.length === 1 ? allowed[0] : undefined);
+  const own = [ctx.config.defaultRepo, ctx.config.repo].find((value) => typeof value === "string" && value.trim()) as string | undefined;
+  const chosen = repo?.trim() || (allowed.length === 1 ? allowed[0] : undefined) || own?.trim() || await roomRepo(ctx)
+    || (process.env.AIFACTORY_DEFAULT_REPO ?? "").trim() || undefined;
   if (!chosen) {
     throw badRequest("repo_required", allowed.length
       ? `Indicá el repositorio. En esta sala están habilitados: ${allowed.join(", ")}.`
@@ -91,7 +110,7 @@ registerTool({
   secrets,
   input: z.object({ repo: repoName.optional(), ref: z.string().max(200).optional(), prefix: z.string().max(400).optional() }),
   async handler(input, ctx) {
-    const repo = requireRepo(ctx, input.repo);
+    const repo = await requireRepo(ctx, input.repo);
     const api = await connectedGitHub(ctx, repo);
     const tree = await api.tree(repo, input.ref);
     const entries = tree.entries.filter((entry) => !input.prefix || entry.path.startsWith(input.prefix)).slice(0, 1000);
@@ -114,7 +133,7 @@ registerTool({
     limit: z.number().int().min(1).max(100_000).default(100_000)
   }),
   async handler(input, ctx) {
-    const repo = requireRepo(ctx, input.repo);
+    const repo = await requireRepo(ctx, input.repo);
     const api = await connectedGitHub(ctx, repo);
     const file = await api.file(repo, input.path, input.ref);
     if (!file) throw badRequest("file_not_found", `No existe ${input.path} en ${repo}.`);
@@ -140,7 +159,7 @@ registerTool({
   secrets,
   input: z.object({ repo: repoName.optional(), branch: branchName.optional(), title: z.string().max(200).optional(), from: branchName.optional() }),
   async handler(input, ctx) {
-    const repo = requireRepo(ctx, input.repo);
+    const repo = await requireRepo(ctx, input.repo);
     const branch = input.branch ?? `feat/${slugify(input.title ?? "cambio").slice(0, 50) || "cambio"}`;
     notProtected(branch);
     const api = await connectedGitHub(ctx, repo);
@@ -160,7 +179,7 @@ registerTool({
   secrets,
   input: z.object({ repo: repoName.optional(), branch: branchName, message: z.string().trim().min(1).max(2000), files: z.array(fileChange).min(1).max(100) }),
   async handler(input, ctx) {
-    const repo = requireRepo(ctx, input.repo);
+    const repo = await requireRepo(ctx, input.repo);
     notProtected(input.branch);
     const api = await connectedGitHub(ctx, repo);
     const commit = await api.commitFiles(repo, input.branch, input.files, input.message, ctx.idempotencyKey);
@@ -185,7 +204,7 @@ registerTool({
     body: z.string().max(60_000).default(""), draft: z.boolean().optional()
   }),
   async handler(input, ctx) {
-    const repo = requireRepo(ctx, input.repo);
+    const repo = await requireRepo(ctx, input.repo);
     const api = await connectedGitHub(ctx, repo);
     const pr = await api.openPr(repo, input);
     return {
@@ -204,7 +223,7 @@ registerTool({
   secrets,
   input: z.object({ repo: repoName.optional(), ref: z.string().min(1).max(200) }),
   async handler(input, ctx) {
-    const repo = requireRepo(ctx, input.repo);
+    const repo = await requireRepo(ctx, input.repo);
     const api = await connectedGitHub(ctx, repo);
     const checks = await api.checks(repo, input.ref);
     return { data: { ...checks, mode: api.mode }, summary: `CI de ${input.ref}: ${checks.status} (${checks.checks.length} checks).` };
@@ -222,7 +241,7 @@ registerTool({
   secrets,
   input: z.object({ repo: repoName.optional(), number: z.number().int().min(1), body: z.string().trim().min(1).max(60_000) }),
   async handler(input, ctx) {
-    const repo = requireRepo(ctx, input.repo);
+    const repo = await requireRepo(ctx, input.repo);
     const api = await connectedGitHub(ctx, repo);
     const comment = await api.comment(repo, input.number, input.body, ctx.idempotencyKey);
     return { data: { ...comment, mode: api.mode }, summary: `Comenté en el PR #${input.number}.` };
@@ -240,7 +259,7 @@ registerTool({
   secrets,
   input: z.object({ repo: repoName.optional(), number: z.number().int().min(1), method: z.enum(["merge", "squash", "rebase"]).default("squash") }),
   async handler(input, ctx) {
-    const repo = requireRepo(ctx, input.repo);
+    const repo = await requireRepo(ctx, input.repo);
     const { approvedBy } = await requireHumanApproval(ctx, "Fusionar un pull request");
     const api = await connectedGitHub(ctx, repo);
     const pr = await api.pull(repo, input.number);
