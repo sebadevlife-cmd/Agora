@@ -44,8 +44,8 @@ export async function requireOrgOwner(db: Db, actor: Actor): Promise<PersonAuthR
     "SELECT id, org_id, email, name, org_role, password_hash, disabled_at FROM app_user WHERE id = $1 AND org_id = $2",
     [actor.principal.id, actor.orgId]
   );
-  if (!person || person.disabled_at || person.org_role !== "owner") {
-    throw forbidden("Sólo el propietario de la organización tiene acceso superadmin.");
+  if (!person || person.disabled_at || person.org_role !== "admin") {
+    throw forbidden("Sólo el administrador principal de la organización tiene acceso superadmin.");
   }
   return person;
 }
