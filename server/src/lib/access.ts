@@ -35,6 +35,7 @@ export interface RoomRow {
   created_by_type: "human" | "agent";
   created_by_id: string;
   archived_at: Date | null;
+  is_superadmin?: boolean;
   created_at: Date;
   updated_at: Date;
   /** Presente cuando la sala sale del listado de un miembro. */

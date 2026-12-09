@@ -463,3 +463,14 @@ button.sf-row:hover{border-color:var(--blue-border);background:var(--panel)}
 .sf-ci-pill.is-pending { background: #fef3c7; color: #92400e; }
 .sf-ci-pill.is-failing { background: #fee2e2; color: #991b1b; }
 .sf-ci-pill.is-none { background: #f3f4f6; color: #4b5563; }
+
+.sf-sa-trigger { position: fixed; right: 16px; bottom: 14px; z-index: 900; border: 1px solid #334155; background: #0f172a; color: #f8fafc; border-radius: 999px; padding: 6px 12px; font-size: 12px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,0.2); }
+.sf-sa-backdrop { position: fixed; inset: 0; z-index: 1200; background: rgba(15,23,42,0.55); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.sf-sa-card { background: #fff; color: #111827; border-radius: 12px; width: 100%; max-width: 420px; padding: 18px; box-shadow: 0 20px 40px rgba(0,0,0,0.25); display: flex; flex-direction: column; gap: 10px; }
+.sf-sa-top { display: flex; align-items: center; justify-content: space-between; }
+.sf-sa-top h3 { margin: 0; font-size: 15px; }
+.sf-sa-close { border: none; background: transparent; font-size: 20px; cursor: pointer; color: #6b7280; }
+.sf-sa-input { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 8px; font-size: 13px; }
+.sf-sa-secret { background: #f3f4f6; padding: 10px; border-radius: 8px; font-family: monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+.sf-sa-err { color: #b91c1c; font-size: 12px; margin: 0; }
+.sf-sa-actions { display: flex; justify-content: flex-end; gap: 8px; }

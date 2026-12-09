@@ -190,6 +190,7 @@ export async function listMembers(q: Queryable, actor: Actor, roomId: string): P
 export async function addMembers(db: Db, actor: Actor, roomId: string, input: MemberInput[]) {
   return db.tx(async (q) => {
     const { room, role } = await requireRoomAccess(q, actor, roomId, "invite");
+    if (room.is_superadmin) throw forbidden("La sala de superadmin es exclusiva del administrador principal y el Agente Maestro.");
     const members = await resolveMembers(q, actor.orgId, input);
     const roles = members.map(validateRole);
     if (roles.includes("owner") && role !== "owner") throw forbidden("Sólo quien es dueño de la sala puede sumar dueños.");
