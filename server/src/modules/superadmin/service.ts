@@ -103,12 +103,6 @@ export async function getOrCreateSuperadminRoom(db: Db, actor: Actor): Promise<s
        VALUES ($1, 'agent', $2, 'agent', 'human', $3) ON CONFLICT DO NOTHING`,
       [roomId, masterAgent.id, owner.id]
     );
-    await q.query(
-      `INSERT INTO room_agent_config (agent_id, room_id, config, updated_by_type, updated_by_id)
-       VALUES ($1, $2, '{"templateKey":"superadmin.master"}'::jsonb, 'human', $3)
-       ON CONFLICT (agent_id, room_id) DO NOTHING`,
-      [masterAgent.id, roomId, owner.id]
-    );
     return roomId;
   });
 }
