@@ -1725,3 +1725,153 @@
     }
   };
 })();
+
+;(function initSuperadminConsole() {
+  async function apiJson(path, method, body) {
+    const res = await fetch('/api/v1' + path, {
+      method: method || 'GET',
+      credentials: 'include',
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || ('Error ' + res.status));
+    return data;
+  }
+
+  function openModal(status, refreshBtn) {
+    const existing = document.getElementById('sf-sa-modal');
+    if (existing) existing.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'sf-sa-modal';
+    wrap.className = 'sf-sa-backdrop';
+    const card = document.createElement('div');
+    card.className = 'sf-sa-card';
+    wrap.append(card);
+
+    const h = document.createElement('h3');
+    h.textContent = '🛡️ Consola Superadmin (2FA)';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'sf-sa-close';
+    close.textContent = '×';
+    close.onclick = () => wrap.remove();
+    const top = document.createElement('div');
+    top.className = 'sf-sa-top';
+    top.append(h, close);
+    card.append(top);
+
+    const msg = document.createElement('p');
+    msg.className = 'sf-muted';
+    const err = document.createElement('p');
+    err.className = 'sf-sa-err';
+
+    const pwd = document.createElement('input');
+    pwd.type = 'password';
+    pwd.placeholder = 'Tu contraseña de acceso';
+    pwd.className = 'sf-sa-input';
+
+    const code = document.createElement('input');
+    code.type = 'text';
+    code.inputMode = 'numeric';
+    code.maxLength = 8;
+    code.placeholder = 'Código 2FA (6 dígitos)';
+    code.className = 'sf-sa-input';
+
+    const secretBox = document.createElement('div');
+    secretBox.className = 'sf-sa-secret';
+    secretBox.hidden = true;
+
+    const actions = document.createElement('div');
+    actions.className = 'sf-sa-actions';
+
+    if (status.unlocked) {
+      msg.textContent = 'Sesión superadmin activa hasta ' + new Date(status.unlockedUntil).toLocaleTimeString() + '.';
+      const lockBtn = document.createElement('button');
+      lockBtn.type = 'button';
+      lockBtn.className = 'sf-btn';
+      lockBtn.textContent = 'Bloquear ahora';
+      lockBtn.onclick = async () => {
+        await apiJson('/superadmin/lock', 'POST', {});
+        wrap.remove();
+        refreshBtn();
+      };
+      actions.append(lockBtn);
+      card.append(msg, actions);
+    } else if (!status.totpEnabled) {
+      msg.textContent = 'Primera configuración: ingresá tu contraseña para generar la clave TOTP (Google Authenticator / Authy).';
+      const genBtn = document.createElement('button');
+      genBtn.type = 'button';
+      genBtn.className = 'sf-btn';
+      genBtn.textContent = '1. Generar clave 2FA';
+
+      const enableBtn = document.createElement('button');
+      enableBtn.type = 'button';
+      enableBtn.className = 'sf-btn';
+      enableBtn.textContent = '2. Activar y entrar';
+      enableBtn.hidden = true;
+      code.hidden = true;
+
+      genBtn.onclick = async () => {
+        err.textContent = '';
+        try {
+          const setup = await apiJson('/superadmin/totp/setup', 'POST', { password: pwd.value });
+          secretBox.hidden = false;
+          secretBox.textContent = 'Clave Base32 para Authenticator/Authy: ' + setup.secret + '\nURI: ' + setup.otpauthUrl;
+          code.hidden = false;
+          enableBtn.hidden = false;
+          genBtn.hidden = true;
+        } catch (e) { err.textContent = e.message; }
+      };
+      enableBtn.onclick = async () => {
+        err.textContent = '';
+        try {
+          await apiJson('/superadmin/totp/enable', 'POST', { password: pwd.value, code: code.value });
+          wrap.remove();
+          location.reload();
+        } catch (e) { err.textContent = e.message; }
+      };
+      actions.append(genBtn, enableBtn);
+      card.append(msg, pwd, secretBox, code, err, actions);
+    } else {
+      msg.textContent = 'Ingresá tu contraseña y el código de 6 dígitos de tu app 2FA para desbloquear la sala.';
+      const unlockBtn = document.createElement('button');
+      unlockBtn.type = 'button';
+      unlockBtn.className = 'sf-btn';
+      unlockBtn.textContent = 'Desbloquear sala';
+      unlockBtn.onclick = async () => {
+        err.textContent = '';
+        try {
+          await apiJson('/superadmin/unlock', 'POST', { password: pwd.value, code: code.value });
+          wrap.remove();
+          location.reload();
+        } catch (e) { err.textContent = e.message; }
+      };
+      actions.append(unlockBtn);
+      card.append(msg, pwd, code, err, actions);
+    }
+
+    document.body.append(wrap);
+  }
+
+  async function mount() {
+    const status = await apiJson('/superadmin/status').catch(() => null);
+    if (!status || !status.isOwner) return;
+    let btn = document.getElementById('sf-sa-trigger');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'sf-sa-trigger';
+      btn.type = 'button';
+      btn.className = 'sf-sa-trigger';
+      document.body.append(btn);
+    }
+    const updateLabel = (st) => {
+      btn.textContent = st.unlocked ? '🔓 Superadmin' : '🛡️ Superadmin';
+      btn.onclick = () => openModal(st, () => apiJson('/superadmin/status').then(updateLabel).catch(() => {}));
+    };
+    updateLabel(status);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
+  else setTimeout(mount, 800);
+})();
