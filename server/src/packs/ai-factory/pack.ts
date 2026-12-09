@@ -1,4 +1,5 @@
 import { defineModule } from "../../lib/module.ts";
+import { registerDevStatusRoutes } from "./dev-status.ts";
 import "./artifacts.ts";
 import "./tools/artifact.ts";
 import "./tools/github.ts";
@@ -14,4 +15,10 @@ import "./seed.ts";
  * ingeniería, flujos con aprobaciones y conectores GitHub/Git/n8n/SSH/deploy en modo
  * simulado por defecto). Migraciones 0800–0899.
  */
-export default defineModule({ name: "ai-factory", order: 1100 });
+export default defineModule({
+  name: "ai-factory",
+  order: 1100,
+  routes(scope, runtime) {
+    registerDevStatusRoutes(scope, runtime);
+  }
+});
