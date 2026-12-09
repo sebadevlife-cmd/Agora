@@ -104,7 +104,7 @@ export async function getOrCreateSuperadminRoom(db: Db, actor: Actor): Promise<s
       [roomId, masterAgent.id, owner.id]
     );
     await q.query(
-      `INSERT INTO agent_room_config (agent_id, room_id, template_key, config, updated_by_type, updated_by_id)
+      `INSERT INTO room_agent_config (agent_id, room_id, template_key, config, updated_by_type, updated_by_id)
        VALUES ($1, $2, 'superadmin.master', '{}'::jsonb, 'human', $3)
        ON CONFLICT (agent_id, room_id) DO UPDATE SET template_key = 'superadmin.master'`,
       [masterAgent.id, roomId, owner.id]
