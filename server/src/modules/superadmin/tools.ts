@@ -43,7 +43,7 @@ registerTool({
     const [rooms, agents, secrets] = await Promise.all([
       ctx.db.query("SELECT id, name, kind, is_superadmin, archived_at FROM room WHERE org_id = $1 ORDER BY created_at DESC LIMIT 40", [ctx.actor.orgId]),
       ctx.db.query("SELECT id, slug, name, role, department FROM agent WHERE org_id = $1 ORDER BY name ASC", [ctx.actor.orgId]),
-      ctx.db.query("SELECT DISTINCT name, room_id FROM secret WHERE org_id = $1 ORDER BY name ASC", [ctx.actor.orgId])
+      ctx.db.query("SELECT DISTINCT name, room_id FROM vault_secret WHERE org_id = $1 ORDER BY name ASC", [ctx.actor.orgId])
     ]);
     return {
       data: { rooms, agents, secretNames: secrets },
