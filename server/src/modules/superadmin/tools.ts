@@ -68,7 +68,7 @@ registerTool({
   async handler(input, ctx) {
     await requireSuperadminRoom(ctx);
     const [existing] = await ctx.db.query(
-      "SELECT config FROM agent_room_config WHERE agent_id = $1 AND room_id = $2",
+      "SELECT config FROM room_agent_config WHERE agent_id = $1 AND room_id = $2",
       [input.agentId, input.targetRoomId]
     );
     const nextConfig = {
@@ -77,7 +77,7 @@ registerTool({
       ...(input.toolIds !== undefined ? { toolIds: input.toolIds } : {})
     };
     await ctx.db.query(
-      `INSERT INTO agent_room_config (agent_id, room_id, config, updated_by_type, updated_by_id)
+      `INSERT INTO room_agent_config (agent_id, room_id, config, updated_by_type, updated_by_id)
        VALUES ($1, $2, $3::jsonb, $4, $5)
        ON CONFLICT (agent_id, room_id) DO UPDATE SET config = EXCLUDED.config, updated_at = now()`,
       [input.agentId, input.targetRoomId, JSON.stringify(nextConfig), ctx.actor.principal.type, ctx.actor.principal.id]
