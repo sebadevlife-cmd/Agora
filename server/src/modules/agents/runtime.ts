@@ -16,7 +16,7 @@ import { buildContext, type ContextSection } from "./context.ts";
 import * as artifacts from "../artifacts/service.ts";
 import { complete, type CompleteResult } from "../llm/gateway.ts";
 import { askPybot } from "../llm/pybot.ts";
-import { loadRouting, selectChain, taskTypeFor, type TaskType } from "../llm/routing.ts";
+import { loadRouting, rotateChain, selectChain, taskTypeFor, type TaskType } from "../llm/routing.ts";
 import type { ChatMessage } from "../llm/types.ts";
 import { status as whatsappLink } from "../whatsapp/link.ts";
 import type { RulesHints } from "./models/types.ts";
@@ -288,7 +288,21 @@ async function priorLines(db: Queryable, orgId: string, roomId: string, beforeSe
   });
 }
 
+const activeRunsByOrg = new Map<string, number>();
+
 export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRunInput): Promise<AgentRunResult> {
+  const cascadeSlot = activeRunsByOrg.get(input.orgId) ?? 0;
+  activeRunsByOrg.set(input.orgId, cascadeSlot + 1);
+  try {
+    return await runAgentInner(runtime, job, input, cascadeSlot);
+  } finally {
+    const current = activeRunsByOrg.get(input.orgId) ?? 1;
+    if (current <= 1) activeRunsByOrg.delete(input.orgId);
+    else activeRunsByOrg.set(input.orgId, current - 1);
+  }
+}
+
+async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunInput, cascadeSlot: number): Promise<AgentRunResult> {
   const { db, env } = runtime;
   const actor: Actor = { orgId: input.orgId, principal: { type: "agent", id: input.agentId } };
   const { room, role } = await requireRoomAccess(db, actor, input.roomId);
@@ -328,10 +342,10 @@ export async function runAgent(runtime: Runtime, job: JobContext, input: AgentRu
 
   const taskType: TaskType = input.taskType ?? taskTypeFor(agent, resolved.templateKey);
   const routing = (await loadRouting(db, input.orgId)).config;
-  const chain = selectChain(routing, {
+  const chain = rotateChain(selectChain(routing, {
     stepModel: input.model, agentId: agent.id, taskType, configModel: config.model,
     configModelInherited: resolved.sources.model === "default", envDefault: env.defaultModel
-  });
+  }), cascadeSlot);
   const forcePii = sections.some((section) => section.requirePseudonymization);
   const pii = new Pseudonymizer({ names: sections.flatMap((section) => section.sensitiveNames ?? []) });
   const streaming = routing.policy.streaming ?? env.streaming;
