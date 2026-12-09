@@ -3,7 +3,7 @@ import { actorOf } from "../../lib/auth.ts";
 import { defineModule } from "../../lib/module.ts";
 import { registerJobHandler } from "../jobs/queue.ts";
 import { runtimeOf, type Runtime } from "../jobs/runtime.ts";
-import { toMessageDto } from "../messages/service.ts";
+import { postMessage, toMessageDto } from "../messages/service.ts";
 import type { MessageRow } from "../messages/repo.ts";
 import { configLayerSchema } from "./config.ts";
 import "./templates.ts";
@@ -66,6 +66,25 @@ registerJobHandler(service.AGENT_TASK_JOB, {
       instruction: String(job.payload.instruction ?? ""),
       model: typeof job.payload.model === "string" ? job.payload.model : null
     });
+  },
+  async onFailed(runtime, job, info) {
+    if (!job.room_id || !job.agent_id) return;
+    const msg = String(info?.message ?? "");
+    const hint =
+      /relation .* does not exist|column .* does not exist/i.test(msg)
+        ? "Parece faltar una migración o hay un desajuste en la base de datos. Conviene correr `npm --prefix server run migrate` y revisar el último cambio."
+        : /quota|rate|429|limit/i.test(msg)
+          ? "El proveedor de modelos alcanzó su límite temporal o de cuota. Revisá el modelo de respaldo en Modelos."
+          : "Revisá los logs del servicio (`journalctl -u agora -n 30`) para ver el detalle técnico.";
+    await postMessage(
+      runtime.db,
+      { orgId: job.org_id, principal: { type: "agent", id: job.agent_id } },
+      job.room_id,
+      {
+        text: `⚠️ Me tropecé con un fallo interno al procesar este pedido (\`${info?.code || "error"}\`: ${msg.slice(0, 140)}).\nPista: ${hint}`,
+        idempotencyKey: `job-failed:${job.id}`
+      }
+    );
   }
 });
 
