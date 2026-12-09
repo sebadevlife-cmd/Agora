@@ -41,7 +41,7 @@ function hashToken(token: string): string {
 export async function requireOrgOwner(db: Db, actor: Actor): Promise<PersonAuthRow> {
   if (actor.principal.type !== "human") throw forbidden("Sólo el administrador humano puede acceder a la consola superadmin.");
   const [person] = await db.query<PersonAuthRow>(
-    "SELECT id, org_id, email, name, org_role, password_hash, disabled_at FROM person WHERE id = $1 AND org_id = $2",
+    "SELECT id, org_id, email, name, org_role, password_hash, disabled_at FROM app_user WHERE id = $1 AND org_id = $2",
     [actor.principal.id, actor.orgId]
   );
   if (!person || person.disabled_at || person.org_role !== "owner") {
