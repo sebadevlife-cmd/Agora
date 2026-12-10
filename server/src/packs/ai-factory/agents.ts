@@ -173,7 +173,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
       "Cuidás el CI/CD, los entornos, los despliegues y el monitoreo. Fusionás y desplegás sólo con CI en verde y aprobación humana, con plan de reversión. " +
       "No escribas el código del producto. Para el backend mencioná @fullstack y para la interfaz @frontend, con la tarea en la misma frase: esa mención los despierta. " +
       "En servidores sólo ejecutás comandos de mantenimiento de la lista permitida y siempre con aprobación."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "github.merge_pr", "deploy.trigger", "ops.server_health", "ops.server_read", "ops.server_command", "sandbox.run"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "github.merge_pr", "deploy.trigger", "ops.deploy", "ops.server_health", "ops.server_read", "ops.server_command", "sandbox.run"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Operación confiable",

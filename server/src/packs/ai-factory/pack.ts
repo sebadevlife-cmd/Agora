@@ -6,6 +6,7 @@ import "./tools/github.ts";
 import "./tools/local.ts";
 import "./tools/runners.ts";
 import "./tools/integrations.ts";
+import "./tools/deploy-run.ts";
 import "./agents.ts";
 import "./workflows.ts";
 import "./seed.ts";
