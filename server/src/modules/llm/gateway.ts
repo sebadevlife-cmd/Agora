@@ -320,6 +320,12 @@ export function needsPseudonymization(candidate: Candidate, routing: RoutingConf
 
 // --- Llamadas ----------------------------------------------------------------------
 
+/** Savant primero: se esperan hasta 300 s de respuesta útil antes de pasar a Gemini. */
+export const SUBQ_PILOT_TIMEOUT_MS = 300_000;
+export function pilotTimeout(conn: { kind: string }): number | undefined {
+  return conn.kind === "subq" ? SUBQ_PILOT_TIMEOUT_MS : undefined;
+}
+
 const providerInfo = (candidate: Candidate): ProviderInfo =>
   candidate.type === "conn"
     ? { id: candidate.conn.id, kind: candidate.conn.kind, name: candidate.conn.name, locality: candidate.conn.locality }
@@ -494,7 +500,7 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
         request.temperature ??= candidate.conn.defaults.temperature;
         request.maxTokens ??= candidate.conn.defaults.maxTokens;
         request.timeoutMs ??= candidate.conn.timeoutMs;
-        if (pilot && candidate.conn.kind === "subq") request.timeoutMs = 300_000;
+        if (pilot) request.timeoutMs = pilotTimeout(candidate.conn) ?? request.timeoutMs;
       }
       const started = Date.now();
       try {
