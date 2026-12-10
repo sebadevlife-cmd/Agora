@@ -4,6 +4,7 @@ import { badRequest, conflict, forbidden, notFound } from "../../lib/errors.ts";
 import type { Principal } from "../../lib/principal.ts";
 import { emit } from "../../lib/outbox.ts";
 import { registerTool, type ToolContext } from "../tools/registry.ts";
+import { confirmAssignment } from "../always-on/delegation.ts";
 import { activeProject, addDeskTask, deskSnapshot, editDeskTask, taskStem } from "./ownership.ts";
 
 registerTool({
@@ -123,13 +124,27 @@ registerTool({
     const project = projectId ?? (await activeProject(ctx.db, ctx.roomId))?.id;
     if (!project) throw notFound("No hay un proyecto activo en la sala. Abrí uno con una línea «Proyecto: …» o pasá projectId.");
     await addDeskTask(ctx.db, ctx.actor, ctx.roomId, project, title);
-    const [task] = await ctx.db.query<{ id: string }>(
-      "SELECT id FROM desk_task WHERE project_id = $1 AND stem = $2", [project, taskStem(title)]);
+    const [task] = await ctx.db.query<{ id: string; owner_type: "human" | "agent" | null; owner_id: string | null }>(
+      "SELECT id, owner_type, owner_id FROM desk_task WHERE project_id = $1 AND stem = $2", [project, taskStem(title)]);
     const patch: { status?: string; owner?: Principal | null } = {};
     if (status !== "pendiente") patch.status = status;
-    if (owner) patch.owner = await resolveOwner(ctx, owner);
+    const assigned = owner ? await resolveOwner(ctx, owner) : null;
+    if (assigned) patch.owner = assigned;
     if (Object.keys(patch).length) await editDeskTask(ctx.db, ctx.actor, ctx.roomId, task!.id, patch);
-    return { data: { taskId: task!.id, projectId: project }, summary: `Agregué «${title}» a la mesa.` };
+    const previous = task!.owner_type && task!.owner_id ? { type: task!.owner_type, id: task!.owner_id } as Principal : null;
+    const outcome = ctx.actor.principal.type === "agent" && assigned
+      ? await confirmAssignment(ctx, { taskId: task!.id, projectId: project, title, previousOwner: previous, owner: assigned })
+      : null;
+    return {
+      data: {
+        taskId: task!.id, projectId: project,
+        assignedTo: outcome?.ownerName ?? null,
+        woke: outcome?.woke ?? false,
+        reassignedTo: outcome?.reassignedTo ?? null,
+        escalated: outcome?.escalated ?? false
+      },
+      summary: `Agregué «${title}» a la mesa.${outcome ? ` ${outcome.confirmation}` : ""}`
+    };
   }
 });
 
@@ -147,8 +162,11 @@ registerTool({
     note: z.string().trim().max(600).optional()
   }).strict(),
   async handler({ taskId, status, owner, title, evidence, note }, ctx) {
-    const [task] = await ctx.db.query<{ title: string; details: string | null }>(
-      "SELECT title, details FROM desk_task WHERE id = $1 AND room_id = $2", [taskId, ctx.roomId]);
+    const [task] = await ctx.db.query<{
+      title: string; details: string | null; project_id: string;
+      owner_type: "human" | "agent" | null; owner_id: string | null;
+    }>(
+      "SELECT title, details, project_id, owner_type, owner_id FROM desk_task WHERE id = $1 AND room_id = $2", [taskId, ctx.roomId]);
     if (!task) throw notFound("No encontramos esa tarea en la sala.");
     if (status === "listo" && ctx.actor.principal.type === "agent" && (evidence ?? "").length < 8) {
       throw badRequest("evidence", "Para marcarla listo hace falta evidencia concreta: el PR, el commit, el artefacto o la salida de la herramienta. Si todavía no la hay, dejala en curso o en revision.");
@@ -161,10 +179,17 @@ registerTool({
     const patch: { status?: string; owner?: Principal | null; title?: string; details?: string } = {};
     if (status) patch.status = status;
     if (title) patch.title = title;
-    if (owner) patch.owner = await resolveOwner(ctx, owner);
+    const assigned = owner ? await resolveOwner(ctx, owner) : undefined;
+    if (assigned !== undefined) patch.owner = assigned;
     if (lines.length) patch.details = [task.details?.trim(), ...lines].filter(Boolean).join("\n");
     if (!Object.keys(patch).length) throw badRequest("status", "No pediste ningún cambio.");
     await editDeskTask(ctx.db, ctx.actor, ctx.roomId, taskId, patch);
+    const previous = task.owner_type && task.owner_id ? { type: task.owner_type, id: task.owner_id } as Principal : null;
+    const outcome = ctx.actor.principal.type === "agent" && assigned !== undefined
+      ? await confirmAssignment(ctx, {
+        taskId, projectId: task.project_id, title: title ?? task.title, previousOwner: previous, owner: assigned
+      })
+      : null;
     const [current] = await ctx.db.query<{ project: string; owner: string | null; status: string }>(
       `SELECT p.title AS project, COALESCE(a.name, u.name) AS owner, t.status
          FROM desk_task t JOIN desk_project p ON p.id = t.project_id
@@ -178,9 +203,14 @@ registerTool({
     return {
       data: {
         taskId, status: current?.status ?? status ?? null, owner: owner ?? null,
-        taskTitle, projectTitle: current?.project ?? null, ownerName: current?.owner ?? null
+        taskTitle, projectTitle: current?.project ?? null,
+        ownerName: outcome?.ownerName ?? current?.owner ?? null,
+        assignedTo: outcome?.ownerName ?? null,
+        woke: outcome?.woke ?? false,
+        reassignedTo: outcome?.reassignedTo ?? null,
+        escalated: outcome?.escalated ?? false
       },
-      summary: `Actualicé «${taskTitle}»${parts ? `: ${parts}` : ""}.`
+      summary: `Actualicé «${taskTitle}»${parts ? `: ${parts}` : ""}.${outcome ? ` ${outcome.confirmation}` : ""}`
     };
   }
 });

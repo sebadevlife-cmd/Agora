@@ -6,7 +6,9 @@ import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
-import { agentWakes } from "../desk/ownership.ts";
+import { agentWakes, editDeskTask } from "../desk/ownership.ts";
+import { raiseAlert } from "../alerts/service.ts";
+import { agentHasTools, holderOfTools, toolsForTask } from "./task-tools.ts";
 import { registerContextProvider } from "../agents/context.ts";
 import { runAgent, stripToolEcho } from "../agents/runtime.ts";
 import { registerJobHandler, type JobRow } from "../jobs/queue.ts";
@@ -1020,6 +1022,270 @@ async function publishPulse(q: Queryable, orgId: string, roomId: string) {
   });
 }
 
+/** Cada cuánto se repite un aviso de vigilancia o de proyecto. */
+const WATCH_BUCKET_MS = 30 * 60_000;
+
+/** Minutos sin actividad antes de considerar trabada una tarea en curso. Configurable. */
+export function taskStaleMinutes(): number {
+  const value = Number(process.env.ALWAYS_ON_TASK_STALE_MINUTES ?? 45);
+  return Number.isFinite(value) && value >= 1 ? Math.min(value, 24 * 60) : 45;
+}
+
+interface WatchTaskRow {
+  id: string;
+  title: string;
+  status: "en curso" | "bloqueado";
+  room_id: string;
+  project_id: string;
+  project_title: string;
+  owner_type: "human" | "agent" | null;
+  owner_id: string | null;
+  owner_name: string | null;
+  coordinator_type: "human" | "agent";
+  coordinator_id: string;
+  org_id: string;
+  block_reason: string | null;
+  always_on_paused: boolean;
+  autonomy_level: string;
+}
+
+/**
+ * Tareas en curso o bloqueadas sin trabajo activo: sin job, sin bandeja pendiente, sin timer
+ * y sin mensaje reciente. Despierta al responsable o avisa a la persona con el próximo paso.
+ * Los bloqueos sin aviso reciben una entrada con dueño y acción. No duplica por franja.
+ */
+export async function watchTasks(runtime: Runtime, now = new Date()): Promise<number> {
+  const minutes = taskStaleMinutes();
+  const rows = await runtime.db.query<WatchTaskRow>(
+    `SELECT t.id, t.title, t.status, t.room_id, t.project_id, p.title AS project_title,
+            t.owner_type, t.owner_id, COALESCE(a.name, u.name) AS owner_name,
+            p.coordinator_type, p.coordinator_id, r.org_id, t.block_reason,
+            r.always_on_paused, r.autonomy_level
+       FROM desk_task t
+       JOIN desk_project p ON p.id = t.project_id AND p.status = 'activo'
+       JOIN room r ON r.id = t.room_id AND r.archived_at IS NULL
+       LEFT JOIN agent a ON t.owner_type = 'agent' AND a.id = t.owner_id
+       LEFT JOIN app_user u ON t.owner_type = 'human' AND u.id = t.owner_id
+      WHERE t.status IN ('en curso', 'bloqueado')
+        AND (t.status = 'bloqueado' OR t.updated_at <= $1::timestamptz - make_interval(mins => $2))
+      ORDER BY t.updated_at
+      LIMIT 50`,
+    [now, minutes]
+  );
+  const bucket = Math.floor(now.getTime() / WATCH_BUCKET_MS);
+  let touched = 0;
+  for (const task of rows) {
+    if (task.always_on_paused) continue;
+    let owner = task.owner_type && task.owner_id
+      ? { type: task.owner_type, id: task.owner_id } as { type: "human" | "agent"; id: string }
+      : null;
+    let ownerName = task.owner_name;
+
+    if (task.status === "bloqueado") {
+      const [open] = await runtime.db.query(
+        `SELECT 1 FROM alert WHERE org_id = $1 AND task_id = $2 AND status = 'open'
+            AND kind IN ('stuck', 'missing_means', 'denied')`,
+        [task.org_id, task.id]
+      );
+      if (open) continue;
+      await raiseAlert(runtime.db, {
+        orgId: task.org_id, roomId: task.room_id, kind: "stuck",
+        taskId: task.id, projectId: task.project_id,
+        agentId: owner?.type === "agent" ? owner.id : task.coordinator_type === "agent" ? task.coordinator_id : null,
+        title: task.title,
+        reason: task.block_reason || "La tarea está bloqueada y no tiene un próximo paso escrito.",
+        needed: "Revisá qué falta (permiso, credencial, herramienta o decisión). Después reintentá, reasigná o descartá con motivo.",
+        dedupeKey: `blocked:${task.id}`
+      });
+      touched += 1;
+      continue;
+    }
+
+    if (owner?.type === "agent") {
+      const [active] = await runtime.db.query(
+        `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running', 'waiting')
+         UNION ALL SELECT 1 FROM agent_inbox WHERE room_id = $1 AND agent_id = $2 AND status = 'pending'
+         UNION ALL SELECT 1 FROM agent_timer WHERE room_id = $1 AND agent_id = $2 AND status = 'armed' AND fire_at > $4
+         UNION ALL SELECT 1 FROM message WHERE room_id = $1 AND author_id = $2 AND author_type = 'agent' AND created_at > $4`,
+        [task.room_id, owner.id, BUSY, new Date(now.getTime() - 15 * 60_000)]
+      );
+      if (active) continue;
+
+      const needed = toolsForTask(task.title);
+      if (needed.length && !(await agentHasTools(runtime.db, task.org_id, task.room_id, owner.id, needed, runtime.env.defaultModel))) {
+        const holder = await holderOfTools(runtime.db, task.org_id, task.room_id, owner.id, needed, runtime.env.defaultModel);
+        if (holder && task.autonomy_level !== "supervised") {
+          await editDeskTask(runtime.db, { orgId: task.org_id, principal: owner }, task.room_id, task.id, { owner: { type: "agent", id: holder.id } });
+          owner = { type: "agent", id: holder.id };
+          ownerName = holder.name;
+        } else {
+          await raiseAlert(runtime.db, {
+            orgId: task.org_id, roomId: task.room_id, kind: "missing_means",
+            taskId: task.id, projectId: task.project_id, agentId: owner.id, title: task.title,
+            reason: `${ownerName ?? "El responsable"} no tiene ${needed.join(", ")} para seguir «${task.title}».`,
+            needed: `Dale ${needed.join(", ")} a ${ownerName ?? "el responsable"} o reasigná la tarea a quien la tenga.`,
+            means: `tool:${needed[0]}`,
+            dedupeKey: `missing_means:${task.id}`
+          });
+          touched += 1;
+          continue;
+        }
+      }
+
+      const [prior] = await runtime.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM agent_inbox
+          WHERE room_id = $1 AND agent_id = $2 AND summary = 'Vigilancia de tarea' AND created_at >= $3::timestamptz - interval '2 hours'`,
+        [task.room_id, owner.id, now]
+      );
+      if ((prior?.n ?? 0) >= SENTINEL_CAP) continue;
+      const saved = await enqueueInbox(runtime.db, { orgId: task.org_id, principal: owner }, task.room_id, owner.id, {
+        source: "schedule",
+        summary: "Vigilancia de tarea",
+        detail: [
+          `La tarea «${task.title}» (${task.project_title}) sigue en curso y no tiene actividad reciente.`,
+          "Próximo paso: revisá el estado real, hacé el paso concreto que falta y dejá el aviso en la sala. Si no podés, devolvela con lo que necesitás."
+        ].join("\n").slice(0, 4000),
+        idempotencyKey: `task-watch:${task.id}:${bucket}`
+      });
+      if (saved.created) touched += 1;
+      continue;
+    }
+
+    await raiseAlert(runtime.db, {
+      orgId: task.org_id, roomId: task.room_id, kind: "stuck",
+      taskId: task.id, projectId: task.project_id,
+      agentId: task.coordinator_type === "agent" ? task.coordinator_id : null,
+      title: task.title,
+      reason: `La tarea «${task.title}» está en curso sin responsable agente y sin actividad reciente.`,
+      needed: ownerName
+        ? `${ownerName}: confirmá el estado o asigná la tarea a un agente con las herramientas. Reintentar la devuelve al trabajo.`
+        : "Asigná la tarea a un agente con las herramientas o hacela vos, y dejá el próximo paso escrito.",
+      dedupeKey: `task-stale:${task.id}:${bucket}`
+    });
+    touched += 1;
+  }
+  return touched;
+}
+
+interface ProjectWatchRow {
+  id: string;
+  title: string;
+  org_id: string;
+  room_id: string;
+  coordinator_type: "human" | "agent";
+  coordinator_id: string;
+  always_on_paused: boolean;
+}
+
+/**
+ * Proyecto abierto con tareas sin cerrar y nadie trabajando: despierta al responsable con
+ * qué falta, quién lo tiene y qué está bloqueado. Se repite por franja hasta cerrarlo todo.
+ */
+export async function watchProjects(runtime: Runtime, now = new Date()): Promise<number> {
+  const projects = await runtime.db.query<ProjectWatchRow>(
+    `SELECT p.id, p.title, r.org_id, p.room_id, p.coordinator_type, p.coordinator_id, r.always_on_paused
+       FROM desk_project p
+       JOIN room r ON r.id = p.room_id AND r.archived_at IS NULL
+      WHERE p.status = 'activo'
+        AND EXISTS (SELECT 1 FROM desk_task t WHERE t.project_id = p.id AND t.status <> 'listo')
+      LIMIT 20`
+  );
+  const bucket = Math.floor(now.getTime() / WATCH_BUCKET_MS);
+  let touched = 0;
+  for (const project of projects) {
+    if (project.always_on_paused) continue;
+    const tasks = await runtime.db.query<{ title: string; status: string; owner_name: string | null; owner_id: string | null; owner_type: string | null }>(
+      `SELECT t.title, t.status, COALESCE(a.name, u.name) AS owner_name, t.owner_id, t.owner_type
+         FROM desk_task t
+         LEFT JOIN agent a ON t.owner_type = 'agent' AND a.id = t.owner_id
+         LEFT JOIN app_user u ON t.owner_type = 'human' AND u.id = t.owner_id
+        WHERE t.project_id = $1 ORDER BY t.sequence, t.created_at`,
+      [project.id]
+    );
+    if (!tasks.some((task) => task.status !== "listo")) continue;
+    const agentIds = [...new Set(tasks.filter((task) => task.owner_type === "agent" && task.owner_id).map((task) => task.owner_id!))];
+    const [active] = await runtime.db.query(
+      `SELECT 1 FROM job WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting')
+         AND ($2::uuid[] IS NULL OR agent_id = ANY($2::uuid[]))
+       UNION ALL SELECT 1 FROM agent_inbox WHERE room_id = $1 AND status = 'pending' AND ($2::uuid[] IS NULL OR agent_id = ANY($2::uuid[]))
+       UNION ALL SELECT 1 FROM agent_timer WHERE room_id = $1 AND status = 'armed' AND fire_at > $3 AND ($2::uuid[] IS NULL OR agent_id = ANY($2::uuid[]))
+       UNION ALL SELECT 1 FROM message WHERE room_id = $1 AND created_at > $3`,
+      [project.room_id, agentIds.length ? agentIds : null, new Date(now.getTime() - 10 * 60_000)]
+    );
+    if (active) continue;
+    const blocked = tasks.filter((task) => task.status === "bloqueado");
+    const open = tasks.filter((task) => task.status !== "listo");
+    const list = open.slice(0, 12).map((task) => `· [${task.status}] ${task.title} — ${task.owner_name ?? "sin responsable"}`).join("\n");
+    if (project.coordinator_type === "agent") {
+      const [prior] = await runtime.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM agent_inbox
+          WHERE room_id = $1 AND agent_id = $2 AND summary = 'Control de proyecto' AND created_at >= $3::timestamptz - interval '2 hours'`,
+        [project.room_id, project.coordinator_id, now]
+      );
+      if ((prior?.n ?? 0) >= SENTINEL_CAP) continue;
+      const saved = await enqueueInbox(runtime.db, { orgId: project.org_id, principal: { type: "agent", id: project.coordinator_id } }, project.room_id, project.coordinator_id, {
+        source: "schedule",
+        summary: "Control de proyecto",
+        detail: [
+          `El proyecto «${project.title}» sigue abierto y nadie lo está trabajando.`,
+          `Faltan ${open.length} tarea(s)${blocked.length ? `, ${blocked.length} bloqueada(s)` : ""}:`,
+          list,
+          "Próximo paso: destrabá lo bloqueado, asigná lo que no tiene dueño y pedí el avance concreto. No cierres el proyecto hasta que todas las tareas estén listas."
+        ].join("\n").slice(0, 4000),
+        idempotencyKey: `project-watch:${project.id}:${bucket}`
+      });
+      if (saved.created) touched += 1;
+      continue;
+    }
+    await raiseAlert(runtime.db, {
+      orgId: project.org_id, roomId: project.room_id, kind: "stuck", projectId: project.id,
+      agentId: agentIds[0] ?? null,
+      title: `Proyecto abierto: ${project.title}`.slice(0, 220),
+      reason: `Quedan ${open.length} tarea(s) sin cerrar y nadie está trabajando.${blocked.length ? ` ${blocked.length} bloqueada(s).` : ""}\n${list}`.slice(0, 1200),
+      needed: "Revisá qué falta, asigná lo que no tiene dueño y destrabá lo bloqueado. El aviso se repite hasta que todas las tareas estén listas.",
+      dedupeKey: `project-watch:${project.id}:${bucket}`
+    });
+    touched += 1;
+  }
+  return touched;
+}
+
+/** Aprobaciones que llevan rato pendientes: una entrada con dueño y la acción concreta. */
+export async function watchPendingApprovals(runtime: Runtime, now = new Date()): Promise<number> {
+  const rows = await runtime.db.query<{
+    id: string; org_id: string; room_id: string; tool_id: string; requested_by_type: "human" | "agent";
+    requested_by_id: string; job_id: string; created_at: Date;
+  }>(
+    `SELECT a.id, a.org_id, a.room_id, a.tool_id, a.requested_by_type, a.requested_by_id, a.job_id, a.created_at
+       FROM tool_approval a JOIN room r ON r.id = a.room_id AND r.archived_at IS NULL
+      WHERE a.status = 'pending' AND r.always_on_paused = false
+        AND a.created_at <= $1::timestamptz - interval '15 minutes'
+      LIMIT 20`,
+    [now]
+  );
+  let touched = 0;
+  for (const approval of rows) {
+    const tool = approval.tool_id;
+    const alert = await raiseAlert(runtime.db, {
+      orgId: approval.org_id, roomId: approval.room_id, kind: "stuck",
+      agentId: approval.requested_by_type === "agent" ? approval.requested_by_id : null,
+      title: `Aprobación pendiente: ${tool}`.slice(0, 220),
+      reason: `La herramienta ${tool} espera una decisión humana desde ${new Date(approval.created_at).toISOString().slice(0, 16).replace("T", " ")}.`,
+      needed: `Aprobá o rechazá ${tool} en Aprobaciones. Si falta contexto, pedí la evidencia antes de decidir.`,
+      dedupeKey: `approval:${approval.id}`
+    });
+    if (alert.created) touched += 1;
+  }
+  await runtime.db.query(
+    `UPDATE alert SET status = 'resolved', resolved_at = now()
+      WHERE status = 'open' AND dedupe_key LIKE 'approval:%'
+        AND NOT EXISTS (
+          SELECT 1 FROM tool_approval a WHERE 'approval:' || a.id::text = alert.dedupe_key AND a.status = 'pending'
+        )`
+  );
+  return touched;
+}
+
 const SENTINEL_EVERY_MS = 150_000;
 let lastSentinelPass = 0;
 
@@ -1032,6 +1298,9 @@ export async function drainInbox(runtime: Runtime, now = new Date()): Promise<{ 
     lastSentinelPass = now.getTime();
     await watchCoordination(runtime, now);
     await watchAgreement(runtime, now);
+    await watchTasks(runtime, now);
+    await watchProjects(runtime, now);
+    await watchPendingApprovals(runtime, now);
   }
   const fired = await fireTimers(runtime.db, now);
   const claimed = await claimInbox(runtime, now);
