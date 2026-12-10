@@ -165,7 +165,22 @@ registerTool({
     if (lines.length) patch.details = [task.details?.trim(), ...lines].filter(Boolean).join("\n");
     if (!Object.keys(patch).length) throw badRequest("status", "No pediste ningún cambio.");
     await editDeskTask(ctx.db, ctx.actor, ctx.roomId, taskId, patch);
-    const parts = [status && `estado ${status}`, owner && `responsable ${owner}`, title && "título nuevo"].filter(Boolean).join(", ");
-    return { data: { taskId, status: status ?? null, owner: owner ?? null }, summary: `Actualicé «${title ?? task.title}»${parts ? `: ${parts}` : ""}.` };
+    const [current] = await ctx.db.query<{ project: string; owner: string | null; status: string }>(
+      `SELECT p.title AS project, COALESCE(a.name, u.name) AS owner, t.status
+         FROM desk_task t JOIN desk_project p ON p.id = t.project_id
+         LEFT JOIN agent a ON t.owner_type = 'agent' AND a.id = t.owner_id
+         LEFT JOIN app_user u ON t.owner_type = 'human' AND u.id = t.owner_id
+        WHERE t.id = $1 AND t.room_id = $2`,
+      [taskId, ctx.roomId]
+    );
+    const taskTitle = title ?? task.title;
+    const parts = [current?.status && `estado ${current.status}`, current?.owner && `responsable ${current.owner}`, title && "título nuevo"].filter(Boolean).join(", ");
+    return {
+      data: {
+        taskId, status: current?.status ?? status ?? null, owner: owner ?? null,
+        taskTitle, projectTitle: current?.project ?? null, ownerName: current?.owner ?? null
+      },
+      summary: `Actualicé «${taskTitle}»${parts ? `: ${parts}` : ""}.`
+    };
   }
 });
