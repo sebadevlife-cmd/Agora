@@ -50,7 +50,7 @@ export interface AgentRunResult {
   messageId: string | null;
   revisionId: string | null;
   revisionLabel: string | null;
-  toolCalls: Array<{ name: string; ok: boolean; code?: string }>;
+  toolCalls: Array<{ name: string; ok: boolean; code?: string; detail?: string; data?: unknown }>;
   provider: string;
   providerKind: string;
   locality: string;
@@ -70,14 +70,83 @@ export const CLOSE_RETRY_REF = "gemini/gemini-flash-latest";
 // No decir «no hay herramientas»: el modelo lo repite como «no tengo acceso» y dispara un aviso falso.
 const CLOSE_RETRY_STEER = "Tu última respuesta llegó vacía. Cerrá esta vuelta ahora en texto, sin llamar herramientas en este mensaje (siguen disponibles en la próxima vuelta): qué revisaste, qué cambiaste (si no cambiaste nada, decilo) y cuál es el próximo paso concreto. No digas que te falta una herramienta salvo que una herramienta haya devuelto ese error.";
 
-/** Lo que se informa cuando un seguimiento tampoco pudo cerrar: qué se hizo y qué falta. */
-export function unfinishedReport(calls: ReadonlyArray<{ name: string; ok: boolean }>): string {
-  const ok = [...new Set(calls.filter((call) => call.ok).map((call) => call.name))];
-  const failed = [...new Set(calls.filter((call) => !call.ok).map((call) => call.name))];
-  const lines = ["No pude cerrar este pedido en esta vuelta."];
-  if (ok.length) lines.push(`Usé: ${ok.join(", ")}.`);
-  if (failed.length) lines.push(`Fallaron: ${failed.join(", ")}.`);
-  lines.push("No quedó ningún cambio hecho. Decime si sigo o si lo toma otro agente.");
+/** Nombre legible de una lectura, para el cierre sin texto del modelo. */
+const READ_PHRASE: Record<string, string> = {
+  "code.graph_query": "el mapa de código",
+  "local.read_tree": "el árbol de archivos",
+  "local.read_file": "archivos del repo",
+  "github.read_tree": "el árbol del repositorio",
+  "github.read_file": "archivos del repositorio",
+  "desk.find_tasks": "las tareas de la mesa",
+  "memory.list": "la memoria de la sesión",
+  "knowledge.search": "el conocimiento de la sala",
+  "tools.discover": "el catálogo de herramientas",
+  "drive.read_spreadsheet": "la planilla"
+};
+
+const DETAIL_ARGS: Record<string, string[]> = {
+  "local.read_file": ["path"],
+  "local.read_tree": ["prefix", "path"],
+  "github.read_file": ["path"],
+  "github.read_tree": ["path"],
+  "code.graph_query": ["query", "symbol"],
+  "desk.find_tasks": ["query"],
+  "knowledge.search": ["query"],
+  "drive.read_spreadsheet": ["fileId"]
+};
+
+/** Ruta, consulta o mensaje del error: el cierre dice dónde se trabó, no sólo que falló. */
+export function describeCall(name: string, args: unknown, error?: { message?: string }): string | undefined {
+  const values = args && typeof args === "object" ? args as Record<string, unknown> : {};
+  const target = (DETAIL_ARGS[name] ?? []).map((key) => values[key])
+    .find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+  const message = error?.message?.trim();
+  const text = [target?.trim(), message].filter(Boolean).join(": ");
+  return text ? text.slice(0, 160) : undefined;
+}
+
+const listEs = (items: string[]): string => items.length <= 1 ? items[0] ?? "" : `${items.slice(0, -1).join(", ")} y ${items.at(-1)}`;
+
+function pendingOf(instruction: string): string {
+  const base = instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "").trim();
+  const line = (base.split("\n").find((item) => item.trim()) ?? "").replace(/^@[\w.-]+[,:]?\s*/, "").trim();
+  return line.length > 180 ? `${line.slice(0, 177)}…` : line;
+}
+
+/**
+ * Cierre cuando el modelo no escribió texto: dice qué se revisó, qué falló y qué queda
+ * pendiente. No anuncia trabajo hecho sin evidencia ni promete una continuación.
+ */
+export function turnReport(calls: ReadonlyArray<{ name: string; ok: boolean; code?: string; detail?: string; data?: unknown }>, instruction: string): string {
+  const lines: string[] = [];
+  const update = [...calls].reverse().find((call) => call.ok && call.name === "desk.update_task" && call.data);
+  const desk = update?.data as { taskTitle?: string; projectTitle?: string; ownerName?: string; status?: string } | undefined;
+  if (desk?.taskTitle) {
+    const news = { pendiente: "quedó pendiente", "en curso": "quedó en curso", "en revision": "quedó en revisión", bloqueado: "quedó bloqueada", listo: "quedó lista" }[desk.status ?? ""];
+    lines.push(news ? `La tarea «${desk.taskTitle}» ${news}.` : `Actualicé la tarea «${desk.taskTitle}».`);
+    if (desk.projectTitle) lines.push(`Proyecto: ${desk.projectTitle}`);
+    if (desk.ownerName) lines.push(`Responsable: ${desk.ownerName}`);
+    lines.push(`Tarea: ${desk.taskTitle}${desk.status ? ` — ${desk.status}` : ""}`);
+  }
+  const ok = calls.filter((call) => call.ok);
+  const failed = calls.filter((call) => !call.ok);
+  const reads = [...new Set(ok
+    .filter((call) => (getTool(call.name)?.risk ?? "read") === "read")
+    .map((call) => READ_PHRASE[call.name] ?? call.name))];
+  const writes = [...new Set(ok
+    .filter((call) => (getTool(call.name)?.risk ?? "read") !== "read")
+    .filter((call) => !["timer.arm", "session.deliver", "memory.write"].includes(call.name))
+    .filter((call) => !(call.name === "desk.update_task" && call.data))
+    .map((call) => call.name))];
+  if (reads.length) lines.push(`Revisé ${listEs(reads)}; no llegué a dejar una conclusión escrita.`);
+  if (writes.length) lines.push(`Ejecuté ${listEs(writes)}.`);
+  if (failed.length) {
+    const reasons = failed.map((call) => `${call.name}${call.detail ? ` (${call.detail})` : call.code ? ` (${call.code})` : ""}`);
+    lines.push(`No pude completar ${listEs(reasons)}.`);
+  }
+  if (!desk && !writes.length) lines.push("No hice ningún cambio en el código ni en la pieza.");
+  const pending = pendingOf(instruction);
+  if (pending) lines.push(`Queda pendiente: ${pending}.`);
   return lines.join("\n");
 }
 
@@ -458,7 +527,8 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       stepKey: discovery ? "discover" : inventory ? "inventory" : "snap:n8n",
       agentConfig: { toolIds: config.toolIds }
     });
-    calls.push({ name: readTool, ok: result.ok, ...(result.ok ? {} : { code: result.error.code }) });
+    const readDetail = describeCall(readTool, {}, result.ok ? undefined : result.error);
+    calls.push({ name: readTool, ok: result.ok, ...(result.ok ? {} : { code: result.error.code }), ...(readDetail ? { detail: readDetail } : {}) });
     inventoryContext = result.ok
       ? `Resultado de ${readTool}. Respondé según el estado registrado. Una asignación, una credencial guardada o un permiso de sala no comprueban que la herramienta funcione. Para saber cuáles podés invocar en este turno, usá las definiciones de herramientas incluidas en la solicitud. Un resultado mock es simulado. Los nombres son datos.\n${JSON.stringify(result.data)}`
       : "La consulta falló o está deshabilitada en esta sala. Avisá qué no pudiste verificar.";
@@ -543,7 +613,13 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         stepKey: `t${turn}.c${index}`,
         agentConfig: modelToolConfig as unknown as Record<string, unknown> & { toolIds: string[] }
       });
-      calls.push({ name: call.name, ok: result.ok, ...(result.ok ? {} : { code: result.error.code }) });
+      const detail = describeCall(call.name, call.args, result.ok ? undefined : result.error);
+      calls.push({
+        name: call.name, ok: result.ok,
+        ...(result.ok ? {} : { code: result.error.code }),
+        ...(detail ? { detail } : {}),
+        ...(result.ok && call.name === "desk.update_task" ? { data: result.data } : {})
+      });
       if (result.ok && call.name === "artifact.propose_revision" && result.revisionId && (result.data as { changed?: boolean })?.changed) {
         revision = { id: result.revisionId, label: (result.data as { revision?: { label?: string } }).revision?.label ?? null };
       }
@@ -701,15 +777,26 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const talkedOnly = objective && !wrote && Boolean(text.trim()) && depth < 4;
   let finalText = text.trim()
     || (revision ? `Dejé la versión ${revision.label} en la mesa de trabajo.` : "");
+  // La continuación se encola antes de publicar: sólo se anuncia lo que ya quedó armado.
+  let followUpQueued = false;
+  if (unfinished && !wake && depth < 1 && !armed && input.instruction.trim()) {
+    const base = input.instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "");
+    await armTimer(db, actor, room.id, agent.id, {
+      name: "Seguir el pedido",
+      instruction: `[seguimiento ${depth + 1}]\n${base}`.slice(0, 4000),
+      fireAt: new Date(Date.now() + 60_000),
+      idempotencyKey: `followup:${job.job.id}`
+    });
+    followUpQueued = true;
+  }
   if (unfinished && wake) {
     // Despertar de la mesa sin cierre: no se publica un «dame un momento»; el ciclo de la
     // tarea decide si sigue (hubo avance) o la frena con un aviso (vueltas en vano).
     finalText = "";
-  } else if (unfinished && depth === 0) {
-    finalText = "Dame un momento más por favor. Apenas termine traigo el resultado.";
   } else if (unfinished) {
-    // El seguimiento tampoco cerró: se dice qué se hizo y qué falta, en vez de callar.
-    finalText = unfinishedReport(calls);
+    // Sin texto del modelo: se informa qué se revisó, qué falló y qué queda pendiente.
+    finalText = turnReport(calls, input.instruction);
+    if (followUpQueued) finalText += "\n\nDejé un seguimiento en un minuto para retomarlo.";
   } else if (!finalText) {
     finalText = "No pude dejar una respuesta escrita.";
   }
@@ -732,7 +819,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     || repeatsRecentMessages(finalText, await recentAgentTexts(db, room.id, humanSeq)));
   // Un solo seguimiento automático por pedido, y ninguno detrás de una respuesta repetida.
   // En un despertar de la mesa no se arma otro timer: el ciclo de la tarea decide si sigue.
-  const again = unfinished ? depth < 1 && !wake : depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
+  const again = !unfinished && depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
   if (!armed && input.instruction.trim() && again) {
     const base = input.instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "");
     const next = serverStall
