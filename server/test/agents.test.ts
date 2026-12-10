@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { readableReply } from "../src/modules/agents/runtime.ts";
+import { readableReply, turnReport } from "../src/modules/agents/runtime.ts";
 import { triggerOf } from "../src/modules/agents/module.ts";
 import { trackRoomReader } from "../src/modules/events/presence.ts";
 import { registerModelProvider } from "../src/modules/agents/models/index.ts";
@@ -52,6 +52,20 @@ describe("turnos conversacionales", () => {
   it("no publica la tool de cierre como texto", () => {
     expect(readableReply("session.deliver{confirm:false,message:Las verificaciones siguen pendientes.,silent:false}")).toBe("Las verificaciones siguen pendientes.");
     expect(readableReply("session.deliver: message: Sigo el control. silent: false confirm: false")).toBe("Sigo el control.");
+  });
+
+  it("un cierre de tarea empieza con la novedad y sigue con Proyecto, Responsable y Tarea", () => {
+    const text = turnReport(
+      [{ name: "desk.update_task", ok: true, data: { taskTitle: "Agregar el botón Work", projectTitle: "Botón Work", ownerName: "Tomás", status: "en curso" } }],
+      "Agregar el botón Work a cada tarea"
+    );
+    expect(text.split("\n")[0]).toBe("La tarea «Agregar el botón Work» quedó en curso.");
+    expect(text).toContain("Proyecto: Botón Work");
+    expect(text).toContain("Responsable: Tomás");
+    expect(text).toContain("Tarea: Agregar el botón Work — en curso");
+    expect(text).toContain("Queda pendiente: Agregar el botón Work a cada tarea");
+    expect(text).not.toContain("Avance:");
+    expect(text).not.toContain("(vos)");
   });
 
   it("da más tiempo al grupo, cede ante mensajes nuevos y deja pasar una mención", async () => {
@@ -250,7 +264,7 @@ describe("runtime de agentes", () => {
     }
   });
 
-  it("una vuelta con herramientas y sin texto deja un despertar", async () => {
+  it("una vuelta con herramientas y sin texto informa qué revisó y deja un seguimiento", async () => {
     const roomId = t.seed.rooms.producto!;
     let turn = 0;
     registerModelProvider({
@@ -276,9 +290,158 @@ describe("runtime de agentes", () => {
       await say(seba, roomId, "@Teo dejá el diagnóstico del repositorio");
       await process();
       const reply = (await messagesOf(roomId)).at(-1)!;
-      expect(reply.text).toBe("Dame un momento más por favor. Apenas termine traigo el resultado.");
+      expect(reply.text).toContain("Revisé la memoria de la sesión");
+      expect(reply.text).toContain("No hice ningún cambio");
+      expect(reply.text).toContain("Queda pendiente: dejá el diagnóstico del repositorio");
+      expect(reply.text).toContain("Dejé un seguimiento en un minuto");
+      expect(reply.text).not.toContain("Dame un momento");
       const timers = await t.db.query("SELECT instruction FROM agent_timer WHERE room_id = $1 AND name = 'Seguir el pedido'", [roomId]);
       expect(timers.some((row) => String(row.instruction).startsWith("[seguimiento 1]"))).toBe(true);
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
+  it("seis lecturas sin texto dicen qué revisó y qué queda pendiente", async () => {
+    const roomId = t.seed.rooms.producto!;
+    const queue: Array<[string, Record<string, unknown>]> = [
+      ["knowledge.search", { query: "botón Work" }],
+      ["memory.list", {}],
+      ["knowledge.search", { query: "tareas Work" }],
+      ["memory.list", {}],
+      ["knowledge.search", { query: "prioridad" }],
+      ["memory.list", {}]
+    ];
+    let seq = 0;
+    registerModelProvider({
+      id: "reads-only",
+      external: false,
+      available: () => true,
+      defaultModel: () => "reads",
+      async generate(request) {
+        if (request.tools?.length && queue.length) {
+          const batch = queue.splice(0, 2);
+          return {
+            text: "",
+            toolCalls: batch.map(([name, args]) => ({ id: `reads-${++seq}`, name, args })),
+            provider: "reads-only", model: "reads"
+          };
+        }
+        return { text: "", toolCalls: [], provider: "reads-only", model: "reads" };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "reads-only" })).statusCode).toBe(200);
+    try {
+      await say(seba, roomId, "@Teo agregá un botón Work con prioridad a cada tarea");
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(reply.text).toContain("Revisé el conocimiento de la sala y la memoria de la sesión");
+      expect(reply.text).toContain("No hice ningún cambio en el código ni en la pieza");
+      expect(reply.text).toContain("Queda pendiente: agregá un botón Work con prioridad a cada tarea");
+      expect(reply.text).not.toContain("Dame un momento");
+      expect(reply.text).not.toMatch(/implement[ée]|implementado/i);
+      expect(reply.text).toContain("Dejé un seguimiento en un minuto");
+      const timers = await t.db.query<{ instruction: string }>("SELECT instruction FROM agent_timer WHERE room_id = $1 AND name = 'Seguir el pedido'", [roomId]);
+      expect(timers.some((row) => row.instruction.includes("botón Work"))).toBe(true);
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
+  it("lecturas con errores parciales explican el fallo y dejan la continuación encolada", async () => {
+    const roomId = t.seed.rooms.producto!;
+    const queue: Array<[string, Record<string, unknown>]> = [
+      ["knowledge.search", {}],
+      ["memory.list", {}],
+      ["knowledge.search", { query: "botón Work" }]
+    ];
+    let seq = 0;
+    registerModelProvider({
+      id: "reads-partial",
+      external: false,
+      available: () => true,
+      defaultModel: () => "partial",
+      async generate(request) {
+        if (request.tools?.length && queue.length) {
+          const batch = queue.splice(0, 2);
+          return {
+            text: "",
+            toolCalls: batch.map(([name, args]) => ({ id: `partial-${++seq}`, name, args })),
+            provider: "reads-partial", model: "partial"
+          };
+        }
+        return { text: "", toolCalls: [], provider: "reads-partial", model: "partial" };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "reads-partial" })).statusCode).toBe(200);
+    try {
+      await say(seba, roomId, "@Teo revisá las tareas y agregá el botón Work");
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(reply.text).toContain("No pude completar knowledge.search");
+      expect(reply.text).toContain("argumentos de la herramienta no son válidos");
+      expect(reply.text).toContain("Revisé");
+      expect(reply.text).toContain("el conocimiento de la sala");
+      expect(reply.text).toContain("la memoria de la sesión");
+      expect(reply.text).toContain("Dejé un seguimiento en un minuto");
+      const timers = await t.db.query<{ instruction: string }>("SELECT instruction FROM agent_timer WHERE room_id = $1 AND name = 'Seguir el pedido'", [roomId]);
+      expect(timers.some((row) => row.instruction.includes("botón Work"))).toBe(true);
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
+  it("un cierre del modelo se publica tal cual después de leer", async () => {
+    const roomId = t.seed.rooms.producto!;
+    let turn = 0;
+    registerModelProvider({
+      id: "valid-close",
+      external: false,
+      available: () => true,
+      defaultModel: () => "valid",
+      async generate() {
+        turn += 1;
+        if (turn === 1) {
+          return { text: "", toolCalls: [{ id: "valid-1", name: "memory.list", args: {} }], provider: "valid-close", model: "valid" };
+        }
+        return { text: "La memoria no tiene tareas del botón Work. Queda pendiente implementarlo.", toolCalls: [], provider: "valid-close", model: "valid" };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "valid-close" })).statusCode).toBe(200);
+    try {
+      await say(seba, roomId, "@Teo ¿hay algo del botón Work en la memoria?");
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(reply.text).toBe("La memoria no tiene tareas del botón Work. Queda pendiente implementarlo.");
+    } finally {
+      await seba.put("/model-routing", {});
+    }
+  });
+
+  it("una tarea pendiente no se publica como implementada", async () => {
+    const roomId = t.seed.rooms.producto!;
+    let turn = 0;
+    registerModelProvider({
+      id: "unverified-done",
+      external: false,
+      available: () => true,
+      defaultModel: () => "unverified",
+      async generate() {
+        turn += 1;
+        if (turn === 1) {
+          return { text: "", toolCalls: [{ id: "unverified-1", name: "memory.list", args: {} }], provider: "unverified-done", model: "unverified" };
+        }
+        return { text: "Tarea: Agregar el botón Work a cada tarea — listo", toolCalls: [], provider: "unverified-done", model: "unverified" };
+      }
+    });
+    expect((await seba.put("/model-routing", { defaultModel: "unverified-done" })).statusCode).toBe(200);
+    try {
+      await say(seba, roomId, "@Teo agregá el botón Work a cada tarea");
+      await process();
+      const reply = (await messagesOf(roomId)).at(-1)!;
+      expect(reply.text).not.toContain("listo");
+      expect(reply.text).toContain("en revision");
+      expect(reply.text).toContain("La dejé en revisión");
     } finally {
       await seba.put("/model-routing", {});
     }
