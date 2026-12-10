@@ -31,20 +31,29 @@ Herramientas del Agente Maestro (sólo dentro de la sala Superadmin): `admin.sys
 
 ## El servidor y el despliegue
 
-El repo ya no es sólo local. En la raíz están `deploy.sh` y `deploy-hook.py`.
+El repo ya no es sólo local. En la raíz está `deploy.sh`.
 
-- `deploy.sh` corre en `/data/agora`: hace `git fetch origin main --depth 1`, `git checkout -f`, `npm ci --omit=dev` sólo si cambió `package-lock.json`, migra sólo si `NODE_ENV=production` (o si `server/.env` declara producción), reinicia `systemctl restart agora`, espera `/health` hasta 60 s y, si no responde, vuelve al commit anterior.
-- `deploy-hook.py` escucha en `127.0.0.1:4301`, lanza `deploy.sh` y deja el log en `/var/log/agora-deploy.log`. Se instala como servicio `agora-deploy-hook`.
+- `deploy.sh` corre en `/data/agora`: respalda la base en `/var/backups/agora` (`pg_dump` si hay `DATABASE_URL`, si no un tar de `server/.data`), etiqueta el commit anterior como `deploy-prev`, hace `git fetch origin main --depth 1`, `git checkout -f`, `npm ci --omit=dev` sólo si cambió `package-lock.json`, migra siempre, reinicia `systemctl restart agora`, espera `/health` hasta 60 s y, si no responde, vuelve al commit anterior.
+- El rollback del script no deshace una migración: si la base cambió, hay que restaurar el respaldo que el mismo script dejó en `/var/backups/agora`.
+- Ya no hay `deploy-hook.py` en el repo: el servicio `agora-deploy-hook` hay que retirarlo a mano en el servidor (ver abajo).
 - La app corre como servicio `agora` en `127.0.0.1:4300`, sirve `dist/` en cada request y usa el TypeScript cargado al arrancar.
 - Las tools `ops.server_read`, `ops.server_command`, `admin.remote_read` y `admin.remote_exec` operan sobre ese servidor con la clave SSH de la bóveda. Las lecturas son comandos fijos; los comandos de escritura son lista cerrada y requieren aprobación.
 - `deploy.trigger` usa el hook (o Coolify/Vercel si la sala lo configura).
 - `ops.deploy` (pack AI Factory, agente DevOps) despliega de punta a punta por SSH con `ssh.agora_deploy`: comprueba rama y cambios locales, respalda base y código, hace merge fast-forward, corre instalación, typecheck y migraciones, reinicia, verifica `/health` y el commit, y hace rollback al commit y al respaldo anteriores si el health falla. Exige aprobación humana y es idempotente por commit. No se probó contra el servidor real desde esta sesión.
 
-### `agora-deploy-hook`: retirarlo
+### `agora-deploy-hook`: retirado
 
-El hook está inactivo porque `deploy-hook.py` no es un programa Python válido: el archivo del repo quedó con el contenido del heredoc de instalación (líneas de `systemd` y `subprocess.Popen` sin comillas), así que `ExecStart` falla al arrancar y systemd lo deja en `failed`/inactive. Aunque arrancara, no autentica el POST, sólo escucha en loopback y llama a un `deploy.sh` que hace `git checkout -f`, no respalda la base, no corre typecheck y sólo migra si `NODE_ENV=production`.
+El hook estaba inactivo porque `deploy-hook.py` no era un programa Python válido: el archivo del repo quedó con el contenido del heredoc de instalación, así que `ExecStart` fallaba al arrancar. Aunque arrancara, no autenticaba el POST y llamaba a un `deploy.sh` sin respaldo.
 
-Recomendación: **retirarlo**, no revivirlo. `ops.deploy` cubre el mismo caso con aprobación humana, respaldo, pruebas, verificación de commit y rollback. Si hace falta un webhook externo, que llame a la API con una credencial y no a un script sin autenticación. No se cambió el servicio en esta sesión.
+Se sacó `deploy-hook.py` del repo. Para retirar el servicio en el servidor:
+
+```bash
+systemctl disable --now agora-deploy-hook
+rm -f /etc/systemd/system/agora-deploy-hook.service /data/agora/deploy-hook.py
+systemctl daemon-reload
+```
+
+No lo revivas: `ops.deploy` cubre el mismo caso con aprobación humana, respaldo, pruebas, verificación de commit y rollback. Si hace falta un webhook externo, que llame a la API con una credencial y no a un script sin autenticación.
 
 Lo que no pude verificar desde acá: qué commit corre hoy en `/data/agora` y si `agora` y `agora-deploy-hook` están activos. Para saberlo, en el servidor:
 
