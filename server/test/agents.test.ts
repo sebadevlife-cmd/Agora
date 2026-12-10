@@ -170,6 +170,11 @@ describe("runtime de agentes", () => {
       "SELECT type FROM event_outbox WHERE room_id = $1 AND type LIKE 'agent.job_%' ORDER BY id", [forma]
     )).map((row) => row.type);
     expect(types).toEqual(expect.arrayContaining(["agent.job_queued", "agent.job_started", "agent.job_progress", "agent.job_finished"]));
+    const progress = await t.db.query<{ activity: string | null }>(
+      `SELECT payload -> 'job' -> 'progress' ->> 'activity' AS activity FROM event_outbox
+        WHERE room_id = $1 AND type = 'agent.job_progress'`, [forma]
+    );
+    expect(progress.some((row) => typeof row.activity === "string" && row.activity.length > 0)).toBe(true);
   });
 
   it("no reemplaza una respuesta escrita por Listo cuando el último paso no habla", async () => {

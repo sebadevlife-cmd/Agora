@@ -204,6 +204,7 @@
   }
 
   function agentProgressLabel(job, en) {
+    if (job.activity && !en) return job.activity;
     if (job.writing) return en ? "is writing…" : "está escribiendo…";
     if (job.tool?.startsWith("github.read_") || job.tool === "github.list_tree") {
       return en ? "is reading the repository…" : "está leyendo el repositorio…";
@@ -222,7 +223,7 @@
   }
 
   function trackAgentJob(key, room, agentId, absence, expires = false) {
-    const job = { roomId: room, agentId, absence, writing: false, draft: "", provisional: false, phase: "", tool: "" };
+    const job = { roomId: room, agentId, absence, writing: false, draft: "", provisional: false, phase: "", tool: "", activity: "" };
     jobs.set(key, job);
     if (!expires) return;
     setTimeout(() => {
@@ -930,6 +931,7 @@
             tracked.absence=undefined;
             tracked.phase=job.progress?.message||"";
             tracked.tool=job.progress?.tool||"";
+            tracked.activity=typeof job.progress?.activity==="string"?job.progress.activity:"";
             tracked.writing=tracked.phase==="Escribiendo";
             if(tracked.tool){tracked.draft="";tracked.provisional=false;}
             if(job.progress?.provisional&&job.progress?.text){
