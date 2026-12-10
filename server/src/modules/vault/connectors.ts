@@ -110,6 +110,13 @@ export const CONNECTOR_CATALOG: ConnectorDef[] = [
     fields: [{ name: "google_ads.credentials", label: "Credencial", hint: "JSON con developerToken, clientId, clientSecret, refreshToken y customerId.", multiline: true }]
   },
   {
+    id: "openai-ads",
+    name: "OpenAI Ads",
+    group: "Comercial",
+    summary: "Campañas, métricas y Conversions API.",
+    fields: [{ name: "openai_ads.credentials", label: "API key", hint: "API key de OpenAI Ads (o JSON con apiKey, accountId y pixelId).", multiline: false }]
+  },
+  {
     id: "ga4",
     name: "Google Analytics",
     group: "Comercial",
