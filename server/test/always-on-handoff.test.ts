@@ -136,12 +136,17 @@ describe("vigilante de tareas y proyectos", () => {
     const bot = await makeAgent("Bloqueado Cuatro", ["github.commit_files"]);
     const projectId = await makeProject("Bloqueo", bot);
     const taskId = await makeTask(projectId, "Revisar el código trabado", "bloqueado", bot, 5);
-    await t.db.query("UPDATE desk_task SET block_reason = 'Falta la credencial del repositorio' WHERE id = $1", [taskId]);
+    await t.db.query(
+      `UPDATE desk_task SET block_reason = 'Falta la credencial del repositorio',
+              details = 'Revisión del repo: el clon falla.\n\nBloqueo: falta la credencial del repositorio.\nPróximo paso: cargar la credencial del repositorio en Conectores.'
+        WHERE id = $1`,
+      [taskId]
+    );
     const now = new Date(Date.now() + 2 * 60 * 60_000);
 
     expect(await watchTasks(runtime, now)).toBe(1);
     const [alert] = await t.db.query<{ needed: string; agent_id: string | null }>(
-      "SELECT needed, agent_id FROM alert WHERE dedupe_key = $1", [`blocked:${taskId}`]);
+      "SELECT needed, agent_id FROM alert WHERE project_id = $1 AND status = 'open'", [projectId]);
     expect(alert?.needed).toContain("credencial");
     expect(alert?.agent_id).toBe(bot);
     expect(await watchTasks(runtime, now)).toBe(0);
