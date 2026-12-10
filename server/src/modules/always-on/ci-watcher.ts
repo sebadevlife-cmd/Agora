@@ -109,7 +109,7 @@ export async function watchCiAndServer(runtime: Runtime): Promise<void> {
 
     await cancelNoisyTimers(runtime, room.id);
 
-    const token = await vaultOf(runtime).read(runtime.db, room.org_id, "github.token").catch(() => null);
+    const token = await vaultOf(runtime).reveal(runtime.db, room.org_id, "github.token").catch(() => null);
     if (token) {
       const res = await fetch(`https://api.github.com/repos/${REPO}/pulls?state=open&per_page=10`, {
         headers: {

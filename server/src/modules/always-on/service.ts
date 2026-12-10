@@ -29,7 +29,7 @@ export function memoryPath(path: string): string {
 }
 
 const STALL = /usé \d+ herramientas|no alcancé a dejar la conclusión|no pude dejar una respuesta escrita|enseguida|en un rato|te (lo )?comparto|en un momento te comparto|ya vuelvo|manos a la obra|seguimos en contacto|seguimos coordinados|avanzamos con el desarrollo/i;
-const PAUSE_QUIET = "500 seconds";
+const PAUSE_QUIET = "150 seconds";
 const SENTINEL_CAP = 3;
 
 /** Un mensaje que promete seguir o admite que no cerró. */
@@ -350,7 +350,7 @@ export async function rescueStalls(runtime: Runtime, now = new Date()): Promise<
 }
 
 const FRONT = /frontend|interfaz|pantalla|a2ui|tarjeta|\bui\b|css/;
-const BACK = /backend|api|servidor|opacador|dispatcher|pii|persistenc|endpoint/;
+const BACK = /backend|api|servidor|opacador|dispatcher|pii|persistenc|endpoint|auditor/;
 
 /** Reparte líneas de un plan entre quien construye backend y quien construye interfaz. */
 export function splitBuildTasks(text: string): { backend: string[]; frontend: string[] } {
@@ -860,7 +860,7 @@ async function decidePause(runtime: Runtime, orgId: string, roomId: string, cont
 }
 
 /**
- * Quinientos segundos después del último mensaje, una sola vez por pausa, un modelo
+ * Ciento cincuenta segundos después del último mensaje, una sola vez por pausa, un modelo
  * lee solo lo que cambió desde la muestra anterior. Si no cambió, no lo llama.
  */
 export async function watchPause(
@@ -931,11 +931,7 @@ export async function watchPause(
       const wanted = foldName(wake.name);
       const agent = staff.find((item) => foldName(item.slug) === wanted || foldName(item.name) === wanted);
       if (!agent) continue;
-      const [busy] = await runtime.db.query(
-        `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running', 'waiting')`,
-        [room.room_id, agent.id, BUSY]
-      );
-      if (busy) continue;
+      // Si el agente está ocupado, la bandeja espera: claimInbox no la toma hasta que termine.
       const actor: Actor = { orgId: room.org_id, principal: { type: "agent", id: agent.id } };
       const detail = decision.decision === "ask"
         ? [
