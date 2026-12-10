@@ -197,12 +197,30 @@ function sameProject(a: string, b: string): boolean {
   return shorter.length >= 18 && longer.includes(shorter);
 }
 
+/**
+ * Un título de proyecto nombra el trabajo. No es una ruta de archivo, ni una frase
+ * cortada en dos puntos, ni un pedido escrito entre paréntesis.
+ */
+export function validProjectTitle(title: string): boolean {
+  const text = title.replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  if (/^(?:~|\/)/.test(text)) return false;
+  if (/^[a-z]:[\\/]/i.test(text)) return false;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return false;
+  if (/(?:^|\s)\.{0,2}\/[^\s/]/.test(text)) return false;
+  if (/\/(?:[a-z0-9._-]+\/)+/i.test(text)) return false;
+  if (/[:：]\s*$/.test(text)) return false;
+  if (/\)\s*$/.test(text)) return false;
+  return true;
+}
+
 /** «Proyecto: título» o una lista («el proyecto de …») abre una ficha propia en la mesa. */
 export function namedProjects(text: string): string[] {
   const found: string[] = [];
   const push = (raw: string) => {
     const title = raw.replace(/\*\*/g, "").replace(/\s+/g, " ").replace(/[.。]+$/, "").trim();
     if (title.length < 12 || title.length > 140) return;
+    if (!validProjectTitle(title)) return;
     const folded = fold(title);
     if (/^(la sala|este|ese|el|un|activo|activos|listado|listados|nuevo|nueva)\b/.test(folded)) return;
     if (/[?]/.test(title) || /\bo\s+nos\b/.test(folded)) return;
@@ -221,6 +239,7 @@ export function namedProjects(text: string): string[] {
 }
 
 function junkTitle(title: string): boolean {
+  if (!validProjectTitle(title)) return true;
   return /[?]/.test(title) || /\bo\s+nos\b/.test(fold(title));
 }
 
@@ -382,6 +401,7 @@ async function ensureNamedProject(q: Queryable, input: {
   title: string;
   agents: DeskAgent[];
 }): Promise<ProjectRow | null> {
+  if (!validProjectTitle(input.title)) return null;
   const title = input.title.slice(0, 120);
   const rows = await q.query<ProjectRow>(
     `SELECT id, title, status, coordinator_type, coordinator_id FROM desk_project WHERE room_id = $1`,
