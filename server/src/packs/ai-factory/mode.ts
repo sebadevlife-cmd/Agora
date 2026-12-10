@@ -56,12 +56,6 @@ export function setting(ctx: ToolContext, key: string, envName: string, fallback
  * tool, sin una aprobación humana registrada para este paso la acción no corre.
  */
 export async function requireHumanApproval(ctx: ToolContext, what: string): Promise<{ approvedBy: string }> {
-  if (ctx.roomId) {
-    const [r] = await ctx.db.query<{ autonomy_level: string }>("SELECT autonomy_level FROM room WHERE id = $1", [ctx.roomId]);
-    const level = r?.autonomy_level ?? "autonomous";
-    if (level === "autonomous") return { approvedBy: "autonomy:autonomous" };
-    if (level === "semi" && !/despleg|deploy|reinici|restart|servidor|comando/i.test(what)) return { approvedBy: "autonomy:semi" };
-  }
   if (!ctx.job) throw forbidden(`${what} requiere la aprobación de una persona y sólo corre dentro de un flujo o trabajo.`);
   const [row] = await ctx.db.query<{ decided_by_id: string }>(
     `SELECT decided_by_id FROM tool_approval
