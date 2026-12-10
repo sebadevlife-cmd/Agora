@@ -11,6 +11,7 @@ import type { Runtime } from "../jobs/runtime.ts";
 import { getTool, toolJsonSchema } from "../tools/registry.ts";
 import { INVENTORY_TOOL } from "../tools/inventory.ts";
 import { observe, type SnapDecision } from "./snap.ts";
+import { activityPhrase } from "./activity.ts";
 import { executeTool, usableTools, type ToolResult } from "../tools/service.ts";
 import { loadAgentConfig, type AgentConfig } from "./config.ts";
 import { buildContext, type ContextSection } from "./context.ts";
@@ -406,7 +407,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     config.toolIds = [...new Set([...config.toolIds, "ops.server_read"])];
   }
 
-  await job.progress("Leyendo el contexto de la sala");
+  await job.progress("Leyendo el contexto de la sala", { activity: activityPhrase({ jobId: job.job.id, phase: "context" }) });
   const sections = await buildContext({
     db, actor, room, role, agent, config, instruction: input.instruction, sourceMessage: input.sourceMessage ?? null
   });
@@ -521,7 +522,9 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   if (readTool) {
     const inventory = readTool === INVENTORY_TOOL;
     const discovery = readTool === "tools.discover";
-    await job.progress(discovery ? "Consultando las herramientas de la sala" : inventory ? "Consultando las integraciones" : "Consultando ejecuciones de n8n");
+    await job.progress(discovery ? "Consultando las herramientas de la sala" : inventory ? "Consultando las integraciones" : "Consultando ejecuciones de n8n", {
+      tool: readTool, activity: activityPhrase({ jobId: job.job.id, tool: readTool, args: {} })
+    });
     const result = await executeTool(runtime, {
       toolId: readTool, args: inventory || discovery ? {} : { workflowId, limit: 10 }, actor, roomId: room.id, job,
       stepKey: discovery ? "discover" : inventory ? "inventory" : "snap:n8n",
@@ -563,7 +566,10 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     const closing = turn === maxTurns - 1;
     // El razonamiento del modelo queda en el resultado del paso (traza del trabajo), nunca en la respuesta.
     const step = await job.memo<ModelStep>(`model:${turn}`, async () => {
-      await job.progress("Pensando", { turn, model: last?.model ?? chain.refs[0], imagesInRequest });
+      await job.progress("Pensando", {
+        turn, model: last?.model ?? chain.refs[0], imagesInRequest,
+        activity: activityPhrase({ jobId: job.job.id, phase: "thinking" })
+      });
       const result = await complete(runtime, {
         orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
         refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
@@ -576,8 +582,14 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           temperature: chain.profile?.temperature ?? config.temperature,
           ...(chain.profile?.maxTokens ? { maxTokens: chain.profile.maxTokens } : {})
         },
-        onProvisional: ({ text: draft, provider }) => job.progress("Borrador", { provisional: true, provider, text: draft, turn }),
-        ...(streaming ? { onDelta: ({ text: partial, delta }) => job.progress("Escribiendo", { delta, text: partial, provisional: false, turn }) } : {})
+        onProvisional: ({ text: draft, provider }) => job.progress("Borrador", {
+          provisional: true, provider, text: draft, turn,
+          activity: activityPhrase({ jobId: job.job.id, phase: "writing" })
+        }),
+        ...(streaming ? { onDelta: ({ text: partial, delta }) => job.progress("Escribiendo", {
+          delta, text: partial, provisional: false, turn,
+          activity: activityPhrase({ jobId: job.job.id, phase: "writing" })
+        }) } : {})
       });
       const { response, provider, model, ref, fallbackFrom: from, pseudonymized: masked, attempts, skipped } = result;
       return { response, provider, model, ref, fallbackFrom: from, pseudonymized: masked, attempts, skipped };
@@ -603,7 +615,10 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(blocked) });
         continue;
       }
-      await job.progress(`Usando ${call.name}`, { tool: call.name });
+      await job.progress(`Usando ${call.name}`, {
+        tool: call.name, retrying: Boolean(calls.at(-1) && !calls.at(-1)!.ok),
+        activity: activityPhrase({ jobId: job.job.id, tool: call.name, args: call.args, retrying: Boolean(calls.at(-1) && !calls.at(-1)!.ok) })
+      });
       const result: ToolResult = await executeTool(runtime, {
         toolId: call.name,
         args: call.args,
@@ -635,7 +650,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     history.push({ role: "user", content: CLOSE_RETRY_STEER });
     try {
       const retry = await job.memo<ModelStep>("model:close-retry", async () => {
-        await job.progress("Cerrando", { model: CLOSE_RETRY_REF });
+        await job.progress("Cerrando", { model: CLOSE_RETRY_REF, activity: activityPhrase({ jobId: job.job.id, phase: "closing" }) });
         const result = await complete(runtime, {
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: CLOSE_RETRY_REF, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
@@ -678,7 +693,10 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     let second = "";
     try {
       const retry = await job.memo<ModelStep>("model:infer-2", async () => {
-        await job.progress("Pensando de nuevo", { model: last?.model ?? chain.refs[0] });
+        await job.progress("Pensando de nuevo", {
+          model: last?.model ?? chain.refs[0],
+          activity: activityPhrase({ jobId: job.job.id, phase: "thinking" })
+        });
         const result = await complete(runtime, {
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
@@ -709,7 +727,10 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     history.push({ role: "user", content: serverSteer });
     try {
       const retry = await job.memo<ModelStep>("model:server-read", async () => {
-        await job.progress("Leyendo el servidor", { model: last?.model ?? chain.refs[0] });
+        await job.progress("Leyendo el servidor", {
+          model: last?.model ?? chain.refs[0],
+          activity: activityPhrase({ jobId: job.job.id, phase: "server" })
+        });
         const result = await complete(runtime, {
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
@@ -734,7 +755,10 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(blocked) });
           continue;
         }
-        await job.progress(`Usando ${call.name}`, { tool: call.name });
+        await job.progress(`Usando ${call.name}`, {
+        tool: call.name, retrying: Boolean(calls.at(-1) && !calls.at(-1)!.ok),
+        activity: activityPhrase({ jobId: job.job.id, tool: call.name, args: call.args, retrying: Boolean(calls.at(-1) && !calls.at(-1)!.ok) })
+      });
         const result: ToolResult = await executeTool(runtime, {
           toolId: call.name, args: call.args, actor, roomId: room.id, job, stepKey: `server.c${index}`,
           agentConfig: modelToolConfig as unknown as Record<string, unknown> & { toolIds: string[] }
