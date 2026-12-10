@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { watchTasks } from "../src/modules/always-on/service.ts";
+import { blockNote } from "../src/modules/always-on/blocked-alerts.ts";
 import { onApprovalRejected } from "../src/modules/alerts/service.ts";
 import type { ApprovalRow } from "../src/modules/tools/service.ts";
 import { newId } from "../src/lib/ids.ts";
@@ -76,7 +77,7 @@ describe("avisos de tareas bloqueadas", () => {
     const bot = await makeAgent("Detallista Uno");
     const projectId = await makeProject("Canal de soporte", bot);
     await makeTask(projectId, "Conectar el aviso de Slack", "bloqueado", bot, {
-      details: "Nota: revisé el repositorio y la app de Slack ya existe.\n\nBloqueo: el webhook devuelve 403 porque falta el scope chat:write.\nPróximo paso: que un editor de la sala agregue el scope chat:write en la app de Slack."
+      details: "Evidencia: el webhook de Slack responde 403 al publicar.\nNota: El webhook devuelve 403 porque falta el scope chat:write. Próximo paso: que un editor de la sala agregue el scope chat:write en la app de Slack."
     });
     const now = new Date(Date.now() + 2 * 60 * 60_000);
 
@@ -86,7 +87,51 @@ describe("avisos de tareas bloqueadas", () => {
     expect(alert?.reason).toContain("403");
     expect(alert?.reason).toContain("chat:write");
     expect(alert?.reason).not.toContain("no tiene un próximo paso escrito");
+    expect(alert?.reason).toContain("Evidencia: el webhook de Slack responde 403");
     expect(alert?.needed).toContain("agregue el scope chat:write");
+  });
+
+  it("lee el bloqueo de la Nota y cita la Evidencia en el caso del número de WhatsApp", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const bot = await makeAgent("WhatsApp Seis");
+    const projectId = await makeProject("Alta del número de WhatsApp", bot);
+    await makeTask(projectId, "Registrar el número de WhatsApp de la sala", "bloqueado", bot, {
+      details: "Evidencia: tools.discover … 0 herramientas y 0 credenciales guardadas en la sala… Nota: Registrar y verificar el número requiere acceso a la cuenta de WhatsApp Business del cliente en Meta Business Suite y el código de verificación que recibe el titular…"
+    });
+    const now = new Date(Date.now() + 2 * 60 * 60_000);
+
+    expect(await watchTasks(runtime, now)).toBe(1);
+    const [alert] = await alertsOf(projectId);
+    expect(alert?.reason).toContain("requiere acceso a la cuenta de WhatsApp Business");
+    expect(alert?.reason).toContain("código de verificación que recibe el titular");
+    expect(alert?.reason).toContain("Evidencia: tools.discover");
+    expect(alert?.reason).toContain("0 credenciales guardadas en la sala");
+    expect(alert?.needed).toContain("escribí el próximo paso");
+  });
+
+  it("toma el bloqueo de la Nota y no repite el título en el caso de Moodle", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const bot = await makeAgent("Moodle Siete");
+    const projectId = await makeProject("Relevamiento de Moodle", bot);
+    await makeTask(projectId, "Relevar el entorno de Moodle", "bloqueado", bot, {
+      details: "Evidencia: ops.server_read devolvió 0 hosts configurados.\nNota: Relevar el entorno de Moodle. Falta confirmar el host y las credenciales SSH del servidor de Moodle antes de relevar la versión de PHP. Además hay que pedir la clave al proveedor de hosting y esperar su respuesta."
+    });
+    const now = new Date(Date.now() + 2 * 60 * 60_000);
+
+    expect(await watchTasks(runtime, now)).toBe(1);
+    const [alert] = await alertsOf(projectId);
+    expect(alert?.reason).toContain("Falta confirmar el host y las credenciales SSH");
+    expect(alert?.reason).not.toContain("Relevar el entorno de Moodle.");
+    expect(alert?.reason).toContain("Evidencia: ops.server_read devolvió 0 hosts configurados");
+    expect(alert?.needed).toContain("escribí el próximo paso");
+  });
+
+  it("recorta el bloqueo largo en una frase y deja el detalle como dato", () => {
+    const note = blockNote(`Nota: ${"falta el token de acceso del proveedor y la ruta del servidor ".repeat(8)}`, "Cargar archivos");
+    expect(note).not.toBeNull();
+    expect(note!.block.length).toBeLessThanOrEqual(281);
+    expect(note!.block.endsWith("…")).toBe(true);
+    expect(note!.detail.length).toBeGreaterThan(note!.block.length);
   });
 
   it("sin detalle, despierta al responsable y no avisa a la persona", async () => {

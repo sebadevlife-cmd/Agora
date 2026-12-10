@@ -8,7 +8,7 @@ import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
 import { agentWakes, editDeskTask } from "../desk/ownership.ts";
 import { raiseAlert, resolveUnblocked } from "../alerts/service.ts";
-import { blockedAlertText, blockNote } from "./blocked-alerts.ts";
+import { blockedAlertText, blockNote, type BlockedItem } from "./blocked-alerts.ts";
 import { agentHasTools, holderOfTools, toolsForTask } from "./task-tools.ts";
 import { registerContextProvider } from "../agents/context.ts";
 import { runAgent, stripToolEcho } from "../agents/runtime.ts";
@@ -1077,7 +1077,7 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
   );
   const bucket = Math.floor(now.getTime() / WATCH_BUCKET_MS);
   let touched = 0;
-  const grouped = new Map<string, { projectTitle: string; orgId: string; roomId: string; agentId: string | null; items: Array<{ title: string; block: string; next: string | null }> }>();
+  const grouped = new Map<string, { projectTitle: string; orgId: string; roomId: string; agentId: string | null; items: BlockedItem[] }>();
   for (const task of rows) {
     if (task.always_on_paused) continue;
     let owner = task.owner_type && task.owner_id
@@ -1086,7 +1086,7 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
     let ownerName = task.owner_name;
 
     if (task.status === "bloqueado") {
-      const note = blockNote(task.details);
+      const note = blockNote(task.details, task.title);
       if (!note && owner?.type === "agent") {
         if (await wakeNextStep(runtime, task, owner as { type: "agent"; id: string }, bucket, now)) touched += 1;
         continue;
@@ -1096,7 +1096,7 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
         orgId: task.org_id,
         roomId: task.room_id,
         agentId: null as string | null,
-        items: [] as Array<{ title: string; block: string; next: string | null }>
+        items: [] as BlockedItem[]
       };
       if (!group.agentId) {
         group.agentId = owner?.type === "agent" ? owner.id : task.coordinator_type === "agent" ? task.coordinator_id : null;
@@ -1104,7 +1104,9 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
       group.items.push({
         title: task.title,
         block: note?.block ?? (task.block_reason?.trim() || "El detalle no dice cuál es el bloqueo."),
-        next: note?.next ?? null
+        next: note?.next ?? null,
+        evidence: note?.evidence ?? null,
+        detail: note?.detail ?? (task.block_reason?.trim() || "")
       });
       grouped.set(task.project_id, group);
       continue;
