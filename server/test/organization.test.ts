@@ -34,10 +34,12 @@ describe("Empresa", () => {
     expect(created.statusCode).toBe(201);
 
     const [room] = await t.db.query<RoomRow>("SELECT * FROM room WHERE id = $1", [t.seed.rooms.tecnologia]);
+    if (!room) throw new Error("La semilla no tiene la sala de Tecnología.");
     const [agent] = await t.db.query<{ id: string; org_id: string; name: string; role: string; slug: string; department: string | null }>(
       "SELECT id, org_id, name, role, slug, department FROM agent WHERE org_id = $1 LIMIT 1",
       [t.actor("seba").orgId]
     );
+    if (!agent) throw new Error("La organización de prueba no tiene agentes.");
     const sections = await buildContext({
       db: t.db,
       actor: t.actor("seba"),
