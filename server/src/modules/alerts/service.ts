@@ -6,6 +6,7 @@ import { emit } from "../../lib/outbox.ts";
 import type { Actor, Principal } from "../../lib/principal.ts";
 import { type ActiveTask, activeTaskOf, blockTask, publishDesk } from "../desk/ownership.ts";
 import { postMessage } from "../messages/service.ts";
+import { capabilitiesFor } from "../permissions/capabilities.ts";
 import { getTool } from "../tools/registry.ts";
 import type { ApprovalRow } from "../tools/service.ts";
 
@@ -229,6 +230,20 @@ export async function autoResolve(q: Queryable, where: { orgId: string; taskId?:
   return rows.length;
 }
 
+/** Avisos de bloqueo agrupados por proyecto que ya no tienen ninguna tarea bloqueada. */
+export async function resolveUnblocked(db: Db): Promise<number> {
+  const rows = await db.query<AlertRow>(
+    `SELECT a.* FROM alert a
+      WHERE a.status = 'open' AND a.project_id IS NOT NULL AND a.dedupe_key LIKE 'blocked:%'
+        AND NOT EXISTS (
+          SELECT 1 FROM desk_task t WHERE t.project_id = a.project_id AND t.status = 'bloqueado'
+        )
+      LIMIT 100`
+  );
+  if (rows.length) await db.tx(async (q) => { for (const row of rows) await closeAlert(q, row, "resolved"); });
+  return rows.length;
+}
+
 /** Avisos cuya tarea ya cambió por otro lado (una persona la destrabó, la revisó o la borró). */
 export async function resolveStale(db: Db): Promise<number> {
   const rows = await db.query<AlertRow>(
@@ -303,13 +318,19 @@ export async function onApprovalRejected(q: Queryable, approval: ApprovalRow, ac
   if (approval.status !== "rejected" || approval.requested_by_type !== "agent") return;
   const task = await activeTaskOf(q, approval.room_id, approval.requested_by_id);
   if (!task) return;
-  const tool = getTool(approval.tool_id)?.name ?? approval.tool_id;
-  const reason = `Se denegó ${tool}${approval.reason ? `: ${approval.reason}` : "."}`;
+  const definition = getTool(approval.tool_id);
+  const tool = definition?.name ?? approval.tool_id;
+  // La capacidad es el permiso real que faltó: se nombra con la tool y la sala donde se habilita.
+  const capabilities = definition ? capabilitiesFor(definition) : [approval.tool_id.split(".")[0] ?? approval.tool_id];
+  const capability = capabilities.join(" y ");
+  const [room] = await q.query<{ name: string }>("SELECT name FROM room WHERE id = $1", [approval.room_id]);
+  const roomName = room?.name ?? "esta sala";
+  const reason = `Se denegó «${tool}» (capacidad «${capability}») en la sala «${roomName}»${approval.reason ? `: ${approval.reason}` : "."}`;
   await blockTask(q, task.id, "denied", reason);
   await insertAlert(q, {
     orgId: approval.org_id, roomId: approval.room_id, kind: "denied", taskId: task.id, projectId: task.project_id,
     agentId: approval.requested_by_id, title: task.title, reason,
-    needed: "Reintentar para que busque otro camino, o Descartar si la tarea no sigue.",
+    needed: `Pedile a alguien con rol owner o editor en la sala «${roomName}» que habilite la capacidad «${capability}», o Reintentar para que el agente busque otro camino.`,
     dedupeKey: `denied:${task.id}`
   });
   await q.query("UPDATE alert SET notified_at = now() WHERE dedupe_key = $1 AND status = 'open' AND notified_at IS NULL", [`denied:${task.id}`]);

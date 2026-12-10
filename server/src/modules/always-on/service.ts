@@ -7,7 +7,8 @@ import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
 import { agentWakes, editDeskTask } from "../desk/ownership.ts";
-import { raiseAlert } from "../alerts/service.ts";
+import { raiseAlert, resolveUnblocked } from "../alerts/service.ts";
+import { blockedAlertText, blockNote } from "./blocked-alerts.ts";
 import { agentHasTools, holderOfTools, toolsForTask } from "./task-tools.ts";
 import { registerContextProvider } from "../agents/context.ts";
 import { runAgent, stripToolEcho } from "../agents/runtime.ts";
@@ -1045,6 +1046,7 @@ interface WatchTaskRow {
   coordinator_id: string;
   org_id: string;
   block_reason: string | null;
+  details: string | null;
   always_on_paused: boolean;
   autonomy_level: string;
 }
@@ -1052,14 +1054,15 @@ interface WatchTaskRow {
 /**
  * Tareas en curso o bloqueadas sin trabajo activo: sin job, sin bandeja pendiente, sin timer
  * y sin mensaje reciente. Despierta al responsable o avisa a la persona con el próximo paso.
- * Los bloqueos sin aviso reciben una entrada con dueño y acción. No duplica por franja.
+ * Los bloqueos se agrupan por proyecto y se arman con el último bloque del detalle. Si el
+ * detalle no dice nada, se despierta al responsable; la persona no recibe un aviso vacío.
  */
 export async function watchTasks(runtime: Runtime, now = new Date()): Promise<number> {
   const minutes = taskStaleMinutes();
   const rows = await runtime.db.query<WatchTaskRow>(
     `SELECT t.id, t.title, t.status, t.room_id, t.project_id, p.title AS project_title,
             t.owner_type, t.owner_id, COALESCE(a.name, u.name) AS owner_name,
-            p.coordinator_type, p.coordinator_id, r.org_id, t.block_reason,
+            p.coordinator_type, p.coordinator_id, r.org_id, t.block_reason, t.details,
             r.always_on_paused, r.autonomy_level
        FROM desk_task t
        JOIN desk_project p ON p.id = t.project_id AND p.status = 'activo'
@@ -1074,6 +1077,7 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
   );
   const bucket = Math.floor(now.getTime() / WATCH_BUCKET_MS);
   let touched = 0;
+  const grouped = new Map<string, { projectTitle: string; orgId: string; roomId: string; agentId: string | null; items: Array<{ title: string; block: string; next: string | null }> }>();
   for (const task of rows) {
     if (task.always_on_paused) continue;
     let owner = task.owner_type && task.owner_id
@@ -1082,22 +1086,27 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
     let ownerName = task.owner_name;
 
     if (task.status === "bloqueado") {
-      const [open] = await runtime.db.query(
-        `SELECT 1 FROM alert WHERE org_id = $1 AND task_id = $2 AND status = 'open'
-            AND kind IN ('stuck', 'missing_means', 'denied')`,
-        [task.org_id, task.id]
-      );
-      if (open) continue;
-      await raiseAlert(runtime.db, {
-        orgId: task.org_id, roomId: task.room_id, kind: "stuck",
-        taskId: task.id, projectId: task.project_id,
-        agentId: owner?.type === "agent" ? owner.id : task.coordinator_type === "agent" ? task.coordinator_id : null,
+      const note = blockNote(task.details);
+      if (!note && owner?.type === "agent") {
+        if (await wakeNextStep(runtime, task, owner as { type: "agent"; id: string }, bucket, now)) touched += 1;
+        continue;
+      }
+      const group = grouped.get(task.project_id) ?? {
+        projectTitle: task.project_title,
+        orgId: task.org_id,
+        roomId: task.room_id,
+        agentId: null as string | null,
+        items: [] as Array<{ title: string; block: string; next: string | null }>
+      };
+      if (!group.agentId) {
+        group.agentId = owner?.type === "agent" ? owner.id : task.coordinator_type === "agent" ? task.coordinator_id : null;
+      }
+      group.items.push({
         title: task.title,
-        reason: task.block_reason || "La tarea está bloqueada y no tiene un próximo paso escrito.",
-        needed: "Revisá qué falta (permiso, credencial, herramienta o decisión). Después reintentá, reasigná o descartá con motivo.",
-        dedupeKey: `blocked:${task.id}`
+        block: note?.block ?? (task.block_reason?.trim() || "El detalle no dice cuál es el bloqueo."),
+        next: note?.next ?? null
       });
-      touched += 1;
+      grouped.set(task.project_id, group);
       continue;
     }
 
@@ -1164,7 +1173,49 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
     });
     touched += 1;
   }
+
+  for (const [projectId, group] of grouped) {
+    const [open] = await runtime.db.query(
+      `SELECT 1 FROM alert WHERE org_id = $1 AND project_id = $2 AND status = 'open'
+          AND kind IN ('stuck', 'missing_means', 'denied')
+          AND dedupe_key LIKE 'blocked:%'`,
+      [group.orgId, projectId]
+    );
+    if (open) continue;
+    const text = blockedAlertText(group.projectTitle, group.items);
+    await raiseAlert(runtime.db, {
+      orgId: group.orgId, roomId: group.roomId, kind: "stuck",
+      projectId, agentId: group.agentId,
+      title: text.title, reason: text.reason, needed: text.needed,
+      dedupeKey: `blocked:${projectId}:${bucket}`
+    });
+    touched += 1;
+  }
+
+  // Una tarea que sale de bloqueado cierra sola el aviso del proyecto.
+  await resolveUnblocked(runtime.db);
   return touched;
+}
+
+/** El detalle no dice el bloqueo ni el próximo paso: lo escribe el responsable. */
+async function wakeNextStep(runtime: Runtime, task: WatchTaskRow, owner: { type: "agent"; id: string }, bucket: number, now: Date): Promise<boolean> {
+  const [prior] = await runtime.db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM agent_inbox
+      WHERE room_id = $1 AND agent_id = $2 AND summary = 'Próximo paso' AND created_at >= $3::timestamptz - interval '2 hours'`,
+    [task.room_id, owner.id, now]
+  );
+  if ((prior?.n ?? 0) >= SENTINEL_CAP) return false;
+  const saved = await enqueueInbox(runtime.db, { orgId: task.org_id, principal: owner }, task.room_id, owner.id, {
+    source: "schedule",
+    summary: "Próximo paso",
+    detail: [
+      `La tarea «${task.title}» (${task.project_title}) está bloqueada y el detalle no dice cuál es el bloqueo ni el próximo paso.`,
+      "Escribí ahora, con desk.update_task y note, el bloqueo concreto y el próximo paso real.",
+      "Después reintentá o dejá la tarea en bloqueado con ese motivo escrito. La persona no recibe el aviso hasta que el detalle lo explique."
+    ].join("\n").slice(0, 4000),
+    idempotencyKey: `next-step:${task.id}:${bucket}`
+  });
+  return saved.created;
 }
 
 interface ProjectWatchRow {
