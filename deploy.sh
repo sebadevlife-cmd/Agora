@@ -31,6 +31,12 @@ if [ -f server/.env ]; then
   set +a
 fi
 
+# `git checkout -f` pisa lo que no está commiteado. Esta lista son los caminos que
+# no se pueden perder; si hay cambios ahí, el despliegue se aborta sin tocar nada.
+local_changes() {
+  git status --porcelain --untracked-files=all -- server/src dist 2>/dev/null || true
+}
+
 lock_hash() {
   # Si no hay lockfile, devuelve vacío en vez de romper.
   if [ -f server/package-lock.json ]; then
@@ -154,10 +160,12 @@ if [ "$MODE" = "check" ]; then
     warn "no existe el tag deploy-prev; no se puede comparar el lockfile"
   fi
 
-  if [ -n "$(git status --porcelain)" ]; then
-    warn "hay cambios locales sin commitear: git checkout -f los va a pisar"
+  changes=$(local_changes)
+  if [ -n "$changes" ]; then
+    bad "hay cambios locales sin commitear en server/src o dist; el despliegue se abortaría para no pisarlos:"
+    echo "$changes" | head -n 10 | sed 's/^/  /' >&2
   else
-    ok "árbol limpio"
+    ok "server/src y dist sin cambios locales"
   fi
 
   if command -v systemctl >/dev/null 2>&1; then ok "systemctl disponible"; else bad "falta systemctl para reiniciar el servicio"; fi
@@ -168,6 +176,14 @@ if [ "$MODE" = "check" ]; then
     exit 0
   fi
   echo "[check] $fails falla(s); no despliegues hasta corregirlas" >&2
+  exit 1
+fi
+
+# Antes de respaldar o de tocar el código: no pisar trabajo sin commitear.
+if [ -n "$(local_changes)" ]; then
+  echo "[deploy] ERROR: hay cambios locales sin commitear en server/src o dist." >&2
+  local_changes | head -n 10 | sed 's/^/  /' >&2
+  echo "[deploy] Commitealos, guardalos en otro lado o descartalos, y volvé a intentar. No se tocó nada." >&2
   exit 1
 fi
 
