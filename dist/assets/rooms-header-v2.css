@@ -1,0 +1,4 @@
+@media (min-width:931px) and (hover:hover) and (pointer:fine) {
+html.sidebar-collapsed .sidebar:not(:hover):not(:focus-within):not(.sidebar-hold) .brand-home {width:40px;overflow:hidden}
+html.sidebar-collapsed .sidebar:not(:hover):not(:focus-within):not(.sidebar-hold) .brand .brand-wordmark {width:150px;max-width:none}
+}

@@ -10,6 +10,13 @@ Handoff del 2026-12-10, actualizado el 2026-12-11. `main` y `origin/main` están
 
 Esta copia de trabajo es un clon superficial (`git log` muestra sólo `b4b5553`). Para ver la historia completa, mirá el repo del equipo.
 
+## Portada y app: no cruzarlas
+
+- `dist/index.html` es la **landing comercial** (castellano). `dist/en.html` es la misma landing en inglés. `dist/rooms-web/` guarda su CSS, su JS y la marca.
+- `dist/workspace.html` es la **app**. Todos los botones «Entrar» de la landing apuntan ahí.
+- La landing vivía sólo en el servidor y un deploy la pisó con la app: la raíz quedó mostrando la app. Desde este PR los cuatro archivos están en el repo y el deploy ya no los borra. No renombres `workspace.html` a `index.html`.
+- `servir.mjs` sigue abriendo `index.html` en `/`: en desarrollo la raíz muestra la landing y la app queda en `/workspace.html`.
+
 ## Cierre del 2026-12-11: PRs mergeados en `main`
 
 Entraron con merge commit, cada uno en su rama, rebasado sobre `main` antes del merge (merge de `main` en la rama, sin force-push). Antes de cada merge: `npm ci`, `npm run typecheck` y `npm test` en `server/`. La suite cerró en 366/366 (365 + la prueba nueva de SSE) y el typecheck en cero.

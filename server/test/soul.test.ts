@@ -127,11 +127,16 @@ describe("Soul de la sala", () => {
 });
 
 describe("interfaz web", () => {
-  it("sirve dist/ en la raíz sin romper los 404 de la API", async () => {
+  it("sirve la landing en la raíz y la app en /workspace.html sin romper los 404 de la API", async () => {
+    // La raíz es la landing comercial; la app vive en /workspace.html (ver CONTINUAR.md).
     const index = await t.app.inject({ method: "GET", url: "/" });
     expect(index.statusCode).toBe(200);
     expect(index.headers["content-type"]).toContain("text/html");
-    expect(index.body.toLowerCase()).toContain("ágora");
+    expect(index.body.toLowerCase()).toContain("rooms");
+    expect(index.body).toContain("workspace.html");
+    const workspace = await t.app.inject({ method: "GET", url: "/workspace.html" });
+    expect(workspace.statusCode).toBe(200);
+    expect(workspace.body.toLowerCase()).toContain("ágora");
     const script = await t.app.inject({ method: "GET", url: "/app.js" });
     expect(script.statusCode).toBe(200);
     const missing = await get("seba", "/no-existe");
