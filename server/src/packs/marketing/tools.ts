@@ -25,7 +25,8 @@ export async function upsertMarketingArtifact(
   const content = withPresentation(input.type, { ...input.content, name: input.content.name ?? input.title });
   const parsed = marketingArtifactSchemas[input.type].safeParse(content);
   if (!parsed.success) {
-    throw badRequest("invalid_content", "El contenido no respeta el formato de la pieza.", {
+    const issues = parsed.error.issues.slice(0, 6).map((issue) => `${issue.path.join(".") || "root"}: ${issue.message}`).join("; ");
+    throw badRequest("invalid_content", `El contenido no respeta el formato de la pieza (${issues}).`, {
       issues: parsed.error.issues.slice(0, 10).map((issue) => ({ path: issue.path.join("."), message: issue.message }))
     });
   }

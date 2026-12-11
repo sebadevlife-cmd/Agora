@@ -294,9 +294,15 @@ export const maskRequest = (pii: Pseudonymizer, request: ChatRequest): ChatReque
   messages: maskMessages(pii, request.messages)
 });
 
+/**
+ * Quita un bloque de marcado DSML que algunos modelos dejan al final del texto.
+ * Es un resto de tool-call, no contenido: nunca debe llegar a la sala.
+ */
+export const stripDsml = (text: string) => text.replace(/<[|｜]DSML[|｜][\s\S]*$/g, "").trim();
+
 export const restoreResponse = (pii: Pseudonymizer, response: ChatResponse): ChatResponse => ({
   ...response,
-  text: pii.restore(response.text),
+  text: stripDsml(pii.restore(response.text)),
   ...(response.reasoning ? { reasoning: pii.restore(response.reasoning) } : {}),
   toolCalls: response.toolCalls.map((call) => ({ ...call, args: pii.restoreDeep(call.args) }))
 });
@@ -308,6 +314,7 @@ const stable = (raw: string) => {
     const close = text.indexOf("</think>");
     text = close < 0 ? "" : text.slice(close + "</think>".length).trimStart();
   }
+  text = stripDsml(text);
   const open = text.lastIndexOf("⟦");
   return open >= 0 && text.indexOf("⟧", open) < 0 ? text.slice(0, open) : text;
 };

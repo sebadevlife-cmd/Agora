@@ -424,3 +424,110 @@ registerTool({
     return { data: res, summary: `Comando SSH ejecutado en ${input.user}@${input.host}.` };
   }
 });
+
+registerTool({
+  id: "admin.room_dispatch",
+  name: "Superadmin: publicar y crear tareas en cualquier sala",
+  description: "Publica un mensaje o crea proyectos y tareas en la mesa de trabajo de cualquier sala de la organización. Requiere aprobación humana explícita.",
+  category: "superadmin",
+  risk: "write",
+  defaultEnabled: true,
+  defaultRequiresApproval: true,
+  input: z.object({
+    roomSlug: z.string().trim().min(1).max(120),
+    message: z.string().trim().max(8000).optional(),
+    projectTitle: z.string().trim().min(2).max(200).optional(),
+    tasks: z.array(z.object({
+      title: z.string().trim().min(3).max(220),
+      ownerName: z.string().trim().min(1).max(120).optional()
+    })).max(20).optional()
+  }),
+  async handler(input, ctx) {
+    // Escribe en salas ajenas: la Consola Superadmin es la única puerta válida.
+    await requireSuperadminRoom(ctx);
+    const [targetRoom] = await ctx.db.query<{ id: string; name: string }>(
+      `SELECT id, name FROM room
+        WHERE org_id = $1
+          AND (id::text = $2 OR lower(slug) = lower($2) OR lower(name) = lower($2)
+            OR replace(replace(lower(slug), '-', ''), '_', '') = replace(replace(lower($2), '-', ''), '_', '')
+            OR replace(lower(name), ' ', '') = replace(replace(lower($2), '-', ''), ' ', ''))
+        LIMIT 1`,
+      [ctx.actor.orgId, input.roomSlug]
+    );
+    if (!targetRoom) {
+      return { data: { ok: false }, summary: `No se encontró la sala «${input.roomSlug}».` };
+    }
+    const [humanOwner] = await ctx.db.query<{ principal_id: string }>(
+      "SELECT principal_id FROM room_membership WHERE room_id = $1 AND principal_type = 'human' ORDER BY (role = 'owner') DESC LIMIT 1",
+      [targetRoom.id]
+    );
+    const dispatchActor = humanOwner
+      ? { orgId: ctx.actor.orgId, principal: { type: "human" as const, id: humanOwner.principal_id } }
+      : ctx.actor;
+    const { addDeskTask, activeProject, editDeskTask, taskStem } = await import("../desk/ownership.ts");
+    const { enqueueInbox } = await import("../always-on/service.ts");
+    let posted = false;
+    if (input.message) {
+      const messages = await import("../messages/service.ts");
+      await messages.postMessage(ctx.db, dispatchActor, targetRoom.id, {
+        text: input.message,
+        idempotencyKey: `sa-dispatch:${ctx.idempotencyKey}`
+      });
+      posted = true;
+    }
+    const createdTasks: string[] = [];
+    if (input.tasks?.length) {
+      let projectId = (await activeProject(ctx.db, targetRoom.id))?.id;
+      if (input.projectTitle) {
+        const [proj] = await ctx.db.query<{ id: string }>(
+          "SELECT id FROM desk_project WHERE room_id = $1 AND lower(title) = lower($2) LIMIT 1",
+          [targetRoom.id, input.projectTitle]
+        );
+        if (proj) {
+          projectId = proj.id;
+        } else {
+          const { newId } = await import("../../lib/ids.ts");
+          const pid = newId();
+          await ctx.db.query(
+            `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id, status)
+             VALUES ($1, $2, $3, $4, $5, $6, 'activo')`,
+            [pid, ctx.actor.orgId, targetRoom.id, input.projectTitle, dispatchActor.principal.type, dispatchActor.principal.id]
+          );
+          projectId = pid;
+        }
+      }
+      if (projectId) {
+        for (const item of input.tasks) {
+          await addDeskTask(ctx.db, dispatchActor, targetRoom.id, projectId, item.title);
+          const [task] = await ctx.db.query<{ id: string }>(
+            "SELECT id FROM desk_task WHERE project_id = $1 AND stem = $2 LIMIT 1",
+            [projectId, taskStem(item.title)]
+          );
+          if (task && item.ownerName) {
+            const [owner] = await ctx.db.query<{ id: string }>(
+              `SELECT a.id FROM agent a
+                 JOIN room_membership m ON m.principal_id = a.id AND m.principal_type = 'agent'
+                WHERE m.room_id = $1 AND a.archived_at IS NULL AND lower(a.name) = lower($2)
+                LIMIT 1`,
+              [targetRoom.id, item.ownerName]
+            );
+            if (owner) {
+              await editDeskTask(ctx.db, dispatchActor, targetRoom.id, task.id, { owner: { type: "agent", id: owner.id } });
+              await enqueueInbox(ctx.db, dispatchActor, targetRoom.id, owner.id, {
+                source: "message",
+                summary: "Tu tarea",
+                detail: `Nueva tarea asignada desde Superadmin: «${item.title}». Actuá directo sin pedir confirmación.`,
+                idempotencyKey: `sa-task:${task.id}`
+              });
+            }
+          }
+          if (task) createdTasks.push(task.id);
+        }
+      }
+    }
+    return {
+      data: { ok: true, room: targetRoom.name, posted, tasksCreated: createdTasks.length },
+      summary: `Despachado en ${targetRoom.name}: ${posted ? "mensaje publicado" : "sin mensaje"}, ${createdTasks.length} tarea(s) en mesa.`
+    };
+  }
+});
