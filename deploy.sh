@@ -40,6 +40,59 @@ lock_hash() {
   fi
 }
 
+# En este servidor la base vive en Docker y el host no tiene pg_dump.
+# Se puede fijar PG_CONTAINER; si no, se busca un contenedor de Postgres.
+find_pg_container() {
+  if [ -n "${PG_CONTAINER:-}" ]; then
+    echo "$PG_CONTAINER"
+    return
+  fi
+  command -v docker >/dev/null 2>&1 || return 0
+  docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null \
+    | awk 'tolower($2) ~ /postgres|pgvector/ {print $1; exit}'
+}
+
+# Respalda la base: pg_dump del host, o por el contenedor de Docker.
+backup_database() {
+  local dump="$BACKUP_DIR/db-$STAMP.dump"
+  if command -v pg_dump >/dev/null 2>&1 && [ -n "${DATABASE_URL:-}" ]; then
+    pg_dump "$DATABASE_URL" -Fc -f "$dump"
+    echo "[deploy] base respaldada en $dump"
+    return
+  fi
+  local container
+  container=$(find_pg_container)
+  if [ -n "$container" ]; then
+    echo "[deploy] pg_dump del host no está; respaldo dentro del contenedor $container..."
+    if [ -n "${DATABASE_URL:-}" ]; then
+      local PGUSER PGPASSWORD PGDATABASE PGHOST PGPORT
+      IFS=$'\t' read -r PGUSER PGPASSWORD PGDATABASE PGHOST PGPORT <<< "$(node -e '
+        const u = new URL(process.env.DATABASE_URL);
+        console.log([decodeURIComponent(u.username || "postgres"), decodeURIComponent(u.password || ""),
+          decodeURIComponent(u.pathname.replace(/^\//, "")) || "postgres", u.hostname || "127.0.0.1",
+          u.port || "5432"].join("\t"));
+      ')"
+      docker exec -i -e PGPASSWORD="$PGPASSWORD" "$container" \
+        pg_dump -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -Fc > "$dump"
+    else
+      # Sin DATABASE_URL, se usan las variables del propio contenedor.
+      docker exec -i "$container" sh -c 'pg_dump -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" -Fc' > "$dump"
+    fi
+    if [ ! -s "$dump" ]; then
+      echo "[deploy] ERROR: el respaldo del contenedor salió vacío." >&2
+      return 1
+    fi
+    echo "[deploy] base respaldada desde $container en $dump"
+    return
+  fi
+  if [ -d server/.data ]; then
+    tar czf "$BACKUP_DIR/pglite-$STAMP.tgz" -C server .data
+    echo "[deploy] PGlite respaldado en $BACKUP_DIR/pglite-$STAMP.tgz"
+    return
+  fi
+  echo "[deploy] aviso: no hay DATABASE_URL, pg_dump ni contenedor de Postgres; no se respaldó la base"
+}
+
 # La app arranca con `tsx` (npm run start). `tsx` es devDependency, así que hay que
 # instalar también dev: con NODE_ENV=production npm omite dev aunque no se pase --omit.
 install_deps() {
@@ -76,12 +129,17 @@ if [ "$MODE" = "check" ]; then
   fi
 
   if [ -f server/.env ]; then ok "server/.env presente"; else warn "no hay server/.env; se usan las variables del entorno"; fi
-  if [ -n "${DATABASE_URL:-}" ]; then
-    if command -v pg_dump >/dev/null 2>&1; then ok "DATABASE_URL y pg_dump: el respaldo es un dump"; else bad "hay DATABASE_URL pero falta pg_dump; no se podría respaldar"; fi
+  container=$(find_pg_container)
+  if command -v pg_dump >/dev/null 2>&1; then
+    ok "pg_dump en el host: el respaldo sale directo"
+  elif [ -n "$container" ]; then
+    ok "sin pg_dump en el host; el respaldo sale por Docker en el contenedor $container"
   elif [ -d server/.data ]; then
     ok "base PGlite en server/.data; el respaldo es un tar"
+  elif [ -n "${DATABASE_URL:-}" ]; then
+    bad "hay DATABASE_URL pero no pg_dump ni contenedor de Postgres: no se podría respaldar"
   else
-    warn "no hay DATABASE_URL ni server/.data: el despliegue seguiría sin respaldo de base"
+    warn "no hay DATABASE_URL, pg_dump, contenedor de Postgres ni server/.data: el despliegue seguiría sin respaldo de base"
   fi
 
   # Detección de lockfile en seco: compara el lock actual con el del deploy anterior.
@@ -118,15 +176,7 @@ PREV_LOCK=$(lock_hash)
 mkdir -p "$BACKUP_DIR"
 
 echo "[deploy] respaldo de la base ($STAMP)..."
-if [ -n "${DATABASE_URL:-}" ] && command -v pg_dump >/dev/null 2>&1; then
-  pg_dump "$DATABASE_URL" -Fc -f "$BACKUP_DIR/db-$STAMP.dump"
-  echo "[deploy] base respaldada en $BACKUP_DIR/db-$STAMP.dump"
-elif [ -d server/.data ]; then
-  tar czf "$BACKUP_DIR/pglite-$STAMP.tgz" -C server .data
-  echo "[deploy] PGlite respaldado en $BACKUP_DIR/pglite-$STAMP.tgz"
-else
-  echo "[deploy] aviso: no hay DATABASE_URL ni server/.data; no se respaldó la base"
-fi
+backup_database
 
 echo "[deploy] respaldo del código en el tag deploy-prev ($PREV_COMMIT)..."
 git tag -f deploy-prev "$PREV_COMMIT" >/dev/null
