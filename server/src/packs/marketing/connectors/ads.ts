@@ -366,3 +366,73 @@ registerTool({
     return { data: { mode: "live", campaignResourceName: input.campaignResourceName, status: "ENABLED" }, summary: "Google Ads: campaña habilitada." };
   }
 });
+
+// --- OpenAI Ads ---------------------------------------------------------------------
+
+export const OPENAI_ADS_SECRET = "openai_ads.credentials";
+
+function parseOpenAiAds(raw: string): { apiKey: string; baseUrl: string; accountId?: string } {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{")) {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    const apiKey = String(obj.apiKey ?? obj.token ?? "");
+    const baseUrl = String(obj.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+    const accountId = obj.accountId ? String(obj.accountId) : undefined;
+    if (!apiKey) throw new Error("Falta apiKey en openai_ads.credentials.");
+    return { apiKey, baseUrl, accountId };
+  }
+  return { apiKey: trimmed, baseUrl: "https://api.openai.com/v1" };
+}
+
+registerTool({
+  id: "openai_ads.request",
+  name: "OpenAI Ads: consultar API",
+  description: "Realiza una consulta GET a la API de OpenAI Ads (campañas, cuentas, métricas, píxeles).",
+  category: "marketing",
+  risk: "read",
+  secrets: [OPENAI_ADS_SECRET],
+  input: z.object({
+    path: z.string().trim().min(1).max(300).describe("Ruta relativa desde baseUrl, ej. /ads/accounts o /ads/campaigns")
+  }),
+  async handler(input, ctx) {
+    const raw = await ctx.secret(OPENAI_ADS_SECRET);
+    if (!raw) throw new Error("Falta la credencial openai_ads.credentials en Conectores.");
+    const cfg = parseOpenAiAds(raw);
+    const url = `${cfg.baseUrl}${input.path.startsWith("/") ? input.path : `/${input.path}`}`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${cfg.apiKey}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(12_000)
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(`OpenAI Ads devolvió ${res.status}: ${JSON.stringify(data).slice(0, 240)}`);
+    return { data, summary: `OpenAI Ads GET ${input.path} OK.` };
+  }
+});
+
+registerTool({
+  id: "openai_ads.send_conversion",
+  name: "OpenAI Ads: enviar conversión",
+  description: "Envía un evento a la Conversions API de OpenAI Ads. Requiere aprobación humana.",
+  category: "marketing",
+  risk: "write",
+  secrets: [OPENAI_ADS_SECRET],
+  input: z.object({
+    path: z.string().trim().min(1).max(300).default("/ads/conversions"),
+    payload: z.record(z.string(), z.unknown())
+  }),
+  async handler(input, ctx) {
+    const raw = await ctx.secret(OPENAI_ADS_SECRET);
+    if (!raw) throw new Error("Falta la credencial openai_ads.credentials en Conectores.");
+    const cfg = parseOpenAiAds(raw);
+    const url = `${cfg.baseUrl}${input.path.startsWith("/") ? input.path : `/${input.path}`}`;
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${cfg.apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(input.payload),
+      signal: AbortSignal.timeout(12_000)
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(`OpenAI Ads devolvió ${res.status}: ${JSON.stringify(data).slice(0, 240)}`);
+    return { data, summary: `Evento enviado a OpenAI Ads (${input.path}).` };
+  }
+});
