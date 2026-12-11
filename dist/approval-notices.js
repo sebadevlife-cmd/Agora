@@ -126,7 +126,15 @@
   function details(parent, item) {
     element(parent, 'small', [item.roomName, item.kindLabel].filter(Boolean).join(' · '));
     element(parent, 'h3', item.title);
-    if (item.message) element(parent, 'p', item.message);
+    if (item.message) {
+      // El motivo del vigilante trae una línea por tarea y, debajo, la Evidencia y el Detalle.
+      for (const line of String(item.message).split('\n')) {
+        const text = line.trim();
+        if (!text) continue;
+        if (/^(Evidencia|Detalle):/.test(text)) element(parent, 'small', text, 'alert-evidence');
+        else element(parent, 'p', text);
+      }
+    }
     if (item.needed) element(parent, 'p', tx('alerts.needed') + ' ' + item.needed, 'alert-needed');
     if (item.origin) element(parent, 'p', 'Origen: ' + item.origin.label + (item.requestedBy ? ' · ' + item.requestedBy : ''), 'alert-origin');
     if (item.data && Object.keys(item.data).length) {
