@@ -8,6 +8,7 @@ import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
 import { agentWakes, editDeskTask } from "../desk/ownership.ts";
 import { raiseAlert, resolveUnblocked } from "../alerts/service.ts";
+import { sweepAlerts } from "../alerts/lifecycle.ts";
 import { blockedAlertText, blockNote, type BlockedItem } from "./blocked-alerts.ts";
 import { agentHasTools, holderOfTools, toolsForTask } from "./task-tools.ts";
 import { registerContextProvider } from "../agents/context.ts";
@@ -1342,11 +1343,41 @@ export async function watchPendingApprovals(runtime: Runtime, now = new Date()):
 const SENTINEL_EVERY_MS = 150_000;
 let lastSentinelPass = 0;
 
+/**
+ * Cada cuánto corre el barrido de avisos. El pulso drena cada 15 s; cerrar avisos y
+ * recordar cada 5 minutos alcanza y no castiga la base.
+ */
+const SWEEP_EVERY_MS = 5 * 60_000;
+let lastSweepPass = 0;
+let sweepRunning = false;
+
+/**
+ * Barrido de avisos: cierra los que ya no aplican, cierra proyectos terminados y manda
+ * recordatorios. Usa la idempotencia que ya tiene el módulo: cada cierre es un UPDATE con
+ * `status = 'open'` y cada mensaje va con su clave de idempotencia, así dos pasadas
+ * simultáneas no cierran dos veces ni duplican recordatorios. El guard de proceso evita
+ * solaparlas en esta instancia. Un error se loguea y el drenaje sigue.
+ */
+async function sweepAlertsSafely(runtime: Runtime, now: Date): Promise<void> {
+  if (sweepRunning || now.getTime() - lastSweepPass < SWEEP_EVERY_MS) return;
+  lastSweepPass = now.getTime();
+  sweepRunning = true;
+  try {
+    await sweepAlerts(runtime.db, now);
+  } catch (error) {
+    runtime.log.error({ err: error }, "Falló el barrido de avisos; el drenaje sigue");
+  } finally {
+    sweepRunning = false;
+  }
+}
+
 /** Temporizadores vencidos entran a la bandeja; cada agente tiene como mucho una sesión abierta. */
 export async function drainInbox(runtime: Runtime, now = new Date()): Promise<{ fired: number; claimed: number; rescued: number }> {
   const rescued = await rescueStalls(runtime, now);
   await handOffBuild(runtime, now);
   await watchPause(runtime, now);
+  // Primero se cierra lo viejo; después los vigilantes abren los avisos nuevos.
+  await sweepAlertsSafely(runtime, now);
   if (now.getTime() - lastSentinelPass >= SENTINEL_EVERY_MS) {
     lastSentinelPass = now.getTime();
     await watchCoordination(runtime, now);
