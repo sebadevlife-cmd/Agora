@@ -7,6 +7,7 @@ import {
   deployScript, preflightScript, runDeployTransport
 } from "../connectors/agora-deploy.ts";
 import { requireHumanApproval, setting } from "../mode.ts";
+import { DEPLOY_RUN_STALE_MS, releaseStaleDeployRuns } from "../deploy-runs.ts";
 
 interface DeployRow {
   id: string;
@@ -111,6 +112,8 @@ registerTool({
   }),
   async handler(input, ctx) {
     const { approvedBy } = await requireHumanApproval(ctx, "Un despliegue a producción");
+    // Limpieza por si el barrido todavía no pasó: un intento vencido no bloquea el reintento.
+    const released = await releaseStaleDeployRuns(ctx.db).catch(() => []);
 
     let key: string;
     try {
@@ -166,7 +169,9 @@ registerTool({
     );
     if (prior) {
       if (prior.status === "succeeded") return pastRun(prior, true, approvedBy);
-      throw badRequest("deploy_in_progress", `El despliegue de ${short(target)} ya está en curso. Esperá el resultado.`);
+      const minutes = Math.max(1, Math.floor((Date.now() - new Date(prior.created_at).getTime()) / 60_000));
+      throw badRequest("deploy_in_progress",
+        `El despliegue de ${short(target)} está en curso desde hace ${minutes} ${minutes === 1 ? "minuto" : "minutos"}. Esperá el resultado; si el intento queda cortado, se libera solo a los ${DEPLOY_RUN_STALE_MS / 60_000} minutos.`);
     }
 
     const runId = newId();
@@ -188,7 +193,9 @@ registerTool({
         [ctx.actor.orgId, target]
       );
       if (existing?.status === "succeeded") return pastRun(existing, true, approvedBy);
-      throw badRequest("deploy_in_progress", `El despliegue de ${short(target)} ya está en curso. Esperá el resultado.`);
+      const minutes = existing ? Math.max(1, Math.floor((Date.now() - new Date(existing.created_at).getTime()) / 60_000)) : 1;
+      throw badRequest("deploy_in_progress",
+        `El despliegue de ${short(target)} está en curso desde hace ${minutes} ${minutes === 1 ? "minuto" : "minutos"}. Esperá el resultado; si el intento queda cortado, se libera solo a los ${DEPLOY_RUN_STALE_MS / 60_000} minutos.`);
     }
 
     const result = await runDeployTransport({ ...options, timeoutMs: 900_000 }, deployScript(target)).catch(async (error: unknown) => {
@@ -246,7 +253,8 @@ registerTool({
     const finished = [
       `[deploy ${stamp} UTC] ${short(startCommit)} → ${short(target)}; health OK.`,
       `Migraciones: ${migrations.length ? migrations.join(", ") : "ninguna nueva"}.`,
-      backup ? `Respaldo: ${backup}.` : ""
+      backup ? `Respaldo: ${backup}.` : "",
+      released.some((row) => row.target_commit === target) ? "Se liberó un intento anterior cortado del mismo commit." : ""
     ].filter(Boolean).join(" ");
     await finish(ctx, runId, {
       status: "succeeded", start: after.get("START") ?? startCommit, deployed: target, migrations,
@@ -260,7 +268,7 @@ registerTool({
         branch, startCommit: after.get("START") ?? startCommit, targetCommit: target, deployedCommit: target,
         migrations, backupPath: backup, health: "ok"
       },
-      summary: `Desplegué ${short(target)} en producción (antes ${short(after.get("START") ?? startCommit)}). ${migrations.length ? `${migrations.length} migración(es). ` : ""}Health OK. Respaldo: ${backup ?? "—"}.`
+      summary: `Desplegué ${short(target)} en producción (antes ${short(after.get("START") ?? startCommit)}). ${migrations.length ? `${migrations.length} migración(es). ` : ""}Health OK. Respaldo: ${backup ?? "—"}.${released.some((row) => row.target_commit === target) ? " Se liberó un intento anterior cortado del mismo commit." : ""}`
     };
   }
 });

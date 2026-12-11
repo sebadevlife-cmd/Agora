@@ -9,6 +9,7 @@ import { findPeople, personKey } from "../../lib/people.ts";
 import { agentWakes, editDeskTask } from "../desk/ownership.ts";
 import { raiseAlert, resolveUnblocked } from "../alerts/service.ts";
 import { sweepAlerts } from "../alerts/lifecycle.ts";
+import { releaseStaleDeployRuns } from "../../packs/ai-factory/deploy-runs.ts";
 import { blockedAlertText, blockNote, type BlockedItem } from "./blocked-alerts.ts";
 import { agentHasTools, holderOfTools, toolsForTask } from "./task-tools.ts";
 import { registerContextProvider } from "../agents/context.ts";
@@ -1364,6 +1365,8 @@ async function sweepAlertsSafely(runtime: Runtime, now: Date): Promise<void> {
   sweepRunning = true;
   try {
     await sweepAlerts(runtime.db, now);
+    // Un despliegue cortado deja su commit bloqueado: el mismo barrido lo libera.
+    await releaseStaleDeployRuns(runtime.db, now);
   } catch (error) {
     runtime.log.error({ err: error }, "Falló el barrido de avisos; el drenaje sigue");
   } finally {
