@@ -28,7 +28,7 @@ async function runCmd(cmd: string, args: string[], cwd = repoRoot, timeout = 30_
   return { stdout: stdout.trim(), stderr: stderr.trim() };
 }
 
-async function requireSuperadminRoom(ctx: { db: any; roomId: string }) {
+export async function requireSuperadminRoom(ctx: { db: any; roomId: string }) {
   const [room] = await ctx.db.query("SELECT is_superadmin FROM room WHERE id = $1", [ctx.roomId]);
   if (!room?.is_superadmin) throw forbidden("Esta herramienta sólo puede ejecutarse en la Consola Superadmin.");
 }
