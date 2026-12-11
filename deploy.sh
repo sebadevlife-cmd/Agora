@@ -107,6 +107,29 @@ backup_database() {
   echo "[deploy] aviso: no hay DATABASE_URL, pg_dump ni contenedor de Postgres; no se respaldó la base"
 }
 
+# Las sesiones de WhatsApp (Baileys) viven fuera de la base: sin este tar, un disco
+# perdido obliga a Claudia a vincular de nuevo con QR/código. Si no hay sesiones,
+# no se crea archivo y el deploy sigue.
+backup_wa_auth() {
+  local dir="$APP_DIR/server/.data/wa-auth"
+  if [ ! -d "$dir" ] || [ -z "$(ls -A "$dir" 2>/dev/null)" ]; then
+    echo "[deploy] aviso: no hay sesiones de WhatsApp en $dir; no se respalda wa-auth"
+    return 0
+  fi
+  local file="$BACKUP_DIR/wa-auth-$STAMP.tgz"
+  if ! tar czf "$file" -C "$APP_DIR/server/.data" wa-auth; then
+    echo "[deploy] ERROR: el tar de wa-auth falló; no se despliega." >&2
+    rm -f "$file"
+    return 1
+  fi
+  if [ ! -s "$file" ]; then
+    echo "[deploy] ERROR: el tar de wa-auth salió vacío (0 bytes); no se despliega." >&2
+    rm -f "$file"
+    return 1
+  fi
+  echo "[deploy] sesiones de WhatsApp respaldadas en $file"
+}
+
 # La app arranca con `tsx` (npm run start). `tsx` es devDependency, así que hay que
 # instalar también dev: con NODE_ENV=production npm omite dev aunque no se pase --omit.
 install_deps() {
@@ -182,6 +205,12 @@ if [ "$MODE" = "check" ]; then
     ok "server/src y dist sin cambios locales"
   fi
 
+  if [ -d "$APP_DIR/server/.data/wa-auth" ] && [ -n "$(ls -A "$APP_DIR/server/.data/wa-auth" 2>/dev/null)" ]; then
+    ok "sesiones de WhatsApp en server/.data/wa-auth; se respaldan en wa-auth-$STAMP.tgz"
+  else
+    warn "no hay sesiones de WhatsApp en server/.data/wa-auth; no se crea tar de wa-auth"
+  fi
+
   if command -v systemctl >/dev/null 2>&1; then ok "systemctl disponible"; else bad "falta systemctl para reiniciar el servicio"; fi
   if curl -fsS --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; then ok "el servicio responde en $HEALTH_URL"; else warn "el servicio no responde ahora en $HEALTH_URL"; fi
 
@@ -207,6 +236,7 @@ mkdir -p "$BACKUP_DIR"
 
 echo "[deploy] respaldo de la base ($STAMP)..."
 backup_database
+backup_wa_auth
 
 echo "[deploy] respaldo del código en el tag deploy-prev ($PREV_COMMIT)..."
 git tag -f deploy-prev "$PREV_COMMIT" >/dev/null
@@ -246,5 +276,5 @@ if [ "$PREV_LOCK" != "$NEW_LOCK" ]; then
   install_deps || true
 fi
 systemctl restart agora
-echo "[deploy] rollback del código hecho. Si una migración cambió la base, restaurá el respaldo de $BACKUP_DIR/db-$STAMP.dump o pglite-$STAMP.tgz a mano."
+echo "[deploy] rollback del código hecho. Si una migración cambió la base, restaurá el respaldo de $BACKUP_DIR/db-$STAMP.dump o pglite-$STAMP.tgz a mano. Las sesiones de WhatsApp están en $BACKUP_DIR/wa-auth-$STAMP.tgz (si se creó)."
 exit 1
