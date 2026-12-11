@@ -71,21 +71,35 @@ backup_database() {
   local container
   container=$(find_pg_container)
   if [ -n "$container" ]; then
-    echo "[deploy] respaldo dentro del contenedor $container (usuario y base agora)..."
-    docker exec "$container" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U agora -d agora' > "$dump"
+    echo "[deploy] pg_dump del host no está; respaldo dentro del contenedor $container..."
+    if ! docker exec -i "$container" sh -c 'PGPASSWORD="${POSTGRES_PASSWORD:-}" pg_dump -U "${POSTGRES_USER:-agora}" -d "${POSTGRES_DB:-agora}" -Fc' > "$dump"; then
+      echo "[deploy] ERROR: pg_dump falló dentro del contenedor $container; no se despliega." >&2
+      rm -f "$dump"
+      return 1
+    fi
     if [ ! -s "$dump" ]; then
-      echo "[deploy] ERROR: el respaldo del contenedor salió vacío." >&2
+      echo "[deploy] ERROR: el respaldo del contenedor salió vacío (0 bytes); no se despliega." >&2
+      rm -f "$dump"
       return 1
     fi
     echo "[deploy] base respaldada desde $container en $dump"
     return
   fi
   if command -v pg_dump >/dev/null 2>&1 && [ -n "${DATABASE_URL:-}" ]; then
-    pg_dump "$DATABASE_URL" -Fc -f "$dump"
+    if ! pg_dump "$DATABASE_URL" -Fc -f "$dump"; then
+      echo "[deploy] ERROR: pg_dump falló en el host; no se despliega." >&2
+      rm -f "$dump"
+      return 1
+    fi
+    if [ ! -s "$dump" ]; then
+      echo "[deploy] ERROR: el respaldo del host salió vacío (0 bytes); no se despliega." >&2
+      rm -f "$dump"
+      return 1
+    fi
     echo "[deploy] base respaldada en $dump"
     return
   fi
-  if [ -d server/.data ]; then
+  if [ -z "${DATABASE_URL:-}" ] && [ -d server/.data ]; then
     tar czf "$BACKUP_DIR/pglite-$STAMP.tgz" -C server .data
     echo "[deploy] PGlite respaldado en $BACKUP_DIR/pglite-$STAMP.tgz"
     return
