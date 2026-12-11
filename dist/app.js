@@ -149,6 +149,8 @@
   // Modo: offline (file:// o servir.mjs, demo en localStorage) o en vivo contra la API.
   let M = null;
   let boot = await Api.detect();
+  // El cartel de login se arma antes de saber quién sos: sin el copy cargado muestra las claves crudas.
+  await window.AgoraI18n?.load();
   if (boot.mode === "login") boot = await loginFlow();
   const live = boot.mode === "live";
   if (live) {
