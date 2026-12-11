@@ -55,40 +55,34 @@ find_pg_container() {
   fi
   command -v docker >/dev/null 2>&1 || return 0
   docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null \
-    | awk 'tolower($2) ~ /postgres|pgvector/ {print $1; exit}'
+    | awk 'tolower($1) ~ /postgres|pgvector/ || tolower($2) ~ /postgres|pgvector/ {print $1; exit}'
 }
 
 # Respalda la base: pg_dump del host, o por el contenedor de Docker.
 backup_database() {
   local dump="$BACKUP_DIR/db-$STAMP.dump"
-  if command -v pg_dump >/dev/null 2>&1 && [ -n "${DATABASE_URL:-}" ]; then
-    pg_dump "$DATABASE_URL" -Fc -f "$dump"
-    echo "[deploy] base respaldada en $dump"
-    return
+  # Antes de respaldar: si queda menos de 1 GB libre, cortar para no llenar el disco.
+  local free_kb
+  free_kb=$(df -P "$BACKUP_DIR" 2>/dev/null | awk 'NR==2 {print $4}')
+  if [ -n "$free_kb" ] && [ "$free_kb" -lt 1048576 ]; then
+    echo "[deploy] ERROR: quedan menos de 1 GB libres en $BACKUP_DIR (disponible: $((free_kb / 1024)) MB). No se respalda para no llenar el disco." >&2
+    return 1
   fi
   local container
   container=$(find_pg_container)
   if [ -n "$container" ]; then
-    echo "[deploy] pg_dump del host no está; respaldo dentro del contenedor $container..."
-    if [ -n "${DATABASE_URL:-}" ]; then
-      local PGUSER PGPASSWORD PGDATABASE PGHOST PGPORT
-      IFS=$'\t' read -r PGUSER PGPASSWORD PGDATABASE PGHOST PGPORT <<< "$(node -e '
-        const u = new URL(process.env.DATABASE_URL);
-        console.log([decodeURIComponent(u.username || "postgres"), decodeURIComponent(u.password || ""),
-          decodeURIComponent(u.pathname.replace(/^\//, "")) || "postgres", u.hostname || "127.0.0.1",
-          u.port || "5432"].join("\t"));
-      ')"
-      docker exec -i -e PGPASSWORD="$PGPASSWORD" "$container" \
-        pg_dump -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE" -Fc > "$dump"
-    else
-      # Sin DATABASE_URL, se usan las variables del propio contenedor.
-      docker exec -i "$container" sh -c 'pg_dump -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" -Fc' > "$dump"
-    fi
+    echo "[deploy] respaldo dentro del contenedor $container (usuario y base agora)..."
+    docker exec "$container" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U agora -d agora' > "$dump"
     if [ ! -s "$dump" ]; then
       echo "[deploy] ERROR: el respaldo del contenedor salió vacío." >&2
       return 1
     fi
     echo "[deploy] base respaldada desde $container en $dump"
+    return
+  fi
+  if command -v pg_dump >/dev/null 2>&1 && [ -n "${DATABASE_URL:-}" ]; then
+    pg_dump "$DATABASE_URL" -Fc -f "$dump"
+    echo "[deploy] base respaldada en $dump"
     return
   fi
   if [ -d server/.data ]; then
@@ -136,10 +130,16 @@ if [ "$MODE" = "check" ]; then
 
   if [ -f server/.env ]; then ok "server/.env presente"; else warn "no hay server/.env; se usan las variables del entorno"; fi
   container=$(find_pg_container)
-  if command -v pg_dump >/dev/null 2>&1; then
+  free_kb=$(df -P "$APP_DIR" 2>/dev/null | awk 'NR==2 {print $4}')
+  if [ -n "$free_kb" ] && [ "$free_kb" -lt 1048576 ]; then
+    bad "quedan menos de 1 GB libres en $APP_DIR (disponible: $((free_kb / 1024)) MB): no entra el dump"
+  else
+    ok "espacio libre suficiente para el dump"
+  fi
+  if [ -n "$container" ]; then
+    ok "respaldo por Docker en el contenedor $container (usuario y base agora)"
+  elif command -v pg_dump >/dev/null 2>&1; then
     ok "pg_dump en el host: el respaldo sale directo"
-  elif [ -n "$container" ]; then
-    ok "sin pg_dump en el host; el respaldo sale por Docker en el contenedor $container"
   elif [ -d server/.data ]; then
     ok "base PGlite en server/.data; el respaldo es un tar"
   elif [ -n "${DATABASE_URL:-}" ]; then
