@@ -362,10 +362,13 @@
           return true;
         }).map(item => {
           const raw = String(item.text || "");
-          const asksCredential = raw.includes("⟦credencial⟧");
-          const visible = raw.replaceAll("⟦credencial⟧", "").trim();
+          const credMatch = raw.match(/⟦credencial⟧(\{[^}]*\})?/);
+          const asksCredential = !!credMatch;
+          const credMeta = credMatch && credMatch[1] ? (function(){try{return JSON.parse(credMatch[1]);}catch{return {};}})() : {};
+          const visible = raw.replace(/⟦credencial⟧(\{[^}]*\})?/, "").trim();
           const text = visible ? `<p>${esc(visible)}</p>${p.type === "agent" ? `<button type="button" class="msg-speak" data-act="speak" data-id="${esc(item.id)}" aria-label="Leer en voz alta">${icon("volume-2", 13)}</button>` : ""}` : "";
-          const credential = asksCredential ? `<form class="credential-card" autocomplete="off"><p>La clave se guarda en la bóveda de la empresa. No queda en el chat y el agente no la ve.</p><label>Proveedor<select name="kind"><option value="openai">OpenAI / Codex</option><option value="gemini">Gemini</option></select></label><label>Nombre<input name="name" value="OpenAI" maxlength="80"></label><label>Clave o token<input name="key" type="password" autocomplete="off" spellcheck="false"></label><div class="credential-actions"><button type="button" class="muted-btn" data-act="credential-browse">Abrir el navegador</button><button type="button" class="muted-btn" data-act="credential-save">Guardar</button></div><small class="credential-note">OpenAI no devuelve el token de la suscripción a Ágora. El navegador abre el sitio para que inicies sesión y copies el token al campo. Gemini pide una clave que empieza con AIza.</small></form>` : "";
+          const credBrowse = esc(credMeta.browseUrl || (credMeta.provider === "gemini" ? "https://aistudio.google.com/apikey" : "https://chatgpt.com/"));
+          const credential = asksCredential ? `<form class="credential-card" autocomplete="off" data-browse="${credBrowse}"><p>La clave se guarda en la bóveda de la empresa. No queda en el chat y el agente no la ve.</p><label>Proveedor<select name="kind"><option value="openai"${credMeta.provider==="openai"?" selected":""}>OpenAI / Codex</option><option value="gemini"${credMeta.provider==="gemini"?" selected":""}>Gemini</option></select></label><label>Nombre<input name="name" value="${esc(credMeta.provider === "gemini" ? "Gemini" : "OpenAI")}" maxlength="80"></label><label>Clave o token<input name="key" type="password" autocomplete="off" spellcheck="false"></label><div class="credential-actions"><button type="button" class="muted-btn" data-act="credential-browse">Abrir el navegador</button><button type="button" class="muted-btn" data-act="credential-save">Guardar</button></div><small class="credential-note">Abrí el sitio del proveedor, iniciá sesión y copiá el token al campo. La clave no vuelve sola al chat.</small></form>` : "";
           const attachment = item.attachment ? fileRow(item) : "";
           const piece = item.versionId && !shownVersions.has(item.versionId) ? (shownVersions.add(item.versionId), pieceLink(r.versions.find(v => v.id === item.versionId))) : "";
           return `<div class="msg-part" data-id="${esc(item.id)}">${text}${credential}${attachment}${piece}</div>`;
@@ -1277,9 +1280,9 @@
       case "attach":$("file-input").click();break;
       case "credential": M.post(state, roomId, "⟦credencial⟧"); renderChat(true); break;
       case "credential-browse": {
-        const kind = button.closest("form")?.kind?.value;
-        window.open(kind === "gemini" ? "https://aistudio.google.com/apikey" : "https://chatgpt.com/", "_blank", "noopener");
-        toast(kind === "gemini" ? "Creá la clave en AI Studio y pegala en el campo. Empieza con AIza." : "Iniciá sesión en ChatGPT. El token no vuelve solo: copialo al campo, no al chat.");
+        const url = button.closest("form")?.dataset?.browse || "https://chatgpt.com/";
+        window.open(url, "_blank", "noopener");
+        toast("Iniciá sesión en el sitio del proveedor y copiá el token al campo. No vuelve solo al chat.");
         break;
       }
       case "credential-save": {
