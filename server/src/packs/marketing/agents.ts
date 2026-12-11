@@ -59,7 +59,7 @@ export const marketingAgentTemplates: MarketingAgentTemplate[] = [
       "Cada día proponés ajustes concretos: qué pausar, qué escalar, qué variante probar y qué prompt de creatividad cambiar."
     ]),
     temperature: 0.2,
-    toolIds: tools("meta.list_campaigns", "meta.get_insights", "meta.create_campaign_draft", "meta.publish_campaign", "google_ads.report",
+    toolIds: tools("meta.list_campaigns", "meta.get_insights", "meta.create_campaign_draft", "meta.publish_campaign", "google_ads.report", "openai_ads.request", "openai_ads.send_conversion",
       "google_ads.create_campaign_draft", "google_ads.publish_campaign", "ga4.run_report", "marketing.ad_set_plan", "marketing.kpi_report", "marketing.ab_winner"),
     knowledge: [KNOWLEDGE.offers, KNOWLEDGE.personas, KNOWLEDGE.winners],
     methodology: {

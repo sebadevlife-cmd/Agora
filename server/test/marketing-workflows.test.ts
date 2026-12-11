@@ -40,8 +40,9 @@ afterAll(async () => {
 });
 
 describe("registro del pack Marketing", () => {
-  it("registra las 15 plantillas del Growth Squad con prompt, conocimiento, tools existentes y tipo de tarea", () => {
-    expect(MARKETING_TEMPLATE_KEYS).toHaveLength(15);
+  it("registra las 26 plantillas del Growth Squad con prompt, conocimiento, tools existentes y tipo de tarea", () => {
+    expect(MARKETING_TEMPLATE_KEYS).toHaveLength(26);
+    expect(new Set(MARKETING_TEMPLATE_KEYS).size).toBe(MARKETING_TEMPLATE_KEYS.length);
     const slots = new Set<string>();
     for (const key of MARKETING_TEMPLATE_KEYS) {
       const template = getAgentTemplate(key)!;
