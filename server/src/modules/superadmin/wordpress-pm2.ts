@@ -267,7 +267,9 @@ registerTool({
     const down = processes.filter((process) => process.status !== "online").length;
     return {
       data: { host: HOST, processes },
-      summary: `PM2 en ${HOST}: ${processes.length} proceso(s)${down ? `, ${down} sin estar online` : ", todos online"}.`
+      summary: processes.length
+        ? `PM2 en ${HOST}: ${processes.length} proceso(s)${down ? `, ${down} sin estar online` : ", todos online"}.`
+        : `PM2 en ${HOST} no tiene procesos con el usuario agentised.`
     };
   }
 });
