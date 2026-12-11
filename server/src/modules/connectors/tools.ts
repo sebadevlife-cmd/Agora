@@ -204,7 +204,7 @@ registerTool({
     const [row] = await ctx.db.query<CustomConnectorRow>(
       "SELECT * FROM app_connector WHERE org_id = $1 AND id = $2", [ctx.actor.orgId, input.connectorId]);
     if (!row) throw notFound("No encontramos ese conector.");
-    await ctx.db.query("UPDATE app_connector SET enabled = $2 WHERE org_id = $3 AND id = $4",
+    await ctx.db.query("UPDATE app_connector SET enabled = $1 WHERE org_id = $2 AND id = $3",
       [input.enabled, ctx.actor.orgId, input.connectorId]);
     return { data: { connectorId: row.id, enabled: input.enabled }, summary: input.enabled ? `Hacé el conector «${row.name}».` : `Deshabilité el conector «${row.name}».` };
   }
