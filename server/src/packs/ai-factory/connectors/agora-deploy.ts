@@ -9,6 +9,7 @@ export const AGORA_CODE_PATH = "/data/agora";
 export const AGORA_SERVICE = "agora.service";
 export const AGORA_HEALTH_URL = "http://127.0.0.1:4300/health";
 export const AGORA_BACKUP_ROOT = "/data/agora-backups";
+export const AGORA_WA_AUTH_DIR = "/data/agora/server/.data/wa-auth";
 export const AGORA_DEPLOY_SECRET = "ssh.agora_deploy";
 
 export interface SshOptions {
@@ -144,6 +145,16 @@ pg_dump "$DATABASE_URL" --format=custom --file="$BACKUP/db.dump" >/dev/null 2>&1
 [ -s "$BACKUP/db.dump" ] || { echo '::FAIL=backup_db_empty'; exit 14; }
 git archive "$START" | tar -x -C "$BACKUP/code" >/dev/null 2>&1 || { echo '::FAIL=backup_code'; exit 14; }
 [ -n "$(ls -A "$BACKUP/code")" ] || { echo '::FAIL=backup_code_empty'; exit 14; }
+# Sesiones de WhatsApp (Baileys): viven en disco, no en la base. Sin este tar, perder
+# la carpeta obliga a volver a vincular con QR/código. Si no hay sesiones, no hay tar.
+WA_AUTH="$CODE/server/.data/wa-auth"
+if [ -d "$WA_AUTH" ] && [ -n "$(ls -A "$WA_AUTH" 2>/dev/null)" ]; then
+  tar czf "$BACKUP/wa-auth.tgz" -C "$CODE/server/.data" wa-auth || { echo '::FAIL=backup_wa_auth'; exit 14; }
+  [ -s "$BACKUP/wa-auth.tgz" ] || { echo '::FAIL=backup_wa_auth_empty'; exit 14; }
+  echo '::WA_AUTH=ok'
+else
+  echo '::WA_AUTH=none'
+fi
 echo "$START" > "$BACKUP/commit.txt"
 echo "::BACKUP=$BACKUP"
 
