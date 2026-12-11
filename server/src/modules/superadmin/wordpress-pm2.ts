@@ -97,20 +97,31 @@ async function runWp(ctx: SshRunContext, args: string[]): Promise<{ exitCode: nu
   return result;
 }
 
-/** WP-CLI puede imprimir avisos antes del JSON: se toma desde el primer corchete. */
-function jsonRows(raw: string, what: string): Array<Record<string, unknown>> {
-  const start = raw.indexOf("[");
+/** WP-CLI y PM2 escriben avisos alrededor del JSON: se prueban los cortes hasta uno válido. */
+function jsonArrayFrom(raw: string): unknown[] | null {
+  const starts: number[] = [];
+  for (let at = raw.indexOf("["); at >= 0; at = raw.indexOf("[", at + 1)) starts.push(at);
   const end = raw.lastIndexOf("]");
-  if (start < 0 || end <= start) {
+  for (let i = starts.length - 1; i >= 0; i--) {
+    const start = starts[i]!;
+    const cuts = end > start ? [raw.slice(start, end + 1), raw.slice(start)] : [raw.slice(start)];
+    for (const cut of cuts) {
+      try {
+        const parsed = JSON.parse(cut);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // Siguiente corte.
+      }
+    }
+  }
+  return null;
+}
+
+function jsonRows(raw: string, what: string): Array<Record<string, unknown>> {
+  const parsed = jsonArrayFrom(raw);
+  if (!parsed) {
     throw badRequest("wp_failed", `WP-CLI no devolvió la lista de ${what} como JSON: ${raw.slice(0, 200).trim() || "sin salida"}.`);
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw.slice(start, end + 1));
-  } catch {
-    throw badRequest("wp_failed", `La lista de ${what} llegó truncada o mal formada.`);
-  }
-  if (!Array.isArray(parsed)) throw badRequest("wp_failed", `La lista de ${what} no es un arreglo.`);
   return parsed.filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object");
 }
 
@@ -138,11 +149,10 @@ registerTool({
   input: z.object({}),
   async handler(_input, ctx) {
     await requireSuperadminRoom(ctx);
-    const [core, pluginsRaw, themesRaw, muPlugins] = await Promise.all([
+    const [core, pluginsRaw, themesRaw] = await Promise.all([
       runWp(ctx, ["core", "version"]),
       runWp(ctx, ["plugin", "list", "--format=json"]),
-      runWp(ctx, ["theme", "list", "--format=json"]),
-      sshRun(ctx, { host: HOST, command: `ls -1 ${WP_PATH}/wp-content/mu-plugins` }).catch(() => ({ exitCode: 1, output: "" }))
+      runWp(ctx, ["theme", "list", "--format=json"])
     ]);
 
     const plugins = jsonRows(pluginsRaw.output, "plugins").map((row) => ({
@@ -157,8 +167,12 @@ registerTool({
       version: versionOf(row),
       ...updateOf(row)
     }));
-    const present = muPlugins.output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const missing = MU_PLUGINS.filter((file) => !present.includes(file));
+    // Los mu-plugins salen de WP-CLI: agentised no puede leer wp-content/mu-plugins, así que `ls` no sirve.
+    const mustUse = new Set(
+      plugins.filter((plugin) => plugin.status === "must-use").map((plugin) => `${plugin.name}.php`)
+    );
+    const present = MU_PLUGINS.filter((file) => mustUse.has(file));
+    const missing = MU_PLUGINS.filter((file) => !mustUse.has(file));
     const withUpdate = plugins.filter((plugin) => plugin.update === "available").length;
     const coreVersion = core.output.trim().split(/\r?\n/).filter(Boolean).pop() ?? "";
 
@@ -211,18 +225,10 @@ interface Pm2Process {
 }
 
 function pm2Processes(raw: string): Pm2Process[] {
-  const start = raw.indexOf("[");
-  const end = raw.lastIndexOf("]");
-  if (start < 0 || end <= start) {
+  const parsed = jsonArrayFrom(raw);
+  if (!parsed) {
     throw badRequest("pm2_failed", `PM2 no devolvió la lista de procesos: ${raw.slice(0, 200).trim() || "sin salida"}.`);
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw.slice(start, end + 1));
-  } catch {
-    throw badRequest("pm2_failed", "La lista de procesos de PM2 llegó truncada o mal formada.");
-  }
-  if (!Array.isArray(parsed)) throw badRequest("pm2_failed", "La lista de procesos de PM2 no es un arreglo.");
   const now = Date.now();
   return parsed.flatMap((entry) => {
     if (!entry || typeof entry !== "object") return [];
