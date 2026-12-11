@@ -10,6 +10,19 @@ Handoff del 2026-12-10, actualizado el 2026-12-11. `main` y `origin/main` están
 
 Esta copia de trabajo es un clon superficial (`git log` muestra sólo `b4b5553`). Para ver la historia completa, mirá el repo del equipo.
 
+## Cambios que estaban sólo en el servidor (2026-12-11)
+
+Cuatro archivos de `server/src` tenían cambios que nunca se commitearon y estaban vivos en producción. Cada deploy los pisaba y se volvían a aplicar a mano, así que lo que corría no era lo que había en el repo. Entraron en la rama `fix/cambios-solo-en-servidor`:
+
+- `always-on/tools.ts`: tool `admin.request_tool` (pedido de herramienta al Agente Maestro).
+- `superadmin/tools.ts`: tool `admin.room_dispatch` (publicar y crear tareas en otra sala, con aprobación humana).
+- `llm/gateway.ts`: filtro `stripDsml`, para cortar el bloque de marcado que algunos modelos dejan al final del texto.
+- `packs/marketing/tools.ts`: el error de contenido inválido ahora dice qué campo y por qué.
+
+El parche también sacaba `requireSuperadminRoom` de `admin.remote_exec`. **No se sacó**: esa es la única guarda que limita el comando SSH a la Consola Superadmin. Es write, sin aprobación por defecto, y la clave SSH está declarada en la tool. Si en el futuro se quiere usar fuera de la consola, primero hay que agregar un permiso y aprobación explícitos, y escribir por qué.
+
+Si un deploy vuelve a mostrar cambios locales en `server/src`, no son de esta sesión: revisá `git status` antes de pisarlos.
+
 ## Portada y app: no cruzarlas
 
 - `dist/index.html` es la **landing comercial** (castellano). `dist/en.html` es la misma landing en inglés. `dist/rooms-web/` guarda su CSS, su JS y la marca.

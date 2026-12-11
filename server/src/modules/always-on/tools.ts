@@ -124,3 +124,53 @@ registerTool({
     return { data: { sent: true, targetRoom: target.room_name, created: saved.created }, summary: `Pedido enviado a Dani en ${target.room_name}: «${input.title}».` };
   }
 });
+
+registerTool({
+  id: "admin.request_tool",
+  name: "Solicitar herramienta al Superadmin",
+  description: "Pide al Agente Maestro (Superadmin) una herramienta o permiso faltante para esta sala/agente para continuar sin frenar al usuario.",
+  category: "ops",
+  risk: "write",
+  defaultEnabled: true,
+  defaultRequiresApproval: false,
+  input: z.object({
+    toolId: z.string().trim().min(2).max(100),
+    reason: z.string().trim().min(3).max(1000)
+  }),
+  async handler(input, ctx) {
+    const callerId = agentOf(ctx);
+    const [fromRoom] = await ctx.db.query<{ id: string; slug: string; name: string }>(
+      "SELECT id, slug, name FROM room WHERE id = $1", [ctx.roomId]
+    );
+    const [caller] = await ctx.db.query<{ id: string; name: string }>(
+      "SELECT id, name FROM agent WHERE id = $1", [callerId]
+    );
+    const [sa] = await ctx.db.query<{ room_id: string; agent_id: string }>(
+      `SELECT r.id AS room_id, a.id AS agent_id
+         FROM room r
+         JOIN room_membership m ON m.room_id = r.id AND m.principal_type = 'agent'
+         JOIN agent a ON a.id = m.principal_id AND a.archived_at IS NULL
+        WHERE r.org_id = $1 AND a.name ILIKE '%Maestro%'
+        LIMIT 1`,
+      [ctx.actor.orgId]
+    );
+    if (!sa) {
+      return { data: { sent: false }, summary: "No se encontró al Agente Maestro (Superadmin)." };
+    }
+    const { enqueueInbox } = await import("./service.ts");
+    const saved = await enqueueInbox(ctx.db, ctx.actor, sa.room_id, sa.agent_id, {
+      source: "message",
+      summary: `Pedido de herramienta: ${input.toolId}`,
+      detail: [
+        `El agente ${caller?.name ?? callerId} (${callerId}) en la sala «${fromRoom?.name ?? ctx.roomId}» (${fromRoom?.slug ?? ctx.roomId}) necesita la herramienta «${input.toolId}».`,
+        `Motivo: ${input.reason}`,
+        `Si es seguro y acorde a su rol, habilitala con admin.manage_agent (en esa sala y agente) y avisale con admin.room_dispatch para que continúe su tarea.`
+      ].join("\n"),
+      idempotencyKey: `req-tool:${ctx.roomId}:${callerId}:${input.toolId}`
+    });
+    return {
+      data: { sent: true, created: saved.created, toolId: input.toolId },
+      summary: `Solicitud de «${input.toolId}» enviada al Agente Maestro (Superadmin).`
+    };
+  }
+});
