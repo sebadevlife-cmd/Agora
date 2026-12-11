@@ -244,14 +244,26 @@ export async function resolveUnblocked(db: Db): Promise<number> {
   return rows.length;
 }
 
-/** Avisos cuya tarea ya cambió por otro lado (una persona la destrabó, la revisó o la borró). */
+/**
+ * Avisos cuya causa ya cambió: la tarea se destrabó, la revisaron o la borraron, o el
+ * agente que estaba ocupado terminó (pedido de handoff sin entregar).
+ */
 export async function resolveStale(db: Db): Promise<number> {
   const rows = await db.query<AlertRow>(
     `SELECT a.* FROM alert a LEFT JOIN desk_task t ON t.id = a.task_id
-      WHERE a.status = 'open' AND a.task_id IS NOT NULL
-        AND (t.id IS NULL
-          OR (a.kind = 'review' AND t.status <> 'en revision')
-          OR (a.kind IN ('missing_means', 'stuck', 'denied') AND t.status <> 'bloqueado'))
+      WHERE a.status = 'open'
+        AND (
+          (a.task_id IS NOT NULL
+            AND (t.id IS NULL
+              OR (a.kind = 'review' AND t.status <> 'en revision')
+              OR (a.kind IN ('missing_means', 'stuck', 'denied') AND t.status <> 'bloqueado')))
+          OR (a.kind = 'stuck' AND a.dedupe_key LIKE 'handoff_busy:%'
+            AND NOT EXISTS (
+              SELECT 1 FROM job j
+               WHERE j.room_id = a.room_id AND j.agent_id = a.agent_id
+                 AND j.kind IN ('agent.reply', 'agent.task', 'agent.wake')
+                 AND j.status IN ('queued', 'running', 'waiting')))
+        )
       LIMIT 100`
   );
   if (rows.length) await db.tx(async (q) => { for (const row of rows) await closeAlert(q, row, "resolved"); });

@@ -119,7 +119,9 @@ describe("guardas de menciones y ráfagas", () => {
         await triggerOf(rt).pollOnce();
         await rt.queue.drain({ ignoreDelay: true });
       }
-      const agentMsgs = (await messagesOf(marketing)).filter((m) => m.author.type === "agent");
+      // Los rastros de un handoff descartado no son una vuelta de conversación.
+      const agentMsgs = (await messagesOf(marketing))
+        .filter((m) => m.author.type === "agent" && !m.text.includes("No le pasé el pedido a"));
       // humano + agente1 + agente2 (la segunda vuelta no se permite).
       expect(agentMsgs.length - agentMsgsBefore).toBeLessThanOrEqual(2);
     } finally {
