@@ -109,16 +109,16 @@ describe("wordpress.wp_info", () => {
       if (command.includes("core version")) return { stdout: "7.2\n" };
       if (command.includes("plugin list")) {
         return {
-          stdout: JSON.stringify([
+          stdout: "[PM2][WARN] ruido de consola antes del JSON\n" + JSON.stringify([
             { name: "akismet", status: "active", version: "5.3", update: "available", update_version: "5.4" },
-            { name: "litespeed-cache", status: "active", version: "6.1", update: "none", update_version: "" }
+            { name: "litespeed-cache", status: "active", version: "6.1", update: "none", update_version: "" },
+            { name: "ised-course-search-header", status: "must-use", version: "1.0.0", update: "none" }
           ]) + "\n"
         };
       }
       if (command.includes("theme list")) {
         return { stdout: JSON.stringify([{ name: "ised", status: "active", version: "1.0", update: "none" }]) + "\n" };
       }
-      if (command.includes("ls -1")) return { stdout: "index.php\nised-course-search-header.php\n" };
       return { stdout: "" };
     });
 
@@ -130,12 +130,13 @@ describe("wordpress.wp_info", () => {
       muPlugins: { expected: string[]; present: string[]; missing: string[] };
     };
 
-    expect(calls).toHaveLength(4);
-    expect(calls.every((command) => command.startsWith(WP_CLI) || command.startsWith("ls -1"))).toBe(true);
+    expect(calls).toHaveLength(3);
+    expect(calls.every((command) => command.startsWith(WP_CLI))).toBe(true);
     expect(data.core.version).toBe("7.2");
     expect(data.plugins[0]).toMatchObject({ name: "akismet", status: "active", update: "available", updateVersion: "5.4" });
     expect(data.plugins[1]).toMatchObject({ name: "litespeed-cache", update: "none", updateVersion: null });
     expect(data.themes).toHaveLength(1);
+    expect(data.muPlugins.present).toEqual(["ised-course-search-header.php"]);
     expect(data.muPlugins.missing).toEqual(["ised-openai-ads-privacy.php"]);
     expect(result.summary).toContain("1 con actualización");
   });
@@ -218,6 +219,14 @@ describe("PM2", () => {
     expect(data.processes).toHaveLength(1);
     expect(data.processes[0]).toMatchObject({ name: "ruleta", status: "online", restarts: 3, memoryMb: 100 });
     expect(Number(data.processes[0]!.uptimeSeconds)).toBeGreaterThan(3_500);
+  });
+
+  it("tolera avisos de PM2 antes del JSON", async () => {
+    respond(() => ({ stdout: "[PM2] Spawning PM2 daemon with pm2_home=/home/agentised/.pm2\n" + jlist }));
+    const result = await tool("pm2.status").handler({}, context());
+    const data = result.data as { processes: Array<Record<string, unknown>> };
+    expect(data.processes).toHaveLength(1);
+    expect(data.processes[0]).toMatchObject({ name: "ruleta" });
   });
 
   it("no reinicia un proceso que no existe", async () => {
