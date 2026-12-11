@@ -49,7 +49,7 @@
   }
 
   function formActions(label, icon = '') {
-    return `<p class="ag-error" role="alert" hidden></p><div class="ag-actions"><button type="button" class="ag-quiet" data-action="close">Cancelar</button><button type="submit" class="ag-primary">${icon}${escape(label)}</button></div>`;
+    return `<p class="ag-error" role="alert" hidden></p><div class="ag-actions"><button type="button" class="ag-quiet" data-action="close">${escape(tt('dialog.cancel'))}</button><button type="submit" class="ag-primary">${icon}${escape(label)}</button></div>`;
   }
 
   function createPanel(ctx) {
@@ -115,10 +115,10 @@
 
   function loginPanel() {
     const quick = demoUsers.map(([email, name, detail]) => `<button type="button" class="ag-result" data-login="${escape(email)}"><span class="ag-result-icon">${escape(name.charAt(0))}</span><span><strong>${escape(name)}</strong><small>${escape(detail)}</small></span></button>`).join('');
-    return `<form data-form="login" class="ag-form">${field('email', 'Correo', '', { required: true, focus: true, max: 320, placeholder: 'nombre@empresa.com' })}
-      <label class="ag-field" for="ag-password"><span>Contraseña</span><input type="password" id="ag-password" name="password" autocomplete="current-password" maxlength="200" placeholder="Vacía para el acceso de desarrollo"></label>
-      ${formActions('Entrar')}
-      <section class="ag-section"><h3>Acceso rápido de desarrollo</h3><div class="ag-results">${quick}</div></section></form>`;
+    return `<form data-form="login" class="ag-form">${field('email', tt('dialog.email'), '', { required: true, focus: true, max: 320, placeholder: tt('dialog.login.emailHint') })}
+      <label class="ag-field" for="ag-password"><span>${escape(tt('dialog.login.password'))}</span><input type="password" id="ag-password" name="password" autocomplete="current-password" maxlength="200" placeholder="${escape(tt('dialog.login.passwordHint'))}"></label>
+      ${formActions(tt('dialog.enter'))}
+      <section class="ag-section"><h3>${escape(tt('dialog.login.devAccess'))}</h3><div class="ag-results">${quick}</div></section></form>`;
   }
 
   function accountPanel(ctx) {
