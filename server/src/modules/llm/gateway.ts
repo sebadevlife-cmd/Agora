@@ -545,6 +545,11 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
     }
     if (!lastError && (budget.block || budget.hard)) throw new LlmError("budget");
     if (pilot) throw lastError ?? new LlmError("unavailable", "No hay una conexión disponible para SubQ o Gemini AI Studio.");
+    // Si había conexiones y todas fallaron por algo pasajero, la cola reintenta con retry-after.
+    // Contestar con pybot o rules taparía el 429 y el trabajo quedaría cerrado sin el modelo pedido.
+    if (lastError && unique.some((candidate) => candidate.type === "conn") &&
+        (lastError.kind === "rate_limit" || lastError.kind === "unavailable" || lastError.kind === "timeout") &&
+        lastError.retryAfterMs !== undefined) throw lastError;
     if (canAskPybot) warmPybot();
     const pybotText = canAskPybot ? await pybotTask : null;
     if (canAskPybot && !pybotText) runtime.log.warn({ detail: lastError?.detail?.slice(0, 180) }, "Pybot no contestó después de la cascada.");
