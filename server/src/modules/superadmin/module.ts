@@ -2,6 +2,7 @@ import { defineModule } from "../../lib/module.ts";
 import { CORE_TOOL_IDS, registerAgentTemplate } from "../agents/config.ts";
 import { registerSuperadminRoutes } from "./routes.ts";
 import "./tools.ts";
+import "./wordpress-pm2.ts";
 
 registerAgentTemplate({
   key: "superadmin.master",
@@ -31,6 +32,10 @@ registerAgentTemplate({
     "admin.remote_exec",
     "wp.read",
     "wp.update",
+    "wordpress.wp_info",
+    "wordpress.wp_cli",
+    "pm2.status",
+    "pm2.restart",
     "openai_ads.request",
     "openai_ads.send_conversion",
     "desk.find_tasks",
