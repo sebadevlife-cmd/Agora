@@ -318,6 +318,84 @@
   function driveRow(file) {
     return `<button class="file-row" data-act="open-drive" data-id="${esc(file.id)}"><span class="file-icon">${icon(file.mime.startsWith("image/")?"image":"paperclip",17)}</span><span class="file-info"><strong>${esc(file.name)}</strong><small>${kb(file.size)} · ${esc(M.people[file.uploadedBy.id].name)}${file.folder?" · "+esc(file.folder):""}</small></span><span class="end">${icon("arrow-up-right",14)}</span></button>`;
   }
+  function blockSpanEnd(text, start) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (esc) { esc = false; continue; }
+      if (ch === "\\") { esc = true; continue; }
+      if (ch === '"') { inStr = !inStr; continue; }
+      if (inStr) continue;
+      if (ch === "{") depth++;
+      else if (ch === "}") { depth--; if (depth === 0) return i; }
+    }
+    return -1;
+  }
+  function messageBlocks(raw) {
+    const re = /⟦(credencial|card|suggestions|secret)⟧/g;
+    const spans = [];
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const start = m.index;
+      const after = raw.slice(start + m[0].length);
+      let end = start + m[0].length;
+      const brace = after.indexOf("{");
+      if (brace !== -1) {
+        const bEnd = blockSpanEnd(after, brace);
+        if (bEnd !== -1) end = start + m[0].length + brace + (bEnd - brace + 1);
+      }
+      spans.push({ start, end, type: m[1] });
+    }
+    let clean = raw;
+    for (let i = spans.length - 1; i >= 0; i--) clean = clean.slice(0, spans[i].start) + clean.slice(spans[i].end);
+    const blocks = spans.map(span => {
+      const payload = raw.slice(span.start + "⟦" + span.type + "⟧".length, span.end);
+      let json = null;
+      if (payload.trim().startsWith("{")) { try { json = JSON.parse(payload); } catch {} }
+      return { type: span.type, json };
+    });
+    return { text: clean.trim(), blocks };
+  }
+  function credentialHtml(meta) {
+    const credBrowse = esc(meta.browseUrl || (meta.provider === "gemini" ? "https://aistudio.google.com/apikey" : "https://chatgpt.com/"));
+    return `<form class="credential-card" autocomplete="off" data-browse="${credBrowse}"><p>La clave se guarda en la bóveda de la empresa. No queda en el chat y el agente no la ve.</p><label>Proveedor<select name="kind"><option value="openai"${meta.provider==="openai"?" selected":""}>OpenAI / Codex</option><option value="gemini"${meta.provider==="gemini"?" selected":""}>Gemini</option></select></label><label>Nombre<input name="name" value="${esc(meta.provider === "gemini" ? "Gemini" : "OpenAI")}" maxlength="80"></label><label>Clave o token<input name="key" type="password" autocomplete="off" spellcheck="false"></label><div class="credential-actions"><button type="button" class="muted-btn" data-act="credential-browse">Abrir el navegador</button><button type="button" class="muted-btn" data-act="credential-save">Guardar</button></div><small class="credential-note">Abrí el sitio del proveedor, iniciá sesión y copiá el token al campo. La clave no vuelve sola al chat.</small></form>`;
+  }
+  function cardHtml(json) {
+    let html = `<div class="ui-block ui-card">`;
+    if (json && json.title) html += `<h4>${esc(json.title)}</h4>`;
+    if (json && json.text) html += `<p>${esc(json.text)}</p>`;
+    if (json && Array.isArray(json.buttons) && json.buttons.length) {
+      html += `<div class="ui-block-buttons">`;
+      for (const b of json.buttons) {
+        if (b.kind === "link" && b.url) html += `<button type="button" class="muted-btn" data-act="ui-link" data-url="${esc(b.url)}">${esc(b.label)}</button>`;
+        else html += `<button type="button" class="muted-btn" data-act="ui-action" data-id="${esc(b.id)}" data-label="${esc(b.label)}">${esc(b.label)}</button>`;
+      }
+      html += `</div>`;
+    }
+    html += `</div>`;
+    return html;
+  }
+  function suggestionsHtml(json) {
+    const options = json && Array.isArray(json.options) ? json.options : [];
+    return `<div class="ui-block ui-suggestions">${options.map(o => `<button type="button" class="suggestion-chip" data-act="ui-suggestion" data-text="${esc(o)}">${esc(o)}</button>`).join("")}</div>`;
+  }
+  function secretHtml(json) {
+    const name = json && json.name ? json.name : "";
+    let html = `<form class="ui-block ui-secret" autocomplete="off">`;
+    if (json && json.label) html += `<p>${esc(json.label)}</p>`;
+    if (json && json.hint) html += `<small class="credential-note">${esc(json.hint)}</small>`;
+    html += `<label>Valor<input name="value" type="text" placeholder="Valor del secreto ${esc(name)}"></label><div class="credential-actions"><button type="button" class="muted-btn" data-act="secret-save" data-name="${esc(name)}">Guardar</button></div></form>`;
+    return html;
+  }
+  function renderBlockHtml(block) {
+    if (block.type === "credential") return credentialHtml(block.json || {});
+    if (block.type === "card") return cardHtml(block.json || {});
+    if (block.type === "suggestions") return suggestionsHtml(block.json || {});
+    if (block.type === "secret") return secretHtml(block.json || {});
+    return "";
+  }
   function renderChat(scroll=false) {
     const r=current(), board=$("messages"), previous=board.scrollTop;
     $("composer-region").hidden=tab==="files";
@@ -362,16 +440,13 @@
           return true;
         }).map(item => {
           const raw = String(item.text || "");
-          const credMatch = raw.match(/⟦credencial⟧(\{[^}]*\})?/);
-          const asksCredential = !!credMatch;
-          const credMeta = credMatch && credMatch[1] ? (function(){try{return JSON.parse(credMatch[1]);}catch{return {};}})() : {};
-          const visible = raw.replace(/⟦credencial⟧(\{[^}]*\})?/, "").trim();
+          const blockInfo = messageBlocks(raw);
+          const visible = blockInfo.text.trim();
           const text = visible ? `<p>${esc(visible)}</p>${p.type === "agent" ? `<button type="button" class="msg-speak" data-act="speak" data-id="${esc(item.id)}" aria-label="Leer en voz alta">${icon("volume-2", 13)}</button>` : ""}` : "";
-          const credBrowse = esc(credMeta.browseUrl || (credMeta.provider === "gemini" ? "https://aistudio.google.com/apikey" : "https://chatgpt.com/"));
-          const credential = asksCredential ? `<form class="credential-card" autocomplete="off" data-browse="${credBrowse}"><p>La clave se guarda en la bóveda de la empresa. No queda en el chat y el agente no la ve.</p><label>Proveedor<select name="kind"><option value="openai"${credMeta.provider==="openai"?" selected":""}>OpenAI / Codex</option><option value="gemini"${credMeta.provider==="gemini"?" selected":""}>Gemini</option></select></label><label>Nombre<input name="name" value="${esc(credMeta.provider === "gemini" ? "Gemini" : "OpenAI")}" maxlength="80"></label><label>Clave o token<input name="key" type="password" autocomplete="off" spellcheck="false"></label><div class="credential-actions"><button type="button" class="muted-btn" data-act="credential-browse">Abrir el navegador</button><button type="button" class="muted-btn" data-act="credential-save">Guardar</button></div><small class="credential-note">Abrí el sitio del proveedor, iniciá sesión y copiá el token al campo. La clave no vuelve sola al chat.</small></form>` : "";
+          const blocksHtml = blockInfo.blocks.map(renderBlockHtml).join("");
           const attachment = item.attachment ? fileRow(item) : "";
           const piece = item.versionId && !shownVersions.has(item.versionId) ? (shownVersions.add(item.versionId), pieceLink(r.versions.find(v => v.id === item.versionId))) : "";
-          return `<div class="msg-part" data-id="${esc(item.id)}">${text}${credential}${attachment}${piece}</div>`;
+          return `<div class="msg-part" data-id="${esc(item.id)}">${text}${blocksHtml}${attachment}${piece}</div>`;
         }).join("");
         return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}${m.inferenceModel?`<span class="role-badge">${esc(m.inferenceModel)}</span>`:""}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;
       }).join("") || `<div class="empty-area"><h3>${esc(t("chat.emptyTitle"))}</h3><p>${esc(t("chat.emptyBody"))}</p></div>`;
@@ -1305,6 +1380,10 @@
         }).catch((error) => toast(error.message || "No se pudo guardar."));
         break;
       }
+      case "ui-link":window.open(button.dataset.url,"_blank","noopener");break;
+      case "ui-action":{const bid=button.dataset.id||"";if(bid.startsWith("approve:")){const aid=bid.slice(8);Api.api.post(`/rooms/${roomId}/approvals/${aid}/approve`,{}).then(()=>renderChat(true)).catch((e)=>toast(e.message||"No se pudo aprobar."));}else if(bid.startsWith("reject:")){const aid=bid.slice(7);Api.api.post(`/rooms/${roomId}/approvals/${aid}/reject`,{}).then(()=>renderChat(true)).catch((e)=>toast(e.message||"No se pudo rechazar."));}else{toast("Acción no disponible.");}break;}
+      case "ui-suggestion":{const input=$("input");input.value=button.dataset.text;input.focus();break;}
+      case "secret-save":{const form=button.closest("form");const name=button.dataset.name;const value=form?form.querySelector("input")?.value.trim():"";if(!value){toast("El valor está vacío.");break;}Promise.resolve().then(async()=>{await Api.api.put("/secrets/"+encodeURIComponent(name),{value});toast("Secreto guardado.");}).catch((e)=>toast(e.message||"No se pudo guardar."));break;}
       case "dictate":dictate();break;
       case "speak-toggle":
         speakAloud=!speakAloud;
