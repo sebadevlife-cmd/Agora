@@ -7,6 +7,7 @@ import { z } from "zod";
 import { serverRoot } from "../../lib/config.ts";
 import { badRequest, forbidden } from "../../lib/errors.ts";
 import { listTools, registerTool } from "../tools/registry.ts";
+import { readOnHost, SSH_HOST_IDS } from "./ssh-hosts.ts";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = resolve(serverRoot, "..");
@@ -324,6 +325,27 @@ registerTool({
     const data = await res.json().catch(() => null);
     if (!res.ok) throw badRequest("wp_api_error", `WordPress devolvió ${res.status}: ${JSON.stringify(data).slice(0, 200)}`);
     return { data, summary: `WordPress ${input.target} actualizado en ${wp.url}.` };
+  }
+});
+
+registerTool({
+  id: "ssh.ised_read",
+  name: "SSH: lectura en hosts registrados",
+  description: `Ejecuta una lectura simple en un host del registro (${SSH_HOST_IDS.join(", ")}). El host, el usuario y la clave salen del registro: el input no los elige, no se prueban claves y la huella se verifica con StrictHostKeyChecking=yes. Sin encadenar ni redirigir.`,
+  category: "superadmin",
+  risk: "read",
+  secrets: ["ssh.ised_agent", "ssh.agora_read"],
+  input: z.object({
+    host: z.string().trim().min(1).max(40),
+    command: z.string().trim().min(2).max(600)
+  }),
+  async handler(input, ctx) {
+    await requireSuperadminRoom(ctx);
+    const result = await readOnHost(ctx, input);
+    return {
+      data: result,
+      summary: `${result.host} (${result.user}@${result.address}): código ${result.exitCode}. ${result.output.slice(0, 300).trim()}`
+    };
   }
 });
 

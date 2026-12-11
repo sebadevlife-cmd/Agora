@@ -26,6 +26,7 @@ registerAgentTemplate({
     "admin.checkout_read",
     "admin.checkout_write",
     "admin.checkout_git",
+    "ssh.ised_read",
     "admin.remote_read",
     "admin.remote_exec",
     "wp.read",
