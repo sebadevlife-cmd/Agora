@@ -1,6 +1,6 @@
 # Continuar Ágora
 
-Handoff del 2026-12-10. `main` y `origin/main` están en `b4b5553`, con el árbol limpio. Se trabaja sobre `main`; los últimos cinco commits son de superadmin:
+Handoff del 2026-12-10, actualizado el 2026-12-11. `main` y `origin/main` están en `6644ddb`, con el árbol limpio. Se trabaja sobre `main`; los cinco commits de superadmin del handoff original son:
 
 - `5a50544` fix(superadmin,agents): drop non-existent room_id on vault_secret y avisos amables en el chat
 - `e0ed560` feat(superadmin): `admin.self_grant_tools` y `desk.find_tasks` / `update_task`
@@ -9,6 +9,25 @@ Handoff del 2026-12-10. `main` y `origin/main` están en `b4b5553`, con el árbo
 - `b4b5553` fix(superadmin): los errores SSH remotos salen como `badRequest` para que el agente se recupere
 
 Esta copia de trabajo es un clon superficial (`git log` muestra sólo `b4b5553`). Para ver la historia completa, mirá el repo del equipo.
+
+## Cierre del 2026-12-11: PRs mergeados en `main`
+
+Entraron con merge commit, cada uno en su rama, rebasado sobre `main` antes del merge (merge de `main` en la rama, sin force-push). Antes de cada merge: `npm ci`, `npm run typecheck` y `npm test` en `server/`. La suite cerró en 366/366 (365 + la prueba nueva de SSE) y el typecheck en cero.
+
+- `28690c1` PR #28 `fix/suite-verde`: el gateway reintenta cuando toda la cadena falla con 429 y `retry-after`, y seis pruebas viejas quedan al día.
+- `f5d616a` PR #29 `fix/deploy-seguro`: `deploy.sh` respalda la base, migra siempre, espera `/health` y hace rollback; se borra `deploy-hook.py`.
+- `10b9dc5` PR #30 `fix/avisos-evidencia`: la Evidencia y el Detalle del aviso van en líneas aparte.
+- `74d0530` PR #31 `test/sse-dos-sesiones`: prueba de dos sesiones de la misma sala con el mismo evento.
+- `6644ddb` PR #32 `fix/etiquetas-sala`: el menú de la sala dice Reunión y Archivos, como la pestaña del chat. Soul queda igual porque la app lo nombra así en toda la interfaz.
+
+No se desplegó nada: `/data/agora` sigue como estaba y `ops.deploy` no se corrió.
+
+### Lo que queda pendiente
+
+1. Desplegar por SSH con `deploy.sh` y retirar el servicio `agora-deploy-hook` (ver más abajo). Hasta entonces, la app en el servidor sigue con las etiquetas viejas: el catálogo se actualiza al arrancar (`ON CONFLICT ... DO UPDATE`), no hace falta migración.
+2. Mirar en Avisos un aviso real del vigilante, ya desplegado, y confirmar que el motivo cita el bloqueo y la evidencia, y que no se repite en cada pulso. No se pudo ver desde acá.
+3. El turno que cierra vacío: falta la consulta a la base de producción que está más abajo.
+4. La portada (`dist/index.html`) todavía llama Soul, Meet y Drive a las tres secciones. Es copy de producto; no se tocó.
 
 ## Qué se sumó desde el handoff del 2026-11-30
 
