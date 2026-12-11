@@ -30,6 +30,8 @@ registerAgentTemplate({
     "admin.remote_exec",
     "wp.read",
     "wp.update",
+    "openai_ads.request",
+    "openai_ads.send_conversion",
     "desk.find_tasks",
     "desk.update_task",
     "local.read_tree",

@@ -39,9 +39,10 @@ async function formaRevisionId() {
 describe("membresía y aislamiento entre organizaciones", () => {
   it("cada persona ve sólo las salas donde participa", async () => {
     const rooms = (await seba.get("/rooms")).json().rooms;
-    expect(rooms.map((r: { slug: string }) => r.slug)).toEqual([
-      "marketing", "producto", "finanzas", "tecnologia", "marca", "web", "forma"
-    ]);
+    const slugs = rooms.map((r: { slug: string }) => r.slug);
+    // Primero los departamentos; después, las demás por uso (Seba tiene un mensaje de muestra en Forma).
+    expect(slugs.slice(0, 4)).toEqual(["marketing", "producto", "finanzas", "tecnologia"]);
+    expect([...slugs].sort()).toEqual(["finanzas", "forma", "marca", "marketing", "producto", "tecnologia", "web"]);
     expect(rooms.every((r: { myRole: string }) => r.myRole === "owner")).toBe(true);
     expect((await vale.get("/rooms")).json().rooms).toEqual([]);
     expect((await ana.get("/rooms")).json().rooms.map((r: { slug: string }) => r.slug)).toEqual(["operaciones"]);
