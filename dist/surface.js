@@ -60,11 +60,11 @@
       <button type="button" class="rm-toggle" data-act="room-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="room-menu-pop">${icon('menu', 15)}<span>Sala</span></button>
       <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(tx(label))}</strong><small>${esc(tx(detail))}</small></span></button>`).join('')}</div>${hintMarkup(tx('nav.tools'), [
         ['Soul', 'El criterio de esta sala. Lo leen las personas y los agentes antes de trabajar'],
-        ['Meet', 'La reunión permanente. En escritorio queda en la columna del chat y la mesa sigue a la derecha'],
+        ['Reunión', 'La reunión permanente. En escritorio queda en la columna del chat y la mesa sigue a la derecha'],
         ['Workflows', 'Secuencias de tareas. Si un paso publica o manda algo afuera, espera un sí'],
         ['Tools', 'Qué puede usar un agente en esta sala, y con qué riesgo'],
         ['Agents', 'El prompt y el conocimiento de cada agente. Ahí se ajusta cómo trabaja'],
-        ['Drive', 'Los archivos de la sala. No es el archivo de la empresa entera'],
+        ['Archivos', 'Los archivos de la sala. No es el archivo de la empresa entera'],
         ['Proyecto', 'Tareas, acuerdos y el entregable. Abrilo cuando la sala es un proyecto']
       ])}`;
     nav.addEventListener('click', (event) => {
