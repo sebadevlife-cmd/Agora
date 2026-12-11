@@ -77,6 +77,26 @@ describe("SSE de sala", () => {
     }
   });
 
+  it("dos sesiones de la misma sala reciben el mismo evento en vivo", async () => {
+    const first = await openSse(baseUrl, `/rooms/${forma}/events`, sebaCookie);
+    const second = await openSse(baseUrl, `/rooms/${forma}/events`, sebaCookie);
+    try {
+      expect((await first.next()).event).toBe("snapshot");
+      expect((await second.next()).event).toBe("snapshot");
+      const posted = (await say(forma, "¿Llega a las dos sesiones?")).json().message;
+      const a = await first.next();
+      const b = await second.next();
+      expect(a.event).toBe("message.created");
+      expect(b.event).toBe("message.created");
+      expect(a.id).toBe(b.id);
+      expect(a.data.payload.message.id).toBe(posted.id);
+      expect(b.data.payload.message.id).toBe(posted.id);
+    } finally {
+      first.close();
+      second.close();
+    }
+  });
+
   it("con el cursor podado manda una instantánea y continúa desde ella", async () => {
     const old = (await seba.get(`/rooms/${forma}/snapshot`)).json().snapshot.cursor as string;
     await say(forma, "Antes de la poda");
