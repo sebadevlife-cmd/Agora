@@ -94,7 +94,8 @@
     "workflow.run_started", "workflow.step_updated", "workflow.run_finished", "tool.approval_requested",
     "tool.approval_decided", "alert.raised", "alert.resolved",
     "room.pulse",
-    "desk.updated"
+    "desk.updated",
+    "aws.run_updated", "aws.grant_updated"
   ];
 
   /**

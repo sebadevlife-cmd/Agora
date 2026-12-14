@@ -12,6 +12,7 @@
     ['drive', 'nav.drive', 'hard-drive', 'nav.drive.detail'],
     ['whatsapp', 'nav.whatsapp', 'messages-square', 'nav.whatsapp.detail'],
     ['ghl', 'GHL', 'users', 'Contactos comerciales'],
+    ['aws', 'AWS', 'cloud', 'Devoluciones sobre simulaciones'],
     ['workspace', 'nav.project', 'folder', 'nav.project.detail']
   ];
   const tx = (key) => window.AgoraI18n?.text(key) || key;
@@ -1353,7 +1354,71 @@
       if (alive()) await load();
     };
   }
-  const renderers = { workspace: renderWorkspace, soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive, whatsapp: renderWhatsapp, ghl: renderGhl };
+  async function renderAws(body, alive) {
+    if (!ctx.live) { body.innerHTML = notice('AWS', offlineText, 'cloud'); return; }
+    const r = room();
+    const base = '/rooms/' + r.id + '/aws';
+    const [view, agentsResponse, approvalsResponse] = await Promise.all([
+      ctx.api.api.get(base),
+      ctx.api.api.get('/rooms/' + r.id + '/agents').catch(() => ({ agents: [] })),
+      ctx.api.api.get('/rooms/' + r.id + '/approvals?status=pending').catch(() => ({ approvals: [] }))
+    ]);
+    if (!alive()) return;
+    const labels = { s3: 'S3', opensearch: 'OpenSearch', bedrock: 'Bedrock', apigw: 'API Gateway', lambda: 'Lambda', sagemaker: 'SageMaker', dynamodb: 'DynamoDB' };
+    const services = Object.keys(labels);
+    const current = view.connections.find(connection => connection.grant);
+    const agents = agentsResponse.agents || [];
+    const approvals = approvalsResponse.approvals || [];
+    const runLabels = { queued: 'En cola', running: 'En curso', succeeded: 'Completada', partial: 'Completada con un aviso', failed: 'Falló' };
+    const runBlock = run => {
+      const result = run.result || {};
+      const steps = (run.steps || []).map(step => `<li>${esc(labels[step.service] || step.service)} · ${esc(step.status === 'ok' ? 'listo' : 'error')} · ${esc(step.summary)}</li>`).join('');
+      const score = result.score === undefined ? '' : `<p>Puntaje ${result.score === null ? 'sin puntaje' : esc(Number(result.score).toFixed(2))} · Registro ${esc(String(result.record?.status || 'sin registro'))} · Referencias ${esc(String((result.normalized?.references || []).length))}</p>`;
+      return `<article class="sf-run"><header><strong>${esc(runLabels[run.status] || run.status)}</strong> <small>${esc(fmtDate(run.createdAt))} · ${esc(run.correlationId.slice(0, 12))}</small></header>
+        <details><summary>Pasos y trazabilidad</summary><ul>${steps}</ul></details>
+        ${result.draft?.text ? `<p>${esc(result.draft.text)}</p>` : ''}
+        ${score}
+        ${result.warnings?.length ? `<p role="alert">${esc(result.warnings.join(' '))}</p>` : ''}
+        ${run.error ? `<p role="alert">${esc(run.error.message)}</p>` : ''}</article>`;
+    };
+    let auditMarkup = '';
+    const last = view.runs.find(run => run.status === 'succeeded' || run.status === 'partial' || run.status === 'failed');
+    if (last) {
+      const detail = await ctx.api.api.get(`/rooms/${r.id}/aws/runs/${last.id}`).catch(() => null);
+      if (!alive()) return;
+      const entries = detail?.audit || [];
+      if (entries.length) {
+        auditMarkup = `<section class="sf-section"><h3>Trazabilidad de la última corrida</h3><ul>${entries.map(entry => `<li>${esc(entry.service)} · ${esc(entry.operation)} · ${esc(entry.status === 'ok' ? 'listo' : 'error')} · ${esc(String(entry.latencyMs))} ms</li>`).join('')}</ul><small>Correlación ${esc(last.correlationId)}</small></section>`;
+      }
+    }
+    body.innerHTML = `<section class="sf-section"><h3>Devolución sobre una simulación clínica</h3>
+      <p>El agente lee el escenario de S3, busca la rúbrica en OpenSearch, redacta con Bedrock, normaliza por API Gateway y Lambda, puntúa con SageMaker y guarda el resultado en DynamoDB. Datos sintéticos y credenciales temporales del rol de Ágora.</p>
+      ${current ? `<p>Cuenta ${esc(current.name)} · ${esc(current.region)} · ${current.enabled ? 'habilitada' : 'deshabilitada'}${current.grant ? ' · servicios asignados: ' + esc(current.grant.services.map(id => labels[id] || id).join(', ')) : ''}</p>` : '<p>Esta sala todavía no tiene una cuenta de AWS asignada.</p>'}
+      ${current && canEditRoom() ? `<button class="sf-btn sf-primary" type="button" data-sf="aws-run" data-connection="${esc(current.id)}"${current.enabled ? '' : ' disabled'}>Preparar devolución de simulación</button>` : ''}
+      ${ctx.M.me?.orgRole === 'admin' ? '<p><small>El alta, las políticas IAM y la prueba de conexión están en Administración → AWS.</small></p>' : ''}
+    </section>
+    ${approvals.length ? `<section class="sf-section"><h3>Aprobaciones pendientes</h3>${approvals.map(approval => `<article><strong>${esc(approval.toolName)}</strong><p>Pide ${esc(approval.toolId)} · ${esc(approval.risk || 'external')}</p><button class="sf-btn" type="button" data-sf="ap-approve" data-id="${esc(approval.id)}">Aprobar</button> <button class="sf-btn sf-danger" type="button" data-sf="ap-reject" data-id="${esc(approval.id)}">Rechazar</button></article>`).join('')}</section>` : ''}
+    ${r.myRole === 'owner' ? `<section class="sf-section"><h3>Capacidades de la sala</h3>
+      <form data-aws="grant"><label>Conexión<select name="connectionId">${view.connections.map(connection => `<option value="${esc(connection.id)}"${connection.id === current?.id ? ' selected' : ''}>${esc(connection.name)} (${esc(connection.region)})</option>`).join('')}</select></label>
+      <div>${services.map(id => `<label><input type="checkbox" name="svc-${id}"${current?.grant?.services?.includes(id) ? ' checked' : ''}> ${esc(labels[id])}</label>`).join('')}</div>
+      <div>${agents.map(agent => `<label><input type="checkbox" name="agent-${esc(agent.id)}"${current?.grant?.agentIds?.includes(agent.id) ? ' checked' : ''}> ${esc(agent.name)}</label>`).join('')}</div>
+      <small>Sin agentes marcados, cualquier agente de la sala puede usar el conector. Los servicios tienen que estar habilitados en la conexión.</small>
+      <button class="sf-btn sf-primary" type="submit">Guardar capacidades</button></form></section>` : ''}
+    <section class="sf-section"><h3>Corridas</h3>${view.runs.length ? view.runs.map(runBlock).join('') : '<p>Todavía no hay corridas en esta sala.</p>'}</section>
+    ${auditMarkup}`;
+    const grant = body.querySelector('form[data-aws="grant"]');
+    if (grant) grant.onsubmit = async event => {
+      event.preventDefault();
+      event.stopPropagation();
+      const data = new FormData(grant);
+      const connectionId = String(data.get('connectionId') || '');
+      const granted = services.filter(id => data.get('svc-' + id));
+      const agentIds = agents.map(agent => agent.id).filter(id => data.get('agent-' + id));
+      const done = await guarded(event.submitter, () => ctx.api.api.put(`/rooms/${r.id}/aws/grants`, { connectionId, services: granted, agentIds }));
+      if (done !== undefined) { ctx.toast('Capacidades guardadas.'); load(); }
+    };
+  }
+  const renderers = { workspace: renderWorkspace, soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive, whatsapp: renderWhatsapp, ghl: renderGhl, aws: renderAws };
 
   // --- Eventos del cajón -------------------------------------------------------------
 
@@ -1417,6 +1482,11 @@
         case 'local-open': { const m = r.messages.find((x) => x.id === button.dataset.id); if (m?.attachment) ctx.openLocalFile(m.attachment); break; }
         case 'wa-open': view.waContact = button.dataset.id; await load(); break;
         case 'wa-back': view.waContact = ''; await load(); break;
+        case 'aws-run': {
+          const done = await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/aws/runs`, { connectionId: button.dataset.connection }));
+          if (done !== undefined) { ctx.toast('Corrida encolada. Aprobá los pasos que la piden.'); load(); }
+          break;
+        }
         case 'wa-connect': {
           const done = await guarded(button, () => ctx.api.api.post(`/rooms/${r.id}/whatsapp/connect`, {}));
           if (done !== undefined) load();
@@ -1718,6 +1788,7 @@
         if (!view.meet?.session || payload.sessionId !== view.meet.session.id || !appendSegments(payload.segments || [])) refreshSoon();
       } else if (panel === 'meet' && type.startsWith('meet.')) refreshSoon();
       if (panel === 'workflows' && type.startsWith('schedule.')) refreshSoon();
+      if (panel === 'aws' && (type === 'aws.run_updated' || type === 'aws.grant_updated' || type.startsWith('tool.approval'))) refreshSoon();
       if (panel === 'tools' && type.startsWith('tool.approval')) refreshSoon();
       if (panel === 'workflows' && (type.startsWith('workflow.') || type === 'tool.approval_requested')) {
         const payload = event.data?.payload || {};
