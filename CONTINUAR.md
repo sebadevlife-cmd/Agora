@@ -1,77 +1,149 @@
 # Continuar Ágora
 
-## Estado verificado el 3 de diciembre de 2026
+Handoff del 2026-12-10, actualizado el 2026-12-11. `main` y `origin/main` están en `6644ddb`, con el árbol limpio. Se trabaja sobre `main`; los cinco commits de superadmin del handoff original son:
 
-El dominio público `agora.agentitosai.com` llega al proxy de Coolify en `159.69.44.204`. La aplicación
-corre en `116.203.134.115` como servicio systemd `agora`, con código en `/data/agora/server` y PostgreSQL
-en el contenedor `agora-postgres`. El origen está accesible desde el proxy por WireGuard.
-Las notas de infraestructura y despliegue más abajo describen el estado anterior.
+- `5a50544` fix(superadmin,agents): drop non-existent room_id on vault_secret y avisos amables en el chat
+- `e0ed560` feat(superadmin): `admin.self_grant_tools` y `desk.find_tasks` / `update_task`
+- `ed49e25` feat(superadmin): `wp.read`, `wp.update`, `admin.remote_read` y `admin.remote_exec`
+- `0ec00e7` fix(superadmin): tipar `ctx.agentConfig.toolIds` en `self_grant_tools`
+- `b4b5553` fix(superadmin): los errores SSH remotos salen como `badRequest` para que el agente se recupere
 
-El despliegue activo incluye parches de Savant, Snap, visión, GHL e inventario que hay que conservar
-al integrar Git con Hetzner. Se incorporó el descubrimiento de herramientas de `9dd7848` sobre el
-runtime activo, usando la tabla `vault_secret` y reusando los permisos por sala. La consulta en Marketing
-y el servicio por HTTPS quedaron verificados. El respaldo previo está en
-`/root/agora-pre-tools-discover.rJ6kSQpb/source.tar`. Quedan pendientes las nuevas asignaciones con
-efectos externos de ese commit y consolidar en Git una versión que reproduzca el despliegue.
+Esta copia de trabajo es un clon superficial (`git log` muestra sólo `b4b5553`). Para ver la historia completa, mirá el repo del equipo.
 
-Handoff del 2026-11-30. El trabajo usable está en `feature/plantillas-ai-factory`, ya pusheada. `main` y `origin/main` están en `1b84b4f`. No arranques de `checkpoint/2026-11-28`: `main` ya recuperó LiveKit en `8a09f5a` y mezclar el checkpoint remezcla el árbol viejo.
+## Cambios que estaban sólo en el servidor (2026-12-11)
 
-## Dónde está cada cosa
+Cuatro archivos de `server/src` tenían cambios que nunca se commitearon y estaban vivos en producción. Cada deploy los pisaba y se volvían a aplicar a mano, así que lo que corría no era lo que había en el repo. Entraron en la rama `fix/cambios-solo-en-servidor`:
 
-- Rama de trabajo: `feature/plantillas-ai-factory`, encima de `469fa39`. Va 4 commits adelante de `main` (`1b84b4f`) y 0 atrás. Los tres de antes más el que cierra Empresa, el Soul de semilla y el «Listo.» vacío:
-  - `6a8fd34` Recupera las plantillas de sala y prepara la oficina AI Factory
-  - `348bdc5` Deja la oficina usable: objetivos con seguimiento, aprendizaje confirmado y la portada de Ágora
-  - `469fa39` Muestra la fábrica en la mesa y cuenta qué es Ágora en la home
-- Snapshots, sin mover los viejos: `backup/20261129-oficina-verificada` sigue en `348bdc5`. `backup/20261130-0955/pre-soul-listo` es `469fa39` (lo que ya estaba en origin). `backup/20261130-0955/soul-listo` es este HEAD. Para volver atrás, checkout del tag; no hagas reset duro ni force-push salvo pedido explícito.
-- Ya dentro de `main` (no volver a mergear): `pr/core-runtime`, `pr/room-surface`, `pr/frontend-connected`, `pr/google-workspace`, `pr/department-packs`, `pr/livekit-crons-permissions`.
-- `checkpoint/2026-11-28` (`3ce0104`, con upstream) no está en `main`. No la mergees.
-- Working tree limpio después de este commit. El JavaScript del tab Empresa (cargar, guardar Soul completo, pegar texto, subir archivo, listar y quitar) y el estilo de la lista entran acá. Verificado en el navegador con la sesión de Seba. El módulo de servidor ya estaba en `469fa39`.
+- `always-on/tools.ts`: tool `admin.request_tool` (pedido de herramienta al Agente Maestro).
+- `superadmin/tools.ts`: tool `admin.room_dispatch` (publicar y crear tareas en otra sala, con aprobación humana).
+- `llm/gateway.ts`: filtro `stripDsml`, para cortar el bloque de marcado que algunos modelos dejan al final del texto.
+- `packs/marketing/tools.ts`: el error de contenido inválido ahora dice qué campo y por qué.
 
-## Hecho en la rama y pusheado
+El parche también sacaba `requireSuperadminRoom` de `admin.remote_exec`. **No se sacó**: esa es la única guarda que limita el comando SSH a la Consola Superadmin. Es write, sin aprobación por defecto, y la clave SSH está declarada en la tool. Si en el futuro se quiere usar fuera de la consola, primero hay que agregar un permiso y aprobación explícitos, y escribir por qué.
 
-- Oficina usable: objetivos con seguimiento, aprendizaje confirmado que escribe una regla en el Soul de la sala, portada, carrusel, sidebar (logo, salas, y abajo guía / buscar / ÁGORA / perfil), markdown de piezas sin `#` ni `*`, modal «Cómo usar Ágora» con tres pasos, compositor (pegar imagen, micrófono `es-AR`, lectura en voz alta).
-- Home: sección «Una oficina, no un montón de apps» debajo del hero. «cheatear» quedó como «chatear».
-- Fábrica en la mesa. En la base fresca no hay una sala llamada AI Factory: el pipeline vive en Tecnología (`slug` `tecnologia`). Si hay al menos dos piezas de tipo `spec`, `adr`, `code_change`, `test_report`, `security_report`, `runbook`, `incident_postmortem` o `automation_flow`, la mesa muestra el tablero. El documento de departamento sigue siendo la pieza principal para el editor y el historial.
-- Empresa cerrada en el uso: migración `1140`, módulo de organización, test que pasó, y el formulario que guarda.
-- Semilla del Soul (`server/src/modules/soul/seed.ts`) con la definición de oficina agéntica y el perfil de cliente (10 a 50 personas; no freelancer ni corporación de más de 500). El Soul vivo de la base local es la versión 3, cargada por la API; un reseed nuevo toma la semilla, la base que ya corre no se reescribe sola.
-- Un agente que usa herramientas y no escribe texto ya no publica «Listo.». Conserva lo último que escribió o, si no escribió nada, el resumen de cada herramienta. Test en `server/test/agents.test.ts`.
+Si un deploy vuelve a mostrar cambios locales en `server/src`, no son de esta sesión: revisá `git status` antes de pisarlos.
 
-## Despliegue
+## Portada y app: no cruzarlas
 
-No hay despliegue. El repo no tiene Coolify, Hetzner ni Vercel. La única instancia es local: http://127.0.0.1:4300, proceso único sobre PGlite en `server/.data/pglite`. Los estáticos salen de `dist/` en cada request. El API es el TypeScript cargado al arrancar: el proceso vigente ya incluye el arreglo del «Listo.».
+- `dist/index.html` es la **landing comercial** (castellano). `dist/en.html` es la misma landing en inglés. `dist/rooms-web/` guarda su CSS, su JS y la marca.
+- `dist/workspace.html` es la **app**. Todos los botones «Entrar» de la landing apuntan ahí.
+- La landing vivía sólo en el servidor y un deploy la pisó con la app: la raíz quedó mostrando la app. Desde este PR los cuatro archivos están en el repo y el deploy ya no los borra. No renombres `workspace.html` a `index.html`.
+- `servir.mjs` sigue abriendo `index.html` en `/`: en desarrollo la raíz muestra la landing y la app queda en `/workspace.html`.
 
-El inventario de modelos responde: Gemini está en la bóveda y lista modelos; la conexión OpenAI de entorno no devuelve listado. No inventes una clave.
+## Cierre del 2026-12-11: PRs mergeados en `main`
+
+Entraron con merge commit, cada uno en su rama, rebasado sobre `main` antes del merge (merge de `main` en la rama, sin force-push). Antes de cada merge: `npm ci`, `npm run typecheck` y `npm test` en `server/`. La suite cerró en 366/366 (365 + la prueba nueva de SSE) y el typecheck en cero.
+
+- `28690c1` PR #28 `fix/suite-verde`: el gateway reintenta cuando toda la cadena falla con 429 y `retry-after`, y seis pruebas viejas quedan al día.
+- `f5d616a` PR #29 `fix/deploy-seguro`: `deploy.sh` respalda la base, migra siempre, espera `/health` y hace rollback; se borra `deploy-hook.py`.
+- `10b9dc5` PR #30 `fix/avisos-evidencia`: la Evidencia y el Detalle del aviso van en líneas aparte.
+- `74d0530` PR #31 `test/sse-dos-sesiones`: prueba de dos sesiones de la misma sala con el mismo evento.
+- `6644ddb` PR #32 `fix/etiquetas-sala`: el menú de la sala dice Reunión y Archivos, como la pestaña del chat. Soul queda igual porque la app lo nombra así en toda la interfaz.
+
+No se desplegó nada: `/data/agora` sigue como estaba y `ops.deploy` no se corrió.
+
+### Lo que queda pendiente
+
+1. Desplegar por SSH con `deploy.sh` y retirar el servicio `agora-deploy-hook` (ver más abajo). Hasta entonces, la app en el servidor sigue con las etiquetas viejas: el catálogo se actualiza al arrancar (`ON CONFLICT ... DO UPDATE`), no hace falta migración.
+2. Mirar en Avisos un aviso real del vigilante, ya desplegado, y confirmar que el motivo cita el bloqueo y la evidencia, y que no se repite en cada pulso. No se pudo ver desde acá.
+3. El turno que cierra vacío: falta la consulta a la base de producción que está más abajo.
+4. La portada (`dist/index.html`) todavía llama Soul, Meet y Drive a las tres secciones. Es copy de producto; no se tocó.
+
+## Qué se sumó desde el handoff del 2026-11-30
+
+Cada bloque tiene su migración; el orden importa porque `migrate` aplica por nombre.
+
+- `1120` Permisos: matriz de capacidades por rol (`permissions`).
+- `1130` Always-on: bandeja (`agent_inbox`), temporizadores (`agent_timer`), memoria (`agent_memory`) y salida (`agent_outbox`). El agente duerme entre sesiones.
+- `1140` Documentos de la organización (`org_documents`).
+- `1150` Copy de la UI.
+- `1160`–`1180` WhatsApp: sesión, contactos y leads.
+- `1190`–`1230` Oficina (`desk`): propiedad de la mesa, proyecto activo, baja de proyecto, estado de tareas y detalles del archivo.
+- `1240` GHL: conexión por subcuenta, propuesta de contacto y aprobación humana de 30 minutos (ver `server/src/modules/ghl/README.md`).
+- `1250` Avisos: alertas por sala; guardar la credencial destraba la tarea que la esperaba.
+- `1260` Consola Superadmin: sala protegida (`room.is_superadmin`), contraseña más TOTP (`superadmin_totp`) y sesión (`superadmin_session`).
+- `1270` (nuevo, de esta sesión) `room.always_on_paused` y `room.autonomy_level`.
+
+Módulos nuevos en `server/src/modules/`: `desk`, `alerts`, `ghl`, `permissions`, `superadmin`, `graphify` (tool `code.graph_query`), `i18n`, `spaces`, `whatsapp`. En `dist/` hay consola `admin.js` y avisos de aprobación (`approval-notices.js`). El módulo `i18n` tiene catálogos `en`/`es`; no verifiqué la cobertura de la UI.
+
+Herramientas del Agente Maestro (sólo dentro de la sala Superadmin): `admin.system_overview`, `admin.manage_agent`, `admin.self_grant_tools`, `admin.checkout_*`, `admin.remote_read`, `admin.remote_exec`, `wp.read`, `wp.update`. Las de escritura piden aprobación.
+
+## El servidor y el despliegue
+
+El repo ya no es sólo local. En la raíz está `deploy.sh`.
+
+- `deploy.sh` corre en `/data/agora`: respalda la base en `/var/backups/agora` (`pg_dump` si hay `DATABASE_URL`, si no un tar de `server/.data`), etiqueta el commit anterior como `deploy-prev`, hace `git fetch origin main --depth 1`, `git checkout -f`, `npm ci --omit=dev` sólo si cambió `package-lock.json`, migra siempre, reinicia `systemctl restart agora`, espera `/health` hasta 60 s y, si no responde, vuelve al commit anterior.
+- El rollback del script no deshace una migración: si la base cambió, hay que restaurar el respaldo que el mismo script dejó en `/var/backups/agora`.
+- Ya no hay `deploy-hook.py` en el repo: el servicio `agora-deploy-hook` hay que retirarlo a mano en el servidor (ver abajo).
+- La app corre como servicio `agora` en `127.0.0.1:4300`, sirve `dist/` en cada request y usa el TypeScript cargado al arrancar.
+- Las tools `ops.server_read`, `ops.server_command`, `admin.remote_read` y `admin.remote_exec` operan sobre ese servidor con la clave SSH de la bóveda. Las lecturas son comandos fijos; los comandos de escritura son lista cerrada y requieren aprobación.
+- `deploy.trigger` usa el hook (o Coolify/Vercel si la sala lo configura).
+- `ops.deploy` (pack AI Factory, agente DevOps) despliega de punta a punta por SSH con `ssh.agora_deploy`: comprueba rama y cambios locales, respalda base y código, hace merge fast-forward, corre instalación, typecheck y migraciones, reinicia, verifica `/health` y el commit, y hace rollback al commit y al respaldo anteriores si el health falla. Exige aprobación humana y es idempotente por commit. No se probó contra el servidor real desde esta sesión.
+
+### `agora-deploy-hook`: retirado
+
+El hook estaba inactivo porque `deploy-hook.py` no era un programa Python válido: el archivo del repo quedó con el contenido del heredoc de instalación, así que `ExecStart` fallaba al arrancar. Aunque arrancara, no autenticaba el POST y llamaba a un `deploy.sh` sin respaldo.
+
+Se sacó `deploy-hook.py` del repo. Para retirar el servicio en el servidor:
+
+```bash
+systemctl disable --now agora-deploy-hook
+rm -f /etc/systemd/system/agora-deploy-hook.service /data/agora/deploy-hook.py
+systemctl daemon-reload
+```
+
+No lo revivas: `ops.deploy` cubre el mismo caso con aprobación humana, respaldo, pruebas, verificación de commit y rollback. Si hace falta un webhook externo, que llame a la API con una credencial y no a un script sin autenticación.
+
+Lo que no pude verificar desde acá: qué commit corre hoy en `/data/agora` y si `agora` y `agora-deploy-hook` están activos. Para saberlo, en el servidor:
+
+```bash
+curl -fsS http://127.0.0.1:4300/health
+git -C /data/agora rev-parse --short HEAD
+systemctl status agora agora-deploy-hook
+```
+
+Si `NODE_ENV` no es `production`, `deploy.sh` **no migra**. La migración `1270` tiene que estar aplicada antes de servir este código; si falta, fallan el pulso de always-on, la autonomía de la sala y el vigilante de CI. Corré `npm run migrate` en `server/` (con el proceso parado) antes de reiniciar.
+
+## Cambios de esta sesión, sin commitear
+
+Nuevos:
+
+- `server/migrations/1270_room_autonomy.sql`: agrega `room.always_on_paused` y `room.autonomy_level` (`supervised` | `semi` | `autonomous`, por defecto `autonomous`). Faltaban: el código ya las consultaba y cualquier base migrada fallaba con `column ... does not exist`.
+
+Corregidos:
+
+- `always-on/ci-watcher.ts` llamaba `vault.read(...)`, que no existe; ahora usa `reveal`.
+- La puerta dura de AI Factory (`packs/ai-factory/mode.ts`) dejaba fusionar y desplegar sin aprobación humana si la sala era autónoma, contra su propio comentario. Ahora exige una aprobación humana registrada en el paso, siempre.
+- `PAUSE_QUIET` pasa de 500 s a 150 s, que es la ventana que define el test (120 s no despierta, 160 s sí).
+- El centinela de pausa ya no descarta el despertar si el agente está ocupado: deja el aviso pendiente en la bandeja y `claimInbox` lo toma cuando la sesión termina.
+- `splitBuildTasks` reconoce «auditoría» como tarea de backend.
+- `test/organization.test.ts` no compilaba por filas posiblemente `undefined`; agregué chequeos.
+- Los tests piden datos de muestra con `seedDemo(..., { samples: true })` en `test/helpers.ts` y `test/google.test.ts`.
+
+## Estado de verificación
+
+En `server/`, el 2026-12-10:
+
+- `npm run typecheck`: pasa.
+- `npm test`: 317 de 324 pasan; fallan 7 en 5 archivos.
+
+Fallos que quedan, con causa:
+
+- `acl`: el orden de salas cambió porque Seba tiene un mensaje de muestra en Forma y el listado ordena por uso.
+- `llm-routing` (429): el trabajo termina `succeeded` en vez de reintentarse. Sin causa confirmada; sospecho la red de seguridad de Gemini/`rules` en `llm/gateway.ts`.
+- `marketing-workflows`: el pack registra 26 plantillas y el test espera 15.
+- `soul` (3): el Soul semilla ya no dice «orgullosos»; un test pasa el id de agente `"a"` a `buildContext` y ahora se castea a uuid; `dist/index.html` no contiene «ágora» en minúscula.
+- `tools`: `PUT /secrets/Nombre Inválido` devuelve 400 y el test espera 404.
+
+No levanté la app ni miré la UI en esta sesión.
 
 ## Cómo se carga el conocimiento
 
-- Soul de la organización (`PUT /soul/default`, solo admin): lo heredan las salas hasta que guardan el propio.
+- Soul de la organización (`PUT /soul/default`, sólo admin): lo heredan las salas hasta que guardan el propio.
 - Soul de la sala: es lo que recibe el agente, más la pieza actual y los últimos 20 mensajes.
 - Conocimiento del agente, por sala: texto, URL o id de Drive, máximo 200. Las URL no se bajan y un archivo de Drive no se lee si el texto no está pegado.
 - Documentos de la organización: los busca el provider `org-knowledge` por palabras. Un PDF guarda el archivo; para que lo citen hay que pegar el texto.
 - `agora_knowledge_base.md` (fuera del repo, en el escritorio) no se carga en el Soul. No lo reescribas salvo que lo pidan.
-
-## Próximos pasos
-
-1. Si piden mergear, mergear `feature/plantillas-ai-factory` entera a `main`. No mergear `checkpoint/2026-11-28` ni las ramas `pr/*`.
-2. La fábrica todavía no puede trabajar el desarrollo de esta app de punta a punta. Diagnóstico, sin implementar: el chat sí dispara `agent.reply`; el always-on es otra vía (bandeja y temporizadores) y no estaba apagado. Dani se gastó los turnos en `local.read_file`, no escribió conclusión, y el chat mostró los resúmenes. `sandbox.run` no corre este checkout: corre un code change o un repo de GitHub, y el remoto está simulado, sin token. El prompt les prohíbe escribir el working tree local. La solución propuesta es reservar el último turno para una respuesta escrita, no publicar la pared de lecturas como si fuera la conclusión, decirles en el prompt que las pruebas de esta app son `npm test` en `server/`, y recién después una vía de cambio con aprobación (rama y PR cuando haya token, no edición del árbol que está sirviendo).
-3. No arrancar el split de Meet, Yogurt, PPT-Master ni un admin más grande (Uso, Permisos, Auditoría, Bóveda) antes de ese cierre.
-
-## Todavía abierto, no reabrir de cero
-
-- `server/src/modules/meet` mezcla presencia Jitsi con LiveKit. No lo partas a ciegas.
-- El worker de voz (`voice-agent/`) no está cerrado: STT/TTS contra un servidor real, scribe, consentimiento y webhooks siguen pendientes.
-- `server/test/zz-scratch-aif.test.ts` es scratch. No lo commitees.
-- `server/.data/pglite-torn-20261129` no abre. No lo borres ni borres `server/.data`.
-- Yogurt (notas de reunión local-first) y PPT-Master (PPTX editable) están en el roadmap, no implementados. Antes de incorporar código externo, identificar el upstream, la licencia y si la API se puede usar. No des por hecho que se integran directo.
-- Internacionalización (`en`, `es`, `es-AR`) no está hecha. Las etiquetas Soul, Meet, Workflows, Tools, Agents, Drive y Live se quedan en inglés.
-- Tests de aceptación de fase 4 (dos sesiones, reanudación de SSE, idempotencia, restore, 404 entre organizaciones) no están cerrados.
-
-## Decisiones ya tomadas
-
-- Greenfield: no se reutiliza el runtime de Agentitos.
-- LiveKit es la sala de reunión principal. Google Meet / Workspace es complementario: Drive vinculado, no sincronización en dos direcciones.
-- Cuando pidan Kimi, el model slug es `kimi-k2.7-code`.
-- La copy de la UI va en castellano rioplatense. No inventes un slogan.
 
 ## Cómo correr
 
@@ -84,18 +156,63 @@ npm run seed
 npm run dev
 ```
 
-API y mesa: http://127.0.0.1:4300
+- `npm run seed` deja las salas **vacías**. Con `npm run seed -- --demo` carga la demo (Forma, mensajes y piezas). `npm run db:reset -- --demo` reinicia y carga la demo.
+- En desarrollo el server migra al arrancar (`src/server.ts`). En producción no: corré `npm run migrate` antes del deploy.
+- API y mesa: http://127.0.0.1:4300
 
 Login de dev: `POST /api/v1/auth/dev-login` con `seba@estudionorte.test` (también `julia` y `vale` en ese dominio, y `ana@tallersur.test`), password `SEED_PASSWORD_REPLACE_ME`, cookie `agora_session`.
 
 En `server/`: `npm run typecheck` y `npm test`. No commitees secretos (`.env`, claves, `server/node_modules`, `server/dist`, `server/.data`). PowerShell 5: no uses `&&`, ni `??`, ni `head`.
 
+## Próximos pasos
+
+1. Commitear los cambios de esta sesión y aplicar `1270` en el servidor antes de desplegar. Si el deploy no migra, corré `npm run migrate` a mano.
+2. Verificar en el servidor el commit que corre y el estado de `agora` y `agora-deploy-hook`.
+3. Cerrar los 7 tests que fallan, decidiendo en cada caso si el test o el código está viejo.
+4. La fábrica todavía no puede trabajar el desarrollo de esta app de punta a punta. Diagnóstico, sin implementar: el chat sí dispara `agent.reply`; el always-on es otra vía (bandeja y temporizadores) y no estaba apagado. Dani se gastó los turnos en `local.read_file`, no escribió conclusión, y el chat mostró los resúmenes. `sandbox.run` no corre este checkout: corre un code change o un repo de GitHub, y el remoto está simulado, sin token. El prompt les prohíbe escribir el working tree local. La solución propuesta es reservar el último turno para una respuesta escrita, no publicar la pared de lecturas como si fuera la conclusión, decirles en el prompt que las pruebas de esta app son `npm test` en `server/`, y recién después una vía de cambio con aprobación (rama y PR cuando haya token, no edición del árbol que está sirviendo).
+5. No arrancar el split de Meet, Yogurt, PPT-Master ni un admin más grande (Uso, Permisos, Auditoría, Bóveda) antes de ese cierre. La matriz de permisos y la consola Superadmin ya existen; lo que falta es el resto del admin.
+
+## Todavía abierto, no reabrir de cero
+
+- `server/src/modules/meet` mezcla presencia Jitsi con LiveKit. No lo partas a ciegas.
+- El worker de voz (`voice-agent/`) no está cerrado: STT/TTS contra un servidor real, scribe, consentimiento y webhooks siguen pendientes.
+- Yogurt (notas de reunión local-first) y PPT-Master (PPTX editable) están en el roadmap, no implementados. Antes de incorporar código externo, identificar el upstream, la licencia y si la API se puede usar. No des por hecho que se integran directo.
+- Internacionalización (`en`, `es`, `es-AR`): hay catálogos en el server, pero la UI no está traducida del todo. Las etiquetas Soul, Meet, Workflows, Tools, Agents, Drive y Live se quedan en inglés.
+- Tests de aceptación de fase 4 (dos sesiones, reanudación de SSE, idempotencia, restore, 404 entre organizaciones) no están cerrados.
+- GHL: sólo lectura más alta aprobada. OAuth, webhooks y mensajería son recorridos posteriores.
+- Cierre vacío de un turno: el 2026-12-04, en la sala AI Factory, Tomás y Fede publicaron la frase fija «Dame un momento más…» después de leer. El arreglo local ya no usa esa frase (ver `turnReport` en `server/src/modules/agents/runtime.ts`). Falta confirmar en producción si el texto se perdió en la respuesta del modelo o en `outcomeReply`/`readableReply`. Consulta exacta, contra la base de producción:
+
+```sql
+SELECT step_key,
+       result->'value'->'response'->>'text' AS texto,
+       result->'value'->'response'->>'finishReason' AS finish,
+       result->'value'->'response'->'toolCalls' AS herramientas
+FROM job_step_result
+WHERE job_id IN ('01a2417b-ff0e-7525-bd06-9db43e5d1c19', '01a2417c-2338-7c84-b7e2-466f7b9c1432')
+ORDER BY job_id, step_key;
+```
+
+  Si `texto` viene vacío y `finish` es `length` o el modelo gastó la vuelta en `toolCalls`, el texto nunca existió y el cierre tiene que informarlo. Si `texto` trae contenido, el problema está en `outcomeReply`/`readableReply`.
+- Si en algún equipo queda `server/.data/pglite-torn-20261129`, no abre: no lo borres ni borres `server/.data`.
+
+## Decisiones ya tomadas
+
+- Greenfield: no se reutiliza el runtime de Agentitos.
+- LiveKit es la sala de reunión principal. Google Meet / Workspace es complementario: Drive vinculado, no sincronización en dos direcciones.
+- Cuando pidan Kimi, el model slug es `kimi-k2.7-code`.
+- La copy de la UI va en castellano rioplatense. No inventes un slogan.
+- Las acciones irreversibles (merge, deploy, comando de servidor, activar automatización) siempre piden aprobación humana registrada. La autonomía de la sala no saltea esa puerta.
+
 ## Prompt para el siguiente agente
 
 ```text
-Seguí Ágora desde CONTINUAR.md en C:\Users\Usuario\Desktop\Aumenta\agora. La rama de trabajo es feature/plantillas-ai-factory, encima de 469fa39, 4 commits adelante de main (1b84b4f). No mergees checkpoint/2026-11-28 ni las ramas pr/*. El tag backup/20261129-oficina-verificada sigue en 348bdc5. Los snapshots backup/20261130-0955/pre-soul-listo (469fa39) y backup/20261130-0955/soul-listo (este HEAD) son los puntos de rollback: no los muevas.
+Seguí Ágora desde CONTINUAR.md. main y origin/main están en b4b5553. El trabajo está en main; no arranques de feature/plantillas-ai-factory ni de checkpoint/2026-11-28.
 
-Sin un pedido explícito no commitees, no pushees y no mergees. El tab Empresa ya guarda. El Soul de semilla y el arreglo del «Listo.» vacío están en este commit; el Soul vivo de la base local es la versión 3 y no viaja con git. No implementes el trabajo de la fábrica sobre esta app salvo que lo pidan: el diagnóstico está en Próximos pasos.
+Hay cambios sin commitear de la sesión del 2026-12-10: migración 1270 (room.always_on_paused y room.autonomy_level), arreglos de typecheck, la puerta dura de AI Factory y ajustes de always-on. No los pises. Antes de desplegar, aplicá 1270 en el servidor: deploy.sh no migra si NODE_ENV no es production.
 
-No abras de cero LiveKit, rutinas, permisos ni voice-agent. No partas server/src/modules/meet a ciegas. No commitees server/test/zz-scratch-aif.test.ts ni secretos. No borres server/.data ni server/.data/pglite-torn-20261129. Un solo PGlite: matá el proceso de 4300 antes de seed, migrate o de levantar otro server. La UI va en castellano rioplatense. Yogurt y PPT-Master siguen en el roadmap, no implementados. Si pido Kimi, usá el model slug kimi-k2.7-code.
+El servidor vive en /data/agora, corre como systemctl agora en 127.0.0.1:4300 y tiene el hook de deploy en 127.0.0.1:4301 (agora-deploy-hook, log en /var/log/agora-deploy.log). Verificá con curl /health, git rev-parse HEAD y systemctl status antes de tocar nada.
+
+En server/, npm run typecheck pasa y npm test deja 7 fallos conocidos (acl, llm-routing 429, marketing 26 vs 15, tres de soul y secrets 400 vs 404). No los tapes bajando aserciones sin decidir si el test o el código está viejo.
+
+No commitees secretos, server/node_modules, server/dist ni server/.data. Un solo PGlite: matá el proceso de 4300 antes de seed, migrate o db:reset. npm run seed deja salas vacías; la demo se carga con --demo. La UI va en castellano rioplatense. Yogurt y PPT-Master siguen en el roadmap. Si pido Kimi, usá kimi-k2.7-code.
 ```

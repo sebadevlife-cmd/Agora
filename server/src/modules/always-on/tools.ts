@@ -84,3 +84,93 @@ registerTool({
     return { data: saved, summary: input.outcome === "silent" ? "Cierro sin escribir en la sala." : "Dejo el resultado para la sala." };
   }
 });
+
+registerTool({
+  id: "ops.request_infra",
+  name: "Solicitar instalación a Tecnología",
+  description: "Envía un pedido de instalación o configuración (CLI, MCP, servicio) a Tecnología/DevOps para que lo ejecuten y avisen cuando esté operativo.",
+  category: "ops",
+  risk: "write",
+  defaultEnabled: true,
+  defaultRequiresApproval: false,
+  input: z.object({
+    title: z.string().trim().min(3).max(200),
+    detail: z.string().trim().min(3).max(2000)
+  }),
+  async handler(input, ctx) {
+    const callerId = agentOf(ctx);
+    const [fromRoom] = await ctx.db.query<{ name: string }>("SELECT name FROM room WHERE id = $1", [ctx.roomId]);
+    const [caller] = await ctx.db.query<{ name: string }>("SELECT name FROM agent WHERE id = $1", [callerId]);
+    const [target] = await ctx.db.query<{ room_id: string; agent_id: string; room_name: string }>(
+      `SELECT r.id AS room_id, a.id AS agent_id, r.name AS room_name
+         FROM room r
+         JOIN room_membership m ON m.room_id = r.id AND m.principal_type = 'agent'
+         JOIN agent a ON a.id = m.principal_id AND a.archived_at IS NULL
+        WHERE r.org_id = $1 AND r.slug IN ('tecnologia', 'ai-factory') AND lower(a.name) = 'dani'
+        ORDER BY (r.slug = 'tecnologia') DESC
+        LIMIT 1`,
+      [ctx.actor.orgId]
+    );
+    if (!target) {
+      return { data: { sent: false }, summary: "No se encontró un agente DevOps (Dani) en Tecnología o AI Factory." };
+    }
+    const { enqueueInbox } = await import("./service.ts");
+    const saved = await enqueueInbox(ctx.db, ctx.actor, target.room_id, target.agent_id, {
+      source: "message",
+      summary: "Pedido de infraestructura",
+      detail: `Pedido desde sala «${fromRoom?.name ?? ctx.roomId}» (${caller?.name ?? "Agente"}): ${input.title}\n${input.detail}\nCuando quede operativo, avisá en la sala «${fromRoom?.name ?? ctx.roomId}».`,
+      idempotencyKey: `infra:${ctx.roomId}:${input.title.slice(0, 60)}`
+    });
+    return { data: { sent: true, targetRoom: target.room_name, created: saved.created }, summary: `Pedido enviado a Dani en ${target.room_name}: «${input.title}».` };
+  }
+});
+
+registerTool({
+  id: "admin.request_tool",
+  name: "Solicitar herramienta al Superadmin",
+  description: "Pide al Agente Maestro (Superadmin) una herramienta o permiso faltante para esta sala/agente para continuar sin frenar al usuario.",
+  category: "ops",
+  risk: "write",
+  defaultEnabled: true,
+  defaultRequiresApproval: false,
+  input: z.object({
+    toolId: z.string().trim().min(2).max(100),
+    reason: z.string().trim().min(3).max(1000)
+  }),
+  async handler(input, ctx) {
+    const callerId = agentOf(ctx);
+    const [fromRoom] = await ctx.db.query<{ id: string; slug: string; name: string }>(
+      "SELECT id, slug, name FROM room WHERE id = $1", [ctx.roomId]
+    );
+    const [caller] = await ctx.db.query<{ id: string; name: string }>(
+      "SELECT id, name FROM agent WHERE id = $1", [callerId]
+    );
+    const [sa] = await ctx.db.query<{ room_id: string; agent_id: string }>(
+      `SELECT r.id AS room_id, a.id AS agent_id
+         FROM room r
+         JOIN room_membership m ON m.room_id = r.id AND m.principal_type = 'agent'
+         JOIN agent a ON a.id = m.principal_id AND a.archived_at IS NULL
+        WHERE r.org_id = $1 AND a.name ILIKE '%Maestro%'
+        LIMIT 1`,
+      [ctx.actor.orgId]
+    );
+    if (!sa) {
+      return { data: { sent: false }, summary: "No se encontró al Agente Maestro (Superadmin)." };
+    }
+    const { enqueueInbox } = await import("./service.ts");
+    const saved = await enqueueInbox(ctx.db, ctx.actor, sa.room_id, sa.agent_id, {
+      source: "message",
+      summary: `Pedido de herramienta: ${input.toolId}`,
+      detail: [
+        `El agente ${caller?.name ?? callerId} (${callerId}) en la sala «${fromRoom?.name ?? ctx.roomId}» (${fromRoom?.slug ?? ctx.roomId}) necesita la herramienta «${input.toolId}».`,
+        `Motivo: ${input.reason}`,
+        `Si es seguro y acorde a su rol, habilitala con admin.manage_agent (en esa sala y agente) y avisale con admin.room_dispatch para que continúe su tarea.`
+      ].join("\n"),
+      idempotencyKey: `req-tool:${ctx.roomId}:${callerId}:${input.toolId}`
+    });
+    return {
+      data: { sent: true, created: saved.created, toolId: input.toolId },
+      summary: `Solicitud de «${input.toolId}» enviada al Agente Maestro (Superadmin).`
+    };
+  }
+});

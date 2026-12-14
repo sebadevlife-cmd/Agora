@@ -113,7 +113,7 @@ async function checkout(): Promise<{ localRoot: string | null; repo: string | nu
  * de GitHub en vivo. El pin (allowedRepos / localRoot) es de la sala AI Factory:
  * otras salas no heredan el remoto aunque el secreto exista.
  */
-export async function ensureFactoryRepoAccess(db: Db): Promise<{ summary: string } | null> {
+export async function ensureFactoryRepoAccess(db: Db): Promise<{ summary: string; live: boolean } | null> {
   const rooms = await db.query<{ id: string; org_id: string }>(
     "SELECT id, org_id FROM room WHERE archived_at IS NULL AND name = 'AI Factory'"
   );

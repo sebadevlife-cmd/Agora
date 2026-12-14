@@ -49,7 +49,7 @@
   }
 
   function formActions(label, icon = '') {
-    return `<p class="ag-error" role="alert" hidden></p><div class="ag-actions"><button type="button" class="ag-quiet" data-action="close">Cancelar</button><button type="submit" class="ag-primary">${icon}${escape(label)}</button></div>`;
+    return `<p class="ag-error" role="alert" hidden></p><div class="ag-actions"><button type="button" class="ag-quiet" data-action="close">${escape(tt('dialog.cancel'))}</button><button type="submit" class="ag-primary">${icon}${escape(label)}</button></div>`;
   }
 
   function createPanel(ctx) {
@@ -57,7 +57,6 @@
     return `<form data-form="create" class="ag-form"><label class="ag-field"><span>${escape(tt('dialog.template'))}</span><select name="workspaceTemplate"><option value="">${escape(tt('dialog.custom'))}</option>${window.AgoraWorkspace.templates.map((item,i)=>`<option value="${i}">${escape(item[0])}</option>`).join('')}</select></label>${field('name', tt('dialog.roomName'), '', { required: false, focus: true, max: 80, placeholder: tt('dialog.roomNameHint') })}
       ${field('description', tt('dialog.description'), '', { multi: true, max: 320, placeholder: tt('dialog.descriptionHint') })}
       <fieldset><legend>${escape(tt('dialog.roomKind'))}</legend>${options('kind', [['project', tt('tag.project'), ctx.icon('layers', 16)], ['department', tt('tag.department'), ctx.icon('building-2', 16)]], 'project')}</fieldset>
-      <fieldset><legend>${escape(tt('dialog.piece'))}</legend>${options('type', [['document', tt('dialog.document'), ctx.icon('file-text', 16)], ['poster', tt('dialog.poster'), ctx.icon('image', 16)]], 'document')}</fieldset>
       <fieldset><legend>${escape(tt('dialog.members.title'))}</legend><div class="ag-people">${people.map((p) => member(ctx, p, { select: true, checked: p.id === ctx.M.currentUser || (p.key ?? p.id) === 'nico', fixed: p.id === ctx.M.currentUser })).join('')}</div></fieldset>
       ${formActions(tt('dialog.create.title'), ctx.icon('plus', 15))}</form>`;
   }
@@ -116,10 +115,10 @@
 
   function loginPanel() {
     const quick = demoUsers.map(([email, name, detail]) => `<button type="button" class="ag-result" data-login="${escape(email)}"><span class="ag-result-icon">${escape(name.charAt(0))}</span><span><strong>${escape(name)}</strong><small>${escape(detail)}</small></span></button>`).join('');
-    return `<form data-form="login" class="ag-form">${field('email', 'Correo', '', { required: true, focus: true, max: 320, placeholder: 'nombre@empresa.com' })}
-      <label class="ag-field" for="ag-password"><span>Contraseña</span><input type="password" id="ag-password" name="password" autocomplete="current-password" maxlength="200" placeholder="Vacía para el acceso de desarrollo"></label>
-      ${formActions('Entrar')}
-      <section class="ag-section"><h3>Acceso rápido de desarrollo</h3><div class="ag-results">${quick}</div></section></form>`;
+    return `<form data-form="login" class="ag-form">${field('email', tt('dialog.email'), '', { required: true, focus: true, max: 320, placeholder: tt('dialog.login.emailHint') })}
+      <label class="ag-field" for="ag-password"><span>${escape(tt('dialog.login.password'))}</span><input type="password" id="ag-password" name="password" autocomplete="current-password" maxlength="200" placeholder="${escape(tt('dialog.login.passwordHint'))}"></label>
+      ${formActions(tt('dialog.enter'))}
+      <section class="ag-section"><h3>${escape(tt('dialog.login.devAccess'))}</h3><div class="ag-results">${quick}</div></section></form>`;
   }
 
   function accountPanel(ctx) {
@@ -170,7 +169,6 @@
       form.elements.namedItem('name').value = template?.[0] || '';
       form.elements.description.value = template?.[2] || '';
       form.elements.kind.value = template?.[1] || 'project';
-      form.elements.type.value = 'document';
       for (const box of form.querySelectorAll('[name="members"]:enabled')) {
         const person = ctx.M.people[box.value];
         const factorySlug = /^(tech-lead|fullstack|frontend|devops|qa|seguridad|automatizaciones|soporte-it)$/;
@@ -203,7 +201,7 @@
           const template = str('workspaceTemplate') === '' ? null : window.AgoraWorkspace.templates[Number(str('workspaceTemplate'))];
           if (!str('name') && !template) throw Error('Escribí un nombre para la sala.');
           const roster = [...new Set([ctx.M.currentUser, ...selected])];
-          const room = await ctx.M.createRoom(ctx.state, { name: str('name') || template?.[0], description: str('description'), kind: str('kind'), members: roster, type: str('type'), brief: template?.[3] === 'ai-factory' ? window.AgoraWorkspace.factoryBrief : null });
+          const room = await ctx.M.createRoom(ctx.state, { name: str('name') || template?.[0], description: str('description'), kind: str('kind'), members: roster });
           if (!room) throw Error('No se pudo crear la sala. Revisá el nombre.');
           dialog.close(); ctx.onRoom(room.id); ctx.toast('Sala creada');
         } else if (mode === 'members') {

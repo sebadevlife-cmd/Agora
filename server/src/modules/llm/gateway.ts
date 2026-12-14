@@ -294,9 +294,15 @@ export const maskRequest = (pii: Pseudonymizer, request: ChatRequest): ChatReque
   messages: maskMessages(pii, request.messages)
 });
 
+/**
+ * Quita un bloque de marcado DSML que algunos modelos dejan al final del texto.
+ * Es un resto de tool-call, no contenido: nunca debe llegar a la sala.
+ */
+export const stripDsml = (text: string) => text.replace(/<[|｜]DSML[|｜][\s\S]*$/g, "").trim();
+
 export const restoreResponse = (pii: Pseudonymizer, response: ChatResponse): ChatResponse => ({
   ...response,
-  text: pii.restore(response.text),
+  text: stripDsml(pii.restore(response.text)),
   ...(response.reasoning ? { reasoning: pii.restore(response.reasoning) } : {}),
   toolCalls: response.toolCalls.map((call) => ({ ...call, args: pii.restoreDeep(call.args) }))
 });
@@ -308,6 +314,7 @@ const stable = (raw: string) => {
     const close = text.indexOf("</think>");
     text = close < 0 ? "" : text.slice(close + "</think>".length).trimStart();
   }
+  text = stripDsml(text);
   const open = text.lastIndexOf("⟦");
   return open >= 0 && text.indexOf("⟧", open) < 0 ? text.slice(0, open) : text;
 };
@@ -319,6 +326,12 @@ export function needsPseudonymization(candidate: Candidate, routing: RoutingConf
 }
 
 // --- Llamadas ----------------------------------------------------------------------
+
+/** Savant primero: se esperan hasta 300 s de respuesta útil antes de pasar a Gemini. */
+export const SUBQ_PILOT_TIMEOUT_MS = 300_000;
+export function pilotTimeout(conn: { kind: string }): number | undefined {
+  return conn.kind === "subq" ? SUBQ_PILOT_TIMEOUT_MS : undefined;
+}
 
 const providerInfo = (candidate: Candidate): ProviderInfo =>
   candidate.type === "conn"
@@ -401,7 +414,7 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
     localOnly,
     budget
   };
-  const pilot = runtime.env.providerEnv.SUBQ_ENABLED === "true";
+  const pilot = !localOnly && res.conns.some(conn => conn.kind === "subq");
   const refs = pilot ? ["subq/subq-savant-1.4", "gemini/gemini-flash-latest", "gemini/gemini-flash-lite-latest"] : input.refs.map(ref => ref.trim());
   const allowed = res.conns.filter(conn => pilot ? (conn.kind === "subq" && conn.protocol === "openai" && conn.baseUrl === "https://api.subq.ai/v1") || (conn.kind === "gemini" && conn.protocol === "gemini" && conn.baseUrl === "https://generativelanguage.googleapis.com") : conn.kind !== "subq");
   res.conns = allowed;
@@ -434,6 +447,12 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
       lastResort.add(extra);
       unique.push(extra);
     }
+  }
+  // Si ningún modelo de la cadena acepta herramientas (SubQ no las soporta y Gemini no está),
+  // el turno sigue sin herramientas en lugar de quedarse sin respuesta.
+  if (needs.tools && !unique.length && skipped.some(item => item.reason === "capability")) {
+    const { tools: _tools, toolChoice: _toolChoice, ...plain } = input.request;
+    return complete(runtime, { ...input, request: plain });
   }
   if (!pilot && unique.length === lastResort.size && !budget.block && !refs.includes("auto")) {
     unique.push({ type: "legacy", ref: "rules", provider: rulesProvider, model: "rules", free: true });
@@ -488,6 +507,7 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
         request.temperature ??= candidate.conn.defaults.temperature;
         request.maxTokens ??= candidate.conn.defaults.maxTokens;
         request.timeoutMs ??= candidate.conn.timeoutMs;
+        if (pilot) request.timeoutMs = pilotTimeout(candidate.conn) ?? request.timeoutMs;
       }
       const started = Date.now();
       try {
@@ -521,7 +541,8 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
         runtime.log.warn({ provider: info.id, model: candidate.model, kind: error.kind, detail: error.detail.slice(0, 180) }, "El proveedor de modelos falló; probamos el siguiente.");
         lastError = error;
         if (candidate.type === "conn" && blacklistsConnection(error.kind)) failedConnections.add(info.id);
-        const wait = geminiRetryDelay(error, candidate.type === "conn" && candidate.conn.kind === "gemini", retriedRefs.has(candidate.ref));
+        const isSubqTransient = candidate.type === "conn" && candidate.conn.kind === "subq" && (error.kind === "unavailable" || error.kind === "timeout") && !retriedRefs.has(candidate.ref);
+        const wait = isSubqTransient ? 2_500 : geminiRetryDelay(error, candidate.type === "conn" && candidate.conn.kind === "gemini", retriedRefs.has(candidate.ref));
         if (wait !== null) {
           retriedRefs.add(candidate.ref);
           await new Promise(resolve => setTimeout(resolve, wait));
@@ -531,6 +552,11 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
     }
     if (!lastError && (budget.block || budget.hard)) throw new LlmError("budget");
     if (pilot) throw lastError ?? new LlmError("unavailable", "No hay una conexión disponible para SubQ o Gemini AI Studio.");
+    // Si había conexiones y todas fallaron por algo pasajero, la cola reintenta con retry-after.
+    // Contestar con pybot o rules taparía el 429 y el trabajo quedaría cerrado sin el modelo pedido.
+    if (lastError && unique.some((candidate) => candidate.type === "conn") &&
+        (lastError.kind === "rate_limit" || lastError.kind === "unavailable" || lastError.kind === "timeout") &&
+        lastError.retryAfterMs !== undefined) throw lastError;
     if (canAskPybot) warmPybot();
     const pybotText = canAskPybot ? await pybotTask : null;
     if (canAskPybot && !pybotText) runtime.log.warn({ detail: lastError?.detail?.slice(0, 180) }, "Pybot no contestó después de la cascada.");

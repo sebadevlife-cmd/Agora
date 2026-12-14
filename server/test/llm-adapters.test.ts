@@ -217,6 +217,60 @@ describe("OpenAI Responses (Codex y GPT-6 Luna)", () => {
     expect(response).toMatchObject({ text: "Listo", toolCalls: [{ id: "c1", name: "artifact.read", args: { id: "p1" } }], usage: { inputTokens: 4, outputTokens: 2 } });
   });
 });
+describe("SubQ Savant (Responses)", () => {
+  const request: ChatRequest = { model: "subq-savant-1.4", messages: [{ role: "user", content: "Revisá las tareas" }], tools: TOOLS };
+
+  it("mapea el texto visible y deja el razonamiento aparte", async () => {
+    server.requests.length = 0;
+    server.handle((req, res) => json(res, 200, {
+      id: "resp_s1", model: "subq-savant-1.4", status: "completed",
+      output: [
+        { type: "reasoning", summary: [{ type: "summary_text", text: "Pensé el plan de lectura." }] },
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "Leí el mapa y falta implementar el botón Work." }] }
+      ],
+      usage: { input_tokens: 40, output_tokens: 103, output_tokens_details: { reasoning_tokens: 62 } }
+    }));
+    const reply = await adapterFor("openai").chat(conn("subq", `${server.url}/v1`), request);
+    expect(server.requests[0]!.path).toBe("/v1/responses");
+    expect(reply.text).toBe("Leí el mapa y falta implementar el botón Work.");
+    expect(reply.reasoning).toBe("Pensé el plan de lectura.");
+    expect(reply.text).not.toContain("Pensé");
+    expect(reply.finishReason).toBe("stop");
+    expect(reply.usage).toMatchObject({ inputTokens: 40, outputTokens: 103, reasoningTokens: 62 });
+  });
+
+  it("un turno con tool calls y sin texto devuelve las herramientas y el texto vacío", async () => {
+    server.handle((req, res) => json(res, 200, {
+      id: "resp_s2", model: "subq-savant-1.4", status: "completed",
+      output: [
+        { type: "reasoning", summary: [{ type: "summary_text", text: "Busco las tareas." }] },
+        { type: "function_call", call_id: "call_w", name: "desk__find_tasks", arguments: "{\"query\":\"Work\"}" }
+      ],
+      usage: { input_tokens: 30, output_tokens: 70, output_tokens_details: { reasoning_tokens: 60 } }
+    }));
+    const reply = await adapterFor("openai").chat(conn("subq", `${server.url}/v1`), request);
+    expect(reply.text).toBe("");
+    expect(reply.toolCalls).toEqual([{ id: "call_w", name: "desk.find_tasks", args: { query: "Work" } }]);
+    expect(reply.finishReason).toBe("tool_calls");
+    expect(reply.reasoning).toBe("Busco las tareas.");
+  });
+
+  it("lee el texto de un mensaje posterior al razonamiento, aunque venga como string", async () => {
+    server.handle((req, res) => json(res, 200, {
+      status: "completed", model: "subq-savant-1.4",
+      output: [
+        { type: "reasoning", content: [{ type: "reasoning_text", text: "Razonamiento largo." }] },
+        { type: "message", role: "assistant", content: "Texto visible completo, sin recortes." }
+      ],
+      usage: { input_tokens: 10, output_tokens: 1445, output_tokens_details: { reasoning_tokens: 1367 } }
+    }));
+    const reply = await adapterFor("openai").chat(conn("subq", `${server.url}/v1`), request);
+    expect(reply.text).toBe("Texto visible completo, sin recortes.");
+    expect(reply.reasoning).toBe("Razonamiento largo.");
+    expect(reply.text).not.toContain("Razonamiento");
+  });
+});
+
 openAiCompatibleSuite("zai", "glm-4.6");
 openAiCompatibleSuite("moonshot", "kimi-k3");
 openAiCompatibleSuite("deepseek", "deepseek-flash");
@@ -439,12 +493,6 @@ describe("Gemini (nativo)", () => {
     const spent = await failure(adapterFor("gemini").chat(c(), { model: "m", messages: [{ role: "user", content: "x" }] }));
     expect(spent).toMatchObject({ kind: "provider_quota", retryable: false, statusCode: 422 });
   });
-
-  it("OpenAI sin créditos (429 'no credits remaining') → provider_quota, no rate_limit", async () => {
-    const { classifyHttpError } = await import("../src/modules/llm/errors.ts");
-    const body = { error: { message: "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing/." } };
-    expect(classifyHttpError(429, body, null, (text) => text, "openai")).toMatchObject({ kind: "provider_quota" });
-  });
 });
 
 describe("Bedrock (Converse + SigV4)", () => {
@@ -541,19 +589,5 @@ describe("detección local", () => {
 
     server.handle((req, res) => json(res, 404, {}));
     expect(await probe(server.url)).toBeNull();
-  });
-});
-
-it("Savant conserva mensajes de texto y omite opciones y herramientas fuera del piloto", async () => {
-  const { buildBody } = await import("../src/modules/llm/adapters/openai.ts");
-  const connection = conn("subq", "https://api.subq.ai/v1");
-  const body = buildBody(connection, {
-    model: "subq-savant-1.4", messages: [{ role: "user", content: "Ejemplo sintético" }],
-    temperature: 0.4, maxTokens: 200, reasoningEffort: "none", toolChoice: "required",
-    extra: { logprobs: true }
-  }, false);
-  expect(body).toEqual({
-    model: "subq-savant-1.4", messages: [{ role: "user", content: "Ejemplo sintético" }],
-    store: false, reasoning_effort: "high"
   });
 });

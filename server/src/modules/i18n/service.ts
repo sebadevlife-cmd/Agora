@@ -49,7 +49,7 @@ export async function localizedTemplates(q: Queryable, locale: Locale) {
     key: template.key,
     name: pick(`agent.template.${template.key}.name`, template.name),
     role: pick(`agent.template.${template.key}.role`, template.role),
-    department: pick(`agent.template.${template.key}.department`, template.department),
+    department: pick(`agent.template.${template.key}.department`, template.department ?? ""),
     description: pick(`agent.template.${template.key}.description`, template.description ?? "")
   }));
 }

@@ -209,7 +209,9 @@ describe("bóveda de secretos", () => {
 
     expect((await julia.get("/secrets")).statusCode).toBe(403);
     expect((await julia.put("/secrets/otro", { value: "x" })).statusCode).toBe(403);
-    expect((await seba.put("/secrets/Nombre Inválido", { value: "x" })).statusCode).toBe(400);
+    const invalidName = await seba.put("/secrets/Nombre Inválido", { value: "x" });
+    expect(invalidName.statusCode).toBe(400);
+    expect(invalidName.json().error.code).toBe("invalid_secret_name");
 
     const [row] = await t.db.query<{ ciphertext: string }>("SELECT ciphertext FROM vault_secret WHERE name = 'api.token'");
     expect(row!.ciphertext).toMatch(/^v1:/);

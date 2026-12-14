@@ -71,6 +71,7 @@ export async function seedDepartment(db: Db, seed: DemoSeed, spec: DepartmentSpe
     await saveSoul(db, seba, roomId, { baseVersion: 0, markdown: spec.soul.markdown, fields: spec.soul.fields, note: `Manifiesto del pack ${spec.department}` });
   }
 
+  if (seed.samples === false) return;
   for (const workflow of spec.workflows) {
     const schedule = workflow.schedule;
     if (!schedule) continue;

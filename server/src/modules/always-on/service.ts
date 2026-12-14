@@ -6,9 +6,14 @@ import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
-import { agentWakes } from "../desk/ownership.ts";
+import { agentWakes, editDeskTask } from "../desk/ownership.ts";
+import { raiseAlert, resolveUnblocked } from "../alerts/service.ts";
+import { sweepAlerts } from "../alerts/lifecycle.ts";
+import { releaseStaleDeployRuns } from "../../packs/ai-factory/deploy-runs.ts";
+import { blockedAlertText, blockNote, type BlockedItem } from "./blocked-alerts.ts";
+import { agentHasTools, holderOfTools, toolsForTask } from "./task-tools.ts";
 import { registerContextProvider } from "../agents/context.ts";
-import { runAgent } from "../agents/runtime.ts";
+import { runAgent, stripToolEcho } from "../agents/runtime.ts";
 import { registerJobHandler, type JobRow } from "../jobs/queue.ts";
 import type { Runtime } from "../jobs/runtime.ts";
 import { complete } from "../llm/gateway.ts";
@@ -29,7 +34,7 @@ export function memoryPath(path: string): string {
 }
 
 const STALL = /usé \d+ herramientas|no alcancé a dejar la conclusión|no pude dejar una respuesta escrita|enseguida|en un rato|te (lo )?comparto|en un momento te comparto|ya vuelvo|manos a la obra|seguimos en contacto|seguimos coordinados|avanzamos con el desarrollo/i;
-const PAUSE_QUIET = "500 seconds";
+const PAUSE_QUIET = "150 seconds";
 const SENTINEL_CAP = 3;
 
 /** Un mensaje que promete seguir o admite que no cerró. */
@@ -39,7 +44,9 @@ export function isStall(text: string): boolean {
 
 /** Sin session.deliver, un cierre vacío no entra a la sala. */
 export function inferOutcome(text: string): "message" | "silent" {
-  const trimmed = text.trim();
+  // El modelo a veces escribe «session.deliver silent» en vez de llamar la herramienta.
+  if (/session\.deliver\W+(?:outcome\W+)?silent\b/i.test(text)) return "silent";
+  const trimmed = stripToolEcho(text);
   if (!trimmed || /^(listo\.?|ok\.?|nada\.?)$/i.test(trimmed)) return "silent";
   return "message";
 }
@@ -230,6 +237,9 @@ async function claimInbox(runtime: Runtime, now: Date): Promise<number> {
     `SELECT * FROM agent_inbox
       WHERE status = 'pending' AND not_before <= $1
         AND NOT EXISTS (
+          SELECT 1 FROM room r WHERE r.id = agent_inbox.room_id AND r.always_on_paused = true
+        )
+        AND NOT EXISTS (
           SELECT 1 FROM job
            WHERE job.room_id = agent_inbox.room_id AND job.agent_id = agent_inbox.agent_id
              AND job.kind = ANY($2::text[]) AND job.status IN ('queued', 'running', 'waiting')
@@ -345,7 +355,7 @@ export async function rescueStalls(runtime: Runtime, now = new Date()): Promise<
 }
 
 const FRONT = /frontend|interfaz|pantalla|a2ui|tarjeta|\bui\b|css/;
-const BACK = /backend|api|servidor|opacador|dispatcher|pii|persistenc|endpoint/;
+const BACK = /backend|api|servidor|opacador|dispatcher|pii|persistenc|endpoint|auditor/;
 
 /** Reparte líneas de un plan entre quien construye backend y quien construye interfaz. */
 export function splitBuildTasks(text: string): { backend: string[]; frontend: string[] } {
@@ -513,13 +523,33 @@ export function planNeedsWatch(lines: string[]): boolean {
 
 /** Quien coordinó el plan vuelve a leer el chat, pedir lo que falta y anotar el avance en la mesa. */
 export async function watchCoordination(runtime: Runtime, now = new Date()): Promise<number> {
+  // Salas con agentes activos en las últimas 2 horas, y también las que tienen tareas abiertas
+  // a cargo de un agente aunque los agentes lleven rato callados: si no, el trabajo queda abandonado.
+  // Para no despertar salas olvidadas, eso último exige un mensaje de una persona en las últimas 24 horas.
   const rooms = await runtime.db.query<{ org_id: string; room_id: string }>(
     `SELECT DISTINCT r.org_id, m.room_id
        FROM message m
        JOIN room r ON r.id = m.room_id AND r.archived_at IS NULL
       WHERE m.author_type = 'agent'
         AND m.created_at <= $1::timestamptz - interval '2 minutes'
-        AND m.created_at >= $1::timestamptz - interval '2 hours'`,
+        AND m.created_at >= $1::timestamptz - interval '2 hours'
+     UNION
+     SELECT DISTINCT r.org_id, t.room_id
+       FROM desk_task t
+       JOIN desk_project p ON p.id = t.project_id AND p.status = 'activo'
+       JOIN room r ON r.id = t.room_id AND r.archived_at IS NULL
+      WHERE t.status IN ('pendiente', 'en curso', 'en revision')
+        AND (t.owner_type = 'agent' OR (t.owner_type IS NULL AND p.coordinator_type = 'agent'))
+        AND EXISTS (
+          SELECT 1 FROM message h
+           WHERE h.room_id = t.room_id AND h.author_type = 'human'
+             AND h.created_at >= $1::timestamptz - interval '24 hours'
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM message a
+           WHERE a.room_id = t.room_id AND a.author_type = 'agent'
+             AND a.created_at > $1::timestamptz - interval '2 minutes'
+        )`,
     [now]
   );
   let watched = 0;
@@ -547,11 +577,23 @@ export async function watchCoordination(runtime: Runtime, now = new Date()): Pro
           [room.room_id, wake.agentId, now]
         );
         if ((prior?.n ?? 0) >= 6) continue;
+        const [stalled] = await runtime.db.query<{ id: string }>(
+          `SELECT m.id FROM message m
+            WHERE m.room_id = $1 AND m.author_type = 'agent' AND m.author_id = $2
+              AND m.created_at >= $3::timestamptz - interval '30 minutes'
+              AND NOT EXISTS (
+                SELECT 1 FROM desk_task t
+                 WHERE t.room_id = $1 AND t.updated_at > m.created_at
+              )
+            ORDER BY m.created_at DESC LIMIT 1`,
+          [room.room_id, wake.agentId, now]
+        );
+        if (stalled) continue;
         const actor: Actor = { orgId: room.org_id, principal: { type: "agent", id: wake.agentId } };
         const saved = await enqueueInbox(runtime.db, actor, room.room_id, wake.agentId, {
           source: "schedule",
           summary: "Tu tarea",
-          detail: `Tu tarea activa es «${wake.title}». Seguí solo esa hasta dejarla en verde o bloqueada. No tomes una tarea de otra skill ni marques listo sin evidencia. Si hace falta otra skill, escribí «Parte:» con esa parte concreta y, después de una barra, «${wake.title}». No escribas «lo que falta».`,
+          detail: `Tu tarea activa es «${wake.title}». Actuá directo sin pedir confirmación al usuario. Si ya leíste el código en una vuelta previa, NO vuelvas a releer: pasá directo a github.create_branch + github.commit_files + github.open_pr. Seguí solo esa hasta dejarla en verde o bloqueada. No tomes una tarea de otra skill ni marques listo sin evidencia. Si te falta una herramienta o credencial, no pidas permiso al usuario ni repitas el análisis: delegá automáticamente esa parte al especialista que sí la tenga (por ejemplo DevOps para servidor/SSH/Docker/GitHub) con desk.add_task o desk.update_task. Si hace falta otra skill, escribí «Parte:» con esa parte concreta y, después de una barra, «${wake.title}». No escribas «lo que falta».`,
           idempotencyKey: `desk:${wake.agentId}:${bucket}`
         });
         if (saved.created) watched += 1;
@@ -823,7 +865,7 @@ async function decidePause(runtime: Runtime, orgId: string, roomId: string, cont
 }
 
 /**
- * Quinientos segundos después del último mensaje, una sola vez por pausa, un modelo
+ * Ciento cincuenta segundos después del último mensaje, una sola vez por pausa, un modelo
  * lee solo lo que cambió desde la muestra anterior. Si no cambió, no lo llama.
  */
 export async function watchPause(
@@ -894,11 +936,7 @@ export async function watchPause(
       const wanted = foldName(wake.name);
       const agent = staff.find((item) => foldName(item.slug) === wanted || foldName(item.name) === wanted);
       if (!agent) continue;
-      const [busy] = await runtime.db.query(
-        `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running', 'waiting')`,
-        [room.room_id, agent.id, BUSY]
-      );
-      if (busy) continue;
+      // Si el agente está ocupado, la bandeja espera: claimInbox no la toma hasta que termine.
       const actor: Actor = { orgId: room.org_id, principal: { type: "agent", id: agent.id } };
       const detail = decision.decision === "ask"
         ? [
@@ -946,31 +984,38 @@ export function pulseState(input: {
   return "idle";
 }
 
-export async function roomPulse(q: Queryable, roomId: string): Promise<{ state: PulseState; at: string | null; agentAt: string | null }> {
-  const [row] = await q.query<{ jobs: number; asking: number; decision: string | null; reviewed_at: Date | null; last_message_at: Date | null; last_agent_at: Date | null }>(
+export async function roomPulse(q: Queryable, roomId: string): Promise<{ state: PulseState; at: string | null; agentAt: string | null; paused: boolean; autonomy: string }> {
+  const [row] = await q.query<{ jobs: number; asking: number; decision: string | null; reviewed_at: Date | null; last_message_at: Date | null; last_agent_at: Date | null; always_on_paused: boolean; autonomy_level: string }>(
     `SELECT
        (SELECT count(*)::int FROM job WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting')) AS jobs,
        (SELECT count(*)::int FROM agent_inbox WHERE room_id = $1 AND status IN ('pending', 'claimed') AND summary = 'Centinela de pausa') AS asking,
        (SELECT split_part(detail, chr(10), 1) FROM agent_inbox WHERE room_id = $1 AND summary = 'Pausa revisada' ORDER BY created_at DESC LIMIT 1) AS decision,
        (SELECT created_at FROM agent_inbox WHERE room_id = $1 AND summary = 'Pausa revisada' ORDER BY created_at DESC LIMIT 1) AS reviewed_at,
        (SELECT max(created_at) FROM message WHERE room_id = $1) AS last_message_at,
-       (SELECT max(created_at) FROM message WHERE room_id = $1 AND author_type = 'agent') AS last_agent_at`,
+       (SELECT max(created_at) FROM message WHERE room_id = $1 AND author_type = 'agent') AS last_agent_at,
+       (SELECT always_on_paused FROM room WHERE id = $1) AS always_on_paused,
+       (SELECT autonomy_level FROM room WHERE id = $1) AS autonomy_level`,
     [roomId]
   );
   const reviewedAt = row?.reviewed_at ? new Date(row.reviewed_at).getTime() : null;
   const agentAt = row?.last_agent_at ? new Date(row.last_agent_at).getTime() : null;
+  const paused = Boolean(row?.always_on_paused);
+  const jobs = Number(row?.jobs ?? 0);
+  const computed = pulseState({
+    jobs,
+    asking: Number(row?.asking ?? 0),
+    decision: row?.decision ?? "",
+    reviewedAt,
+    lastMessageAt: row?.last_message_at ? new Date(row.last_message_at).getTime() : null,
+    lastAgentAt: agentAt,
+    now: Date.now()
+  });
   return {
-    state: pulseState({
-      jobs: Number(row?.jobs ?? 0),
-      asking: Number(row?.asking ?? 0),
-      decision: row?.decision ?? "",
-      reviewedAt,
-      lastMessageAt: row?.last_message_at ? new Date(row.last_message_at).getTime() : null,
-      lastAgentAt: agentAt,
-      now: Date.now()
-    }),
+    state: paused && jobs === 0 ? "paused" : computed,
     at: reviewedAt ? new Date(reviewedAt).toISOString() : null,
-    agentAt: agentAt ? new Date(agentAt).toISOString() : null
+    agentAt: agentAt ? new Date(agentAt).toISOString() : null,
+    paused,
+    autonomy: row?.autonomy_level ?? "autonomous"
   };
 }
 
@@ -980,18 +1025,369 @@ async function publishPulse(q: Queryable, orgId: string, roomId: string) {
   });
 }
 
+/** Cada cuánto se repite un aviso de vigilancia o de proyecto. */
+const WATCH_BUCKET_MS = 30 * 60_000;
+
+/** Minutos sin actividad antes de considerar trabada una tarea en curso. Configurable. */
+export function taskStaleMinutes(): number {
+  const value = Number(process.env.ALWAYS_ON_TASK_STALE_MINUTES ?? 45);
+  return Number.isFinite(value) && value >= 1 ? Math.min(value, 24 * 60) : 45;
+}
+
+interface WatchTaskRow {
+  id: string;
+  title: string;
+  status: "en curso" | "bloqueado";
+  room_id: string;
+  project_id: string;
+  project_title: string;
+  owner_type: "human" | "agent" | null;
+  owner_id: string | null;
+  owner_name: string | null;
+  coordinator_type: "human" | "agent";
+  coordinator_id: string;
+  org_id: string;
+  block_reason: string | null;
+  details: string | null;
+  always_on_paused: boolean;
+  autonomy_level: string;
+}
+
+/**
+ * Tareas en curso o bloqueadas sin trabajo activo: sin job, sin bandeja pendiente, sin timer
+ * y sin mensaje reciente. Despierta al responsable o avisa a la persona con el próximo paso.
+ * Los bloqueos se agrupan por proyecto y se arman con el último bloque del detalle. Si el
+ * detalle no dice nada, se despierta al responsable; la persona no recibe un aviso vacío.
+ */
+export async function watchTasks(runtime: Runtime, now = new Date()): Promise<number> {
+  const minutes = taskStaleMinutes();
+  const rows = await runtime.db.query<WatchTaskRow>(
+    `SELECT t.id, t.title, t.status, t.room_id, t.project_id, p.title AS project_title,
+            t.owner_type, t.owner_id, COALESCE(a.name, u.name) AS owner_name,
+            p.coordinator_type, p.coordinator_id, r.org_id, t.block_reason, t.details,
+            r.always_on_paused, r.autonomy_level
+       FROM desk_task t
+       JOIN desk_project p ON p.id = t.project_id AND p.status = 'activo'
+       JOIN room r ON r.id = t.room_id AND r.archived_at IS NULL
+       LEFT JOIN agent a ON t.owner_type = 'agent' AND a.id = t.owner_id
+       LEFT JOIN app_user u ON t.owner_type = 'human' AND u.id = t.owner_id
+      WHERE t.status IN ('en curso', 'bloqueado')
+        AND (t.status = 'bloqueado' OR t.updated_at <= $1::timestamptz - make_interval(mins => $2))
+      ORDER BY t.updated_at
+      LIMIT 50`,
+    [now, minutes]
+  );
+  const bucket = Math.floor(now.getTime() / WATCH_BUCKET_MS);
+  let touched = 0;
+  const grouped = new Map<string, { projectTitle: string; orgId: string; roomId: string; agentId: string | null; items: BlockedItem[] }>();
+  for (const task of rows) {
+    if (task.always_on_paused) continue;
+    let owner = task.owner_type && task.owner_id
+      ? { type: task.owner_type, id: task.owner_id } as { type: "human" | "agent"; id: string }
+      : null;
+    let ownerName = task.owner_name;
+
+    if (task.status === "bloqueado") {
+      const note = blockNote(task.details, task.title);
+      if (!note && owner?.type === "agent") {
+        if (await wakeNextStep(runtime, task, owner as { type: "agent"; id: string }, bucket, now)) touched += 1;
+        continue;
+      }
+      const group = grouped.get(task.project_id) ?? {
+        projectTitle: task.project_title,
+        orgId: task.org_id,
+        roomId: task.room_id,
+        agentId: null as string | null,
+        items: [] as BlockedItem[]
+      };
+      if (!group.agentId) {
+        group.agentId = owner?.type === "agent" ? owner.id : task.coordinator_type === "agent" ? task.coordinator_id : null;
+      }
+      group.items.push({
+        title: task.title,
+        block: note?.block ?? (task.block_reason?.trim() || "El detalle no dice cuál es el bloqueo."),
+        next: note?.next ?? null,
+        evidence: note?.evidence ?? null,
+        detail: note?.detail ?? (task.block_reason?.trim() || "")
+      });
+      grouped.set(task.project_id, group);
+      continue;
+    }
+
+    if (owner?.type === "agent") {
+      const [active] = await runtime.db.query(
+        `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running', 'waiting')
+         UNION ALL SELECT 1 FROM agent_inbox WHERE room_id = $1 AND agent_id = $2 AND status = 'pending'
+         UNION ALL SELECT 1 FROM agent_timer WHERE room_id = $1 AND agent_id = $2 AND status = 'armed' AND fire_at > $4
+         UNION ALL SELECT 1 FROM message WHERE room_id = $1 AND author_id = $2 AND author_type = 'agent' AND created_at > $4`,
+        [task.room_id, owner.id, BUSY, new Date(now.getTime() - 15 * 60_000)]
+      );
+      if (active) continue;
+
+      const needed = toolsForTask(task.title);
+      if (needed.length && !(await agentHasTools(runtime.db, task.org_id, task.room_id, owner.id, needed, runtime.env.defaultModel))) {
+        const holder = await holderOfTools(runtime.db, task.org_id, task.room_id, owner.id, needed, runtime.env.defaultModel);
+        if (holder && task.autonomy_level !== "supervised") {
+          await editDeskTask(runtime.db, { orgId: task.org_id, principal: owner }, task.room_id, task.id, { owner: { type: "agent", id: holder.id } });
+          owner = { type: "agent", id: holder.id };
+          ownerName = holder.name;
+        } else {
+          await raiseAlert(runtime.db, {
+            orgId: task.org_id, roomId: task.room_id, kind: "missing_means",
+            taskId: task.id, projectId: task.project_id, agentId: owner.id, title: task.title,
+            reason: `${ownerName ?? "El responsable"} no tiene ${needed.join(", ")} para seguir «${task.title}».`,
+            needed: `Dale ${needed.join(", ")} a ${ownerName ?? "el responsable"} o reasigná la tarea a quien la tenga.`,
+            means: `tool:${needed[0]}`,
+            dedupeKey: `missing_means:${task.id}`
+          });
+          touched += 1;
+          continue;
+        }
+      }
+
+      const [prior] = await runtime.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM agent_inbox
+          WHERE room_id = $1 AND agent_id = $2 AND summary = 'Vigilancia de tarea' AND created_at >= $3::timestamptz - interval '2 hours'`,
+        [task.room_id, owner.id, now]
+      );
+      if ((prior?.n ?? 0) >= SENTINEL_CAP) continue;
+      const saved = await enqueueInbox(runtime.db, { orgId: task.org_id, principal: owner }, task.room_id, owner.id, {
+        source: "schedule",
+        summary: "Vigilancia de tarea",
+        detail: [
+          `La tarea «${task.title}» (${task.project_title}) sigue en curso y no tiene actividad reciente.`,
+          "Próximo paso: revisá el estado real, hacé el paso concreto que falta y dejá el aviso en la sala. Si no podés, devolvela con lo que necesitás."
+        ].join("\n").slice(0, 4000),
+        idempotencyKey: `task-watch:${task.id}:${bucket}`
+      });
+      if (saved.created) touched += 1;
+      continue;
+    }
+
+    await raiseAlert(runtime.db, {
+      orgId: task.org_id, roomId: task.room_id, kind: "stuck",
+      taskId: task.id, projectId: task.project_id,
+      agentId: task.coordinator_type === "agent" ? task.coordinator_id : null,
+      title: task.title,
+      reason: `La tarea «${task.title}» está en curso sin responsable agente y sin actividad reciente.`,
+      needed: ownerName
+        ? `${ownerName}: confirmá el estado o asigná la tarea a un agente con las herramientas. Reintentar la devuelve al trabajo.`
+        : "Asigná la tarea a un agente con las herramientas o hacela vos, y dejá el próximo paso escrito.",
+      dedupeKey: `task-stale:${task.id}:${bucket}`
+    });
+    touched += 1;
+  }
+
+  for (const [projectId, group] of grouped) {
+    const [open] = await runtime.db.query(
+      `SELECT 1 FROM alert WHERE org_id = $1 AND project_id = $2 AND status = 'open'
+          AND kind IN ('stuck', 'missing_means', 'denied')
+          AND dedupe_key LIKE 'blocked:%'`,
+      [group.orgId, projectId]
+    );
+    if (open) continue;
+    const text = blockedAlertText(group.projectTitle, group.items);
+    await raiseAlert(runtime.db, {
+      orgId: group.orgId, roomId: group.roomId, kind: "stuck",
+      projectId, agentId: group.agentId,
+      title: text.title, reason: text.reason, needed: text.needed,
+      dedupeKey: `blocked:${projectId}:${bucket}`
+    });
+    touched += 1;
+  }
+
+  // Una tarea que sale de bloqueado cierra sola el aviso del proyecto.
+  await resolveUnblocked(runtime.db);
+  return touched;
+}
+
+/** El detalle no dice el bloqueo ni el próximo paso: lo escribe el responsable. */
+async function wakeNextStep(runtime: Runtime, task: WatchTaskRow, owner: { type: "agent"; id: string }, bucket: number, now: Date): Promise<boolean> {
+  const [prior] = await runtime.db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM agent_inbox
+      WHERE room_id = $1 AND agent_id = $2 AND summary = 'Próximo paso' AND created_at >= $3::timestamptz - interval '2 hours'`,
+    [task.room_id, owner.id, now]
+  );
+  if ((prior?.n ?? 0) >= SENTINEL_CAP) return false;
+  const saved = await enqueueInbox(runtime.db, { orgId: task.org_id, principal: owner }, task.room_id, owner.id, {
+    source: "schedule",
+    summary: "Próximo paso",
+    detail: [
+      `La tarea «${task.title}» (${task.project_title}) está bloqueada y el detalle no dice cuál es el bloqueo ni el próximo paso.`,
+      "Escribí ahora, con desk.update_task y note, el bloqueo concreto y el próximo paso real.",
+      "Después reintentá o dejá la tarea en bloqueado con ese motivo escrito. La persona no recibe el aviso hasta que el detalle lo explique."
+    ].join("\n").slice(0, 4000),
+    idempotencyKey: `next-step:${task.id}:${bucket}`
+  });
+  return saved.created;
+}
+
+interface ProjectWatchRow {
+  id: string;
+  title: string;
+  org_id: string;
+  room_id: string;
+  coordinator_type: "human" | "agent";
+  coordinator_id: string;
+  always_on_paused: boolean;
+}
+
+/**
+ * Proyecto abierto con tareas sin cerrar y nadie trabajando: despierta al responsable con
+ * qué falta, quién lo tiene y qué está bloqueado. Se repite por franja hasta cerrarlo todo.
+ */
+export async function watchProjects(runtime: Runtime, now = new Date()): Promise<number> {
+  const projects = await runtime.db.query<ProjectWatchRow>(
+    `SELECT p.id, p.title, r.org_id, p.room_id, p.coordinator_type, p.coordinator_id, r.always_on_paused
+       FROM desk_project p
+       JOIN room r ON r.id = p.room_id AND r.archived_at IS NULL
+      WHERE p.status = 'activo'
+        AND EXISTS (SELECT 1 FROM desk_task t WHERE t.project_id = p.id AND t.status <> 'listo')
+      LIMIT 20`
+  );
+  const bucket = Math.floor(now.getTime() / WATCH_BUCKET_MS);
+  let touched = 0;
+  for (const project of projects) {
+    if (project.always_on_paused) continue;
+    const tasks = await runtime.db.query<{ title: string; status: string; owner_name: string | null; owner_id: string | null; owner_type: string | null }>(
+      `SELECT t.title, t.status, COALESCE(a.name, u.name) AS owner_name, t.owner_id, t.owner_type
+         FROM desk_task t
+         LEFT JOIN agent a ON t.owner_type = 'agent' AND a.id = t.owner_id
+         LEFT JOIN app_user u ON t.owner_type = 'human' AND u.id = t.owner_id
+        WHERE t.project_id = $1 ORDER BY t.sequence, t.created_at`,
+      [project.id]
+    );
+    if (!tasks.some((task) => task.status !== "listo")) continue;
+    const agentIds = [...new Set(tasks.filter((task) => task.owner_type === "agent" && task.owner_id).map((task) => task.owner_id!))];
+    const [active] = await runtime.db.query(
+      `SELECT 1 FROM job WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting')
+         AND ($2::uuid[] IS NULL OR agent_id = ANY($2::uuid[]))
+       UNION ALL SELECT 1 FROM agent_inbox WHERE room_id = $1 AND status = 'pending' AND ($2::uuid[] IS NULL OR agent_id = ANY($2::uuid[]))
+       UNION ALL SELECT 1 FROM agent_timer WHERE room_id = $1 AND status = 'armed' AND fire_at > $3 AND ($2::uuid[] IS NULL OR agent_id = ANY($2::uuid[]))
+       UNION ALL SELECT 1 FROM message WHERE room_id = $1 AND created_at > $3`,
+      [project.room_id, agentIds.length ? agentIds : null, new Date(now.getTime() - 10 * 60_000)]
+    );
+    if (active) continue;
+    const blocked = tasks.filter((task) => task.status === "bloqueado");
+    const open = tasks.filter((task) => task.status !== "listo");
+    const list = open.slice(0, 12).map((task) => `· [${task.status}] ${task.title} — ${task.owner_name ?? "sin responsable"}`).join("\n");
+    if (project.coordinator_type === "agent") {
+      const [prior] = await runtime.db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM agent_inbox
+          WHERE room_id = $1 AND agent_id = $2 AND summary = 'Control de proyecto' AND created_at >= $3::timestamptz - interval '2 hours'`,
+        [project.room_id, project.coordinator_id, now]
+      );
+      if ((prior?.n ?? 0) >= SENTINEL_CAP) continue;
+      const saved = await enqueueInbox(runtime.db, { orgId: project.org_id, principal: { type: "agent", id: project.coordinator_id } }, project.room_id, project.coordinator_id, {
+        source: "schedule",
+        summary: "Control de proyecto",
+        detail: [
+          `El proyecto «${project.title}» sigue abierto y nadie lo está trabajando.`,
+          `Faltan ${open.length} tarea(s)${blocked.length ? `, ${blocked.length} bloqueada(s)` : ""}:`,
+          list,
+          "Próximo paso: destrabá lo bloqueado, asigná lo que no tiene dueño y pedí el avance concreto. No cierres el proyecto hasta que todas las tareas estén listas."
+        ].join("\n").slice(0, 4000),
+        idempotencyKey: `project-watch:${project.id}:${bucket}`
+      });
+      if (saved.created) touched += 1;
+      continue;
+    }
+    await raiseAlert(runtime.db, {
+      orgId: project.org_id, roomId: project.room_id, kind: "stuck", projectId: project.id,
+      agentId: agentIds[0] ?? null,
+      title: `Proyecto abierto: ${project.title}`.slice(0, 220),
+      reason: `Quedan ${open.length} tarea(s) sin cerrar y nadie está trabajando.${blocked.length ? ` ${blocked.length} bloqueada(s).` : ""}\n${list}`.slice(0, 1200),
+      needed: "Revisá qué falta, asigná lo que no tiene dueño y destrabá lo bloqueado. El aviso se repite hasta que todas las tareas estén listas.",
+      dedupeKey: `project-watch:${project.id}:${bucket}`
+    });
+    touched += 1;
+  }
+  return touched;
+}
+
+/** Aprobaciones que llevan rato pendientes: una entrada con dueño y la acción concreta. */
+export async function watchPendingApprovals(runtime: Runtime, now = new Date()): Promise<number> {
+  const rows = await runtime.db.query<{
+    id: string; org_id: string; room_id: string; tool_id: string; requested_by_type: "human" | "agent";
+    requested_by_id: string; job_id: string; created_at: Date;
+  }>(
+    `SELECT a.id, a.org_id, a.room_id, a.tool_id, a.requested_by_type, a.requested_by_id, a.job_id, a.created_at
+       FROM tool_approval a JOIN room r ON r.id = a.room_id AND r.archived_at IS NULL
+      WHERE a.status = 'pending' AND r.always_on_paused = false
+        AND a.created_at <= $1::timestamptz - interval '15 minutes'
+      LIMIT 20`,
+    [now]
+  );
+  let touched = 0;
+  for (const approval of rows) {
+    const tool = approval.tool_id;
+    const alert = await raiseAlert(runtime.db, {
+      orgId: approval.org_id, roomId: approval.room_id, kind: "stuck",
+      agentId: approval.requested_by_type === "agent" ? approval.requested_by_id : null,
+      title: `Aprobación pendiente: ${tool}`.slice(0, 220),
+      reason: `La herramienta ${tool} espera una decisión humana desde ${new Date(approval.created_at).toISOString().slice(0, 16).replace("T", " ")}.`,
+      needed: `Aprobá o rechazá ${tool} en Aprobaciones. Si falta contexto, pedí la evidencia antes de decidir.`,
+      dedupeKey: `approval:${approval.id}`
+    });
+    if (alert.created) touched += 1;
+  }
+  await runtime.db.query(
+    `UPDATE alert SET status = 'resolved', resolved_at = now()
+      WHERE status = 'open' AND dedupe_key LIKE 'approval:%'
+        AND NOT EXISTS (
+          SELECT 1 FROM tool_approval a WHERE 'approval:' || a.id::text = alert.dedupe_key AND a.status = 'pending'
+        )`
+  );
+  return touched;
+}
+
 const SENTINEL_EVERY_MS = 150_000;
 let lastSentinelPass = 0;
+
+/**
+ * Cada cuánto corre el barrido de avisos. El pulso drena cada 15 s; cerrar avisos y
+ * recordar cada 5 minutos alcanza y no castiga la base.
+ */
+const SWEEP_EVERY_MS = 5 * 60_000;
+let lastSweepPass = 0;
+let sweepRunning = false;
+
+/**
+ * Barrido de avisos: cierra los que ya no aplican, cierra proyectos terminados y manda
+ * recordatorios. Usa la idempotencia que ya tiene el módulo: cada cierre es un UPDATE con
+ * `status = 'open'` y cada mensaje va con su clave de idempotencia, así dos pasadas
+ * simultáneas no cierran dos veces ni duplican recordatorios. El guard de proceso evita
+ * solaparlas en esta instancia. Un error se loguea y el drenaje sigue.
+ */
+async function sweepAlertsSafely(runtime: Runtime, now: Date): Promise<void> {
+  if (sweepRunning || now.getTime() - lastSweepPass < SWEEP_EVERY_MS) return;
+  lastSweepPass = now.getTime();
+  sweepRunning = true;
+  try {
+    await sweepAlerts(runtime.db, now);
+    // Un despliegue cortado deja su commit bloqueado: el mismo barrido lo libera.
+    await releaseStaleDeployRuns(runtime.db, now);
+  } catch (error) {
+    runtime.log.error({ err: error }, "Falló el barrido de avisos; el drenaje sigue");
+  } finally {
+    sweepRunning = false;
+  }
+}
 
 /** Temporizadores vencidos entran a la bandeja; cada agente tiene como mucho una sesión abierta. */
 export async function drainInbox(runtime: Runtime, now = new Date()): Promise<{ fired: number; claimed: number; rescued: number }> {
   const rescued = await rescueStalls(runtime, now);
   await handOffBuild(runtime, now);
   await watchPause(runtime, now);
+  // Primero se cierra lo viejo; después los vigilantes abren los avisos nuevos.
+  await sweepAlertsSafely(runtime, now);
   if (now.getTime() - lastSentinelPass >= SENTINEL_EVERY_MS) {
     lastSentinelPass = now.getTime();
     await watchCoordination(runtime, now);
     await watchAgreement(runtime, now);
+    await watchTasks(runtime, now);
+    await watchProjects(runtime, now);
+    await watchPendingApprovals(runtime, now);
   }
   const fired = await fireTimers(runtime.db, now);
   const claimed = await claimInbox(runtime, now);
@@ -1044,7 +1440,7 @@ async function deliverWake(tx: Db, job: JobRow, inboxId: string, text: string) {
     [job.id]
   );
   const outcome = chosen?.outcome ?? inferOutcome(text);
-  const body = (chosen?.body || text).trim();
+  const body = stripToolEcho(chosen?.body || text);
   let messageId: string | null = null;
   if (outcome !== "silent" && body) {
     const posted = outcome === "confirm" ? `Para seguir necesito un sí:\n\n${body}` : body;
@@ -1100,5 +1496,43 @@ export async function postTimer(db: Db, actor: Actor, roomId: string, agentId: s
     const { room, role } = await requireRoomAccess(q, actor, roomId);
     editor(actor, role);
     return armTimer(q, actor, room.id, agentId, { ...input, fireAt: new Date(input.fireAt) });
+  });
+}
+
+export async function setRoomPaused(db: Db, actor: Actor, roomId: string, paused: boolean) {
+  return db.tx(async (q) => {
+    const { room, role } = await requireRoomAccess(q, actor, roomId);
+    editor(actor, role);
+    await q.query("UPDATE room SET always_on_paused = $2 WHERE id = $1", [room.id, paused]);
+    await publishPulse(q, actor.orgId, room.id);
+    return roomPulse(q, room.id);
+  });
+}
+
+export async function stopRoomJobs(db: Db, actor: Actor, roomId: string) {
+  return db.tx(async (q) => {
+    const { room, role } = await requireRoomAccess(q, actor, roomId);
+    editor(actor, role);
+    const jobs = await q.query("UPDATE job SET status = 'cancelled' WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting') RETURNING id", [room.id]);
+    await q.query("UPDATE agent_timer SET status = 'cancelled' WHERE room_id = $1 AND status = 'pending'", [room.id]);
+    await q.query("UPDATE agent_inbox SET status = 'cancelled' WHERE room_id = $1 AND status = 'pending'", [room.id]);
+    await publishPulse(q, actor.orgId, room.id);
+    return { stopped: jobs.length, pulse: await roomPulse(q, room.id) };
+  });
+}
+
+export async function setRoomAutonomy(db: Db, actor: Actor, roomId: string, level: "supervised" | "semi" | "autonomous") {
+  return db.tx(async (q) => {
+    const { room, role } = await requireRoomAccess(q, actor, roomId);
+    editor(actor, role);
+    await q.query("UPDATE room SET autonomy_level = $2 WHERE id = $1", [room.id, level]);
+    const ghWrite = ["github.create_branch", "github.commit_files", "github.open_pr", "github.merge_pr"];
+    const opsDeploy = ["deploy.trigger", "ops.restart_agora"];
+    const ghApproval = level === "supervised";
+    const opsApproval = level !== "autonomous";
+    await q.query("UPDATE room_tool_setting SET requires_approval = $3, updated_at = now() WHERE room_id = $1 AND tool_id = ANY($2::text[])", [room.id, ghWrite, ghApproval]);
+    await q.query("UPDATE room_tool_setting SET requires_approval = $3, updated_at = now() WHERE room_id = $1 AND tool_id = ANY($2::text[])", [room.id, opsDeploy, opsApproval]);
+    await publishPulse(q, actor.orgId, room.id);
+    return roomPulse(q, room.id);
   });
 }

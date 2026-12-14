@@ -1,9 +1,12 @@
-import type { Queryable } from "../../lib/db.ts";
+import type { Db, Queryable } from "../../lib/db.ts";
 import { OUTBOX_CHANNEL } from "../../lib/outbox.ts";
+import { findPeople, personKey } from "../../lib/people.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { armTimer, forgetMemory, peekMemory, remember } from "../always-on/service.ts";
+import { insertAlert, responsibleHuman } from "../alerts/service.ts";
+import { postMessage } from "../messages/service.ts";
 import { roomReaders } from "../events/presence.ts";
-import type { JobQueue } from "../jobs/queue.ts";
+import { txDb, type JobQueue } from "../jobs/queue.ts";
 import type { Runtime } from "../jobs/runtime.ts";
 import type { MessageDto } from "../messages/service.ts";
 import { learnDecisionRule } from "../soul/service.ts";
@@ -25,8 +28,11 @@ async function recentAgentMessagesSinceHuman(q: Queryable, roomId: string): Prom
   );
   if (!lastHuman) return Number.POSITIVE_INFINITY;
   const [count] = await q.query<{ n: number }>(
+    // Los rastros de un handoff descartado no cuentan como vuelta: si contaran, cada
+    // rastro haría más probable la próxima ráfaga.
     `SELECT count(*)::int AS n FROM message
-      WHERE room_id = $1 AND author_type = 'agent' AND seq > $2::bigint`,
+      WHERE room_id = $1 AND author_type = 'agent' AND seq > $2::bigint
+        AND coalesce(idempotency_key, '') NOT LIKE 'handoff-dropped:%'`,
     [roomId, lastHuman.seq]
   );
   return count?.n ?? 0;
@@ -42,34 +48,102 @@ async function agentHasRunningJob(q: Queryable, roomId: string, agentId: string)
   return Boolean(row);
 }
 
-/** Una mención @agente en un mensaje de otro agente lo despierta una sola vez. */
-async function delegateMention(q: Queryable, queue: JobQueue, orgId: string, roomId: string, message: MessageDto): Promise<number> {
-  // Guarda de ráfaga: después de un mensaje humano se permite una sola vuelta agente-a-agente.
-  // Si ya hay dos o más mensajes de agentes desde el último humano, no encolamos más.
-  const agentMessagesSinceHuman = await recentAgentMessagesSinceHuman(q, roomId);
-  if (agentMessagesSinceHuman >= AGENT_ONLY_BURST_LIMIT) return 0;
+type HandoffDropReason = "burst" | "hourly" | "busy";
 
-  const agents = await writableAgents(q, orgId, roomId);
-  const running = await q.query<{ agent_id: string }>(
+/** Frase del rastro, con el motivo concreto y una salida que la persona puede tomar. */
+export function handoffDropText(input: {
+  reason: HandoffDropReason; targetName: string; alternativeName?: string | null;
+}): string {
+  const alternative = input.alternativeName ? ` o pedíselo a ${input.alternativeName}` : "";
+  switch (input.reason) {
+    case "burst":
+      return `No le pasé el pedido a ${input.targetName}: la sala ya lleva ${AGENT_ONLY_BURST_LIMIT} mensajes seguidos de agentes sin que hable una persona. Probá de nuevo en un rato${alternative}.`;
+    case "hourly":
+      return `No le pasé el pedido a ${input.targetName}: la sala ya usó los ${MENTION_BURST_LIMIT} pedidos entre agentes de esta hora. Probá de nuevo más tarde${alternative}.`;
+    case "busy":
+      return `No le pasé el pedido a ${input.targetName}: está ocupado con otro trabajo. Probá de nuevo cuando termine${alternative}.`;
+  }
+}
+
+/**
+ * Deja el rastro de un pedido descartado, una sola vez por mensaje y destinatario.
+ * Lo escribe el agente que pidió la mano y menciona a quien tiene que verlo: la persona
+ * que escribió, o el humano responsable de la sala si el pedido salió de un agente.
+ * Si el motivo es «ocupado», además queda un aviso con dueño y motivo para el barrido.
+ */
+async function recordDroppedHandoff(db: Db, input: {
+  orgId: string; roomId: string; message: MessageDto;
+  drops: Array<{ target: { id: string; name: string }; reason: HandoffDropReason }>;
+  agents: Array<{ id: string; name: string }>; runningIds: Set<string>;
+}): Promise<void> {
+  const { orgId, roomId, message, drops, agents, runningIds } = input;
+  const people = await findPeople(db, orgId, [message.author]);
+  const authorName = people.get(personKey(message.author))?.name;
+  const responsible = message.author.type === "agent" ? await responsibleHuman(db, roomId, null) : null;
+  const recipient = responsible?.name ?? authorName ?? null;
+
+  for (const drop of drops) {
+    const alternative = agents.find((agent) =>
+      agent.id !== drop.target.id && agent.id !== message.author.id && !runningIds.has(agent.id)
+    );
+    const line = handoffDropText({ reason: drop.reason, targetName: drop.target.name, alternativeName: alternative?.name ?? null });
+    const text = recipient ? `@${recipient} ${line}` : line;
+    try {
+      await postMessage(db, { orgId, principal: message.author }, roomId, {
+        idempotencyKey: `handoff-dropped:${message.id}:${drop.target.id}`,
+        text
+      });
+    } catch {
+      // Si quien pidió ya no está en la sala, el aviso de abajo igual queda.
+    }
+    if (drop.reason === "busy") {
+      await insertAlert(db, {
+        orgId, roomId, kind: "stuck", agentId: drop.target.id,
+        title: `Pedido sin entregar: ${drop.target.name}`.slice(0, 220),
+        reason: line,
+        needed: `Probá de nuevo cuando ${drop.target.name} termine${alternative ? ` o pedíselo a ${alternative.name}` : ""}.`,
+        dedupeKey: `handoff_busy:${roomId}:${drop.target.id}`
+      });
+    }
+  }
+}
+
+/** Una mención @agente en un mensaje de otro agente lo despierta una sola vez. */
+export async function delegateMention(db: Db, queue: JobQueue, orgId: string, roomId: string, message: MessageDto): Promise<number> {
+  const agents = await writableAgents(db, orgId, roomId);
+  const mentioned = mentionedAgents(message.text, agents).filter((agent) => agent.id !== message.author.id);
+  if (!mentioned.length) return 0;
+
+  const running = await db.query<{ agent_id: string }>(
     `SELECT agent_id FROM job
       WHERE room_id = $1 AND kind = $2 AND status = 'running' AND agent_id = ANY($3::uuid[])`,
     [roomId, AGENT_REPLY_JOB, agents.map((agent) => agent.id)]
   );
   const runningIds = new Set(running.map((row) => row.agent_id));
 
-  const targets = mentionedAgents(message.text, agents).filter((agent) =>
-    agent.id !== message.author.id && !runningIds.has(agent.id)
-  );
-  if (!targets.length) return 0;
-  const [recent] = await q.query<{ n: number }>(
+  // Guarda de ráfaga: después de un mensaje humano se permite una sola vuelta agente-a-agente.
+  // Si ya hay dos o más mensajes de agentes desde el último humano, no encolamos más.
+  const agentMessagesSinceHuman = await recentAgentMessagesSinceHuman(db, roomId);
+  const [recent] = await db.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM job
       WHERE room_id = $1 AND kind = $2 AND idempotency_key LIKE 'mention:%' AND created_at > now() - interval '1 hour'`,
     [roomId, AGENT_REPLY_JOB]
   );
-  if ((recent?.n ?? 0) >= MENTION_BURST_LIMIT) return 0;
+  const burstFull = agentMessagesSinceHuman >= AGENT_ONLY_BURST_LIMIT;
+  const hourlyFull = (recent?.n ?? 0) >= MENTION_BURST_LIMIT;
+
+  const drops: Array<{ target: (typeof mentioned)[number]; reason: HandoffDropReason }> = [];
+  const targets: typeof mentioned = [];
+  for (const agent of mentioned) {
+    if (burstFull) drops.push({ target: agent, reason: "burst" });
+    else if (hourlyFull) drops.push({ target: agent, reason: "hourly" });
+    else if (runningIds.has(agent.id)) drops.push({ target: agent, reason: "busy" });
+    else targets.push(agent);
+  }
+
   let enqueued = 0;
   for (const agent of targets) {
-    const { created } = await queue.enqueueTx(q, {
+    const { created } = await queue.enqueueTx(db, {
       orgId,
       roomId,
       agentId: agent.id,
@@ -79,6 +153,9 @@ async function delegateMention(q: Queryable, queue: JobQueue, orgId: string, roo
       createdBy: message.author
     });
     if (created) enqueued += 1;
+  }
+  if (drops.length) {
+    await recordDroppedHandoff(db, { orgId, roomId, message, drops, agents, runningIds });
   }
   return enqueued;
 }
@@ -174,7 +251,7 @@ export class MessageTrigger {
         if (BigInt(row.id) > cursor) cursor = BigInt(row.id);
         const message = row.payload.message;
         if (message.author.type === "agent") {
-          enqueued += await delegateMention(q, queue, row.org_id, row.room_id, message);
+          enqueued += await delegateMention(txDb(db, q), queue, row.org_id, row.room_id, message);
           continue;
         }
         const readers = roomReaders(db, row.room_id);

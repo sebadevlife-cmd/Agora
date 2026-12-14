@@ -49,7 +49,7 @@ export function startLogicalBackups(db: Queryable, options: StartBackupsOptions)
       keepDailyDays: options.keepDailyDays,
       log,
       now
-    }).finally(() => {
+    }).then(() => {}).finally(() => {
       if (inflight === job) inflight = null;
     });
     inflight = job;

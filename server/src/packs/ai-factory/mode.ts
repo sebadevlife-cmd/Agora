@@ -111,7 +111,9 @@ export async function httpJson(url: string, init: RequestInit & { timeoutMs?: nu
   }
   if (response.status >= 400) {
     const message = body && typeof body === "object" && "message" in body ? String((body as { message: unknown }).message) : text.slice(0, 300);
-    throw new AppError(response.status >= 500 ? 502 : 400, "connector_error", `El servicio respondió ${response.status}: ${message}`.slice(0, 500));
+    // 401/403 (salvo límite de uso) = la credencial no alcanza: es falta de medios, no un error pasajero.
+    const denied = (response.status === 401 || response.status === 403) && !/rate limit/i.test(message);
+    throw new AppError(response.status >= 500 ? 502 : 400, denied ? "connector_forbidden" : "connector_error", `El servicio respondió ${response.status}: ${message}`.slice(0, 500));
   }
   return { status: response.status, body };
 }

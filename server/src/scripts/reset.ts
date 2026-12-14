@@ -18,7 +18,7 @@ const db = await createDb(config);
 try {
   if (config.databaseUrl) await db.exec("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
   const migrations = await migrate(db);
-  const result = await seedDemo(db, { password: process.env.SEED_PASSWORD || "SEED_PASSWORD_REPLACE_ME" });
+  const result = await seedDemo(db, { password: process.env.SEED_PASSWORD || "SEED_PASSWORD_REPLACE_ME", samples: process.argv.includes("--demo") });
   console.log(`Base reiniciada: ${migrations.applied.length} migraciones, datos de demostración ${result.created ? "cargados" : "ya presentes"}.`);
 } finally {
   await db.close();

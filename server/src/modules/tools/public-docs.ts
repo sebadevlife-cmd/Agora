@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AppError, badRequest } from "../../lib/errors.ts";
 import { registerTool } from "./registry.ts";
 import { readPublicPage } from "./public-page.ts";
 
@@ -10,6 +11,18 @@ registerTool({
   risk: "read",
   input: z.object({url:z.string().url().max(1500)}).strict(),
   async handler({url}) {
+    // Una página que no responde (403, DNS, tiempo agotado) es un resultado para el agente,
+    // no una caída del trabajo: si no, el despertar entero falla y se reintenta.
+    try {
+      return await readDocs(url);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw badRequest("page_unavailable", error instanceof Error ? error.message : "No se pudo leer la página.");
+    }
+  }
+});
+
+async function readDocs(url: string) {
     const page = new URL(url);
     if (page.hostname !== "docs.subq.ai") {
       const data = await readPublicPage(page);
@@ -36,5 +49,4 @@ registerTool({
       }
     } finally { await reader.cancel(); }
     return {data:{url:page.href,text:Buffer.concat(chunks).toString("utf8"),limited:remaining===0},summary:"Fuente consultada: " + page.href};
-  }
-});
+}

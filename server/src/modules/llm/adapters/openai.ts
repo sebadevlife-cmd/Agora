@@ -160,6 +160,7 @@ export function parseChat(data: any, model: string): ChatResponse {
  * OpenAI-compatibles (GLM, Ollama, la API de plataforma) sigue en chat.
  */
 export function usesResponses(conn: Connection, model: string): boolean {
+  if (conn.kind === "subq") return true;
   if (conn.kind !== "openai") return false;
   const forced = quirksOf(conn).responses;
   if (forced === false) return false;
@@ -241,16 +242,53 @@ export function buildResponsesBody(conn: Connection, request: ChatRequest, strea
   return body;
 }
 
+/** Texto de una parte de Responses: string, {text}, {output_text} o {text:{value}}. */
+function partText(part: any): string {
+  if (typeof part === "string") return part;
+  if (!part || typeof part !== "object") return "";
+  if (typeof part.text === "string") return part.text;
+  if (typeof part.output_text === "string") return part.output_text;
+  if (typeof part.value === "string") return part.value;
+  if (part.text && typeof part.text === "object" && typeof part.text.value === "string") return part.text.value;
+  if (typeof part.content === "string") return part.content;
+  return "";
+}
+
+/** El razonamiento nunca entra al texto visible, aunque venga dentro de un mensaje. */
+const REASONING_PARTS = new Set(["reasoning", "reasoning_text", "summary_text", "thinking"]);
+
+function visibleText(content: any): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((part) => !REASONING_PARTS.has(String(part?.type ?? "")))
+      .map(partText)
+      .join("");
+  }
+  return partText(content);
+}
+
+function reasoningText(item: any): string {
+  const parts = [
+    ...(Array.isArray(item?.summary) ? item.summary : []),
+    ...(Array.isArray(item?.content) ? item.content : [])
+  ];
+  if (parts.length) return parts.map(partText).join("");
+  return partText(item?.summary ?? item?.content ?? item);
+}
+
 export function parseResponses(data: any, model: string): ChatResponse {
   const output: any[] = Array.isArray(data?.output) ? data.output : [];
   let text = "";
   let reasoning = "";
   const toolCalls: ToolCall[] = [];
   for (const item of output) {
-    if (item?.type === "message") {
-      for (const part of item.content ?? []) if (part?.type === "output_text" || part?.type === "text") text += String(part.text ?? "");
-    } else if (item?.type === "reasoning") {
-      for (const part of item.summary ?? item.content ?? []) reasoning += String(part.text ?? "");
+    const type = String(item?.type ?? "");
+    if (type === "message" || type === "output_text" || type === "text" || (!type && (item?.role === "assistant" || item?.content !== undefined))) {
+      // Savant puede devolver content como texto plano o como partes; los dos casos cuentan.
+      text += type === "output_text" || type === "text" ? partText(item) : visibleText(item?.content);
+    } else if (type === "reasoning" || type === "reasoning_text") {
+      reasoning += reasoningText(item);
     } else if (item?.type === "function_call") {
       toolCalls.push({
         id: String(item.call_id ?? item.id ?? `call_${toolCalls.length}`),
@@ -258,6 +296,11 @@ export function parseResponses(data: any, model: string): ChatResponse {
         args: parseArgs(item.arguments)
       });
     }
+  }
+  if (!text) {
+    const aggregated = data?.output_text;
+    if (typeof aggregated === "string") text = aggregated;
+    else if (Array.isArray(aggregated)) text = aggregated.map(partText).join("");
   }
   const usage = data?.usage ?? {};
   const incomplete = data?.incomplete_details?.reason ?? data?.status;

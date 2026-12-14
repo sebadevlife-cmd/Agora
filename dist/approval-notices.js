@@ -1,9 +1,12 @@
 (() => {
+  // Avisos: todo lo que espera a una persona. Decisiones de flujos, aprobaciones de herramientas
+  // y contingencias (faltan medios, tarea atascada, revisión, denegación, proyecto terminado).
   let api, toast, trigger, dialog, banner, items = [], currentRefresh, serviceWorker;
   let seen, deciding = false;
   const dismissed = new Set();
   const tx = (key) => window.AgoraI18n?.text(key) || key;
-  const key = item => item.runId + ':' + item.stepId;
+  const key = item => item.type + ':' + item.id;
+  const actionable = item => item.severity !== 'info';
   function element(parent, tag, text, className) {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -25,24 +28,24 @@
   async function enableNative() {
     try {
       const permission = await Notification.requestPermission();
-      toast(permission === 'granted' ? 'Avisos del navegador activados.' : 'Podés cambiar el permiso en los ajustes del navegador.');
+      toast(permission === 'granted' ? tx('alerts.nativeOn') : tx('alerts.nativeSettings'));
     } catch {
-      toast('El navegador no permitió activar los avisos.');
+      toast(tx('alerts.nativeOff'));
     }
     render();
   }
   async function notify(item) {
-    if (!document.hidden || globalThis.Notification?.permission !== 'granted') return;
+    if (!document.hidden || globalThis.Notification?.permission !== 'granted' || !actionable(item)) return;
     const title = 'Ágora · ' + item.roomName;
     const options = {
-      body: [item.title, item.message].filter(Boolean).join('\n').slice(0, 220),
-      tag: 'decision-' + key(item),
+      body: [item.kindLabel, item.title, item.message].filter(Boolean).join('\n').slice(0, 220),
+      tag: 'aviso-' + key(item),
       data: { agoraApproval: true }
     };
     try {
       const registration = await serviceWorker;
       if (registration?.active) {
-        await registration.showNotification(title, { ...options, actions: [{ action: 'review', title: 'Ver decisión' }] });
+        await registration.showNotification(title, { ...options, actions: [{ action: 'review', title: tx('alerts.see') }] });
         return;
       }
       const notice = new Notification(title, options);
@@ -51,62 +54,105 @@
       // La bandeja sigue disponible si el sistema no admite avisos nativos.
     }
   }
-  async function decide(item, action) {
+  function pathFor(item, action) {
+    const room = '/rooms/' + encodeURIComponent(item.roomId);
+    if (item.type === 'decision') {
+      return room + '/runs/' + encodeURIComponent(item.runId) + '/steps/' + encodeURIComponent(item.stepId) + '/' + action;
+    }
+    if (item.type === 'approval') return room + '/approvals/' + encodeURIComponent(item.id) + '/' + action;
+    return room + '/alerts/' + encodeURIComponent(item.id) + '/' + action;
+  }
+  const DONE = {
+    approve: 'alerts.doneApprove', reject: 'alerts.doneReject',
+    retry: 'alerts.doneRetry', resolve: 'alerts.doneResolve', dismiss: 'alerts.doneDismiss'
+  };
+  async function act(item, action) {
     if (deciding) return;
     deciding = true;
     render();
     try {
-      const path = '/rooms/' + encodeURIComponent(item.roomId) + '/runs/' + encodeURIComponent(item.runId)
-        + '/steps/' + encodeURIComponent(item.stepId) + '/' + action;
-      await api.post(path, {});
+      await api.post(pathFor(item, action), {});
       await currentRefresh;
       items = items.filter(entry => key(entry) !== key(item));
-      toast(action === 'approve' ? 'Aprobaste el paso.' : 'Denegaste el paso.');
+      toast(tx(DONE[action]));
     } catch (error) {
-      toast(error.status === 409 ? 'Esta decisión ya fue resuelta.' : error.message);
+      toast(error.status === 409 ? tx('alerts.already') : error.message);
     } finally {
       deciding = false;
       render();
       await refresh();
     }
   }
+  let reviewing = null;
   function review(item) {
+    // Un pedido de herramienta que no salió del chat no tiene nada que mostrar en la conversación:
+    // se abre su tarjeta con el origen y los datos completos.
+    if (item.type === 'approval' && !item.origin?.messageId) {
+      reviewing = key(item);
+      if (dialog.open) render(); else open();
+      return;
+    }
     if (dialog.open) dialog.close();
     document.dispatchEvent(new CustomEvent('agora-open-decision', { detail: {
       roomId: item.roomId,
+      messageId: item.origin?.messageId,
       title: item.title,
       message: item.message,
-      at: item.startedAt
+      at: item.at
     }}));
   }
   function actionsFor(parent, item) {
     const actions = element(parent, 'div', '', 'ag-actions');
     button(actions, tx('approval.review'), () => review(item));
-    if (!item.canDecide) {
+    if (!item.canAct) {
       element(parent, 'small', tx('approval.waiting'));
       return;
     }
-    button(actions, tx('approval.deny'), () => decide(item, 'reject')).disabled = deciding;
-    button(actions, tx('approval.approve'), () => decide(item, 'approve'), true).disabled = deciding;
+    const add = (label, action, primary) => { button(actions, tx(label), () => act(item, action), primary).disabled = deciding; };
+    if (item.type === 'decision' || item.type === 'approval') {
+      add('approval.deny', 'reject');
+      add('approval.approve', 'approve', true);
+    } else if (item.severity === 'info') {
+      add('alerts.ok', 'dismiss', true);
+    } else if (item.kind === 'review') {
+      add('alerts.sendBack', 'retry');
+      add('alerts.approveTask', 'resolve', true);
+    } else {
+      add('alerts.dismiss', 'dismiss');
+      add('alerts.resolved', 'resolve');
+      add('alerts.retry', 'retry', true);
+    }
   }
-  function decisionDetails(parent, item) {
-    element(parent, 'small', item.roomName + ' · ' + item.workflowName);
+  function details(parent, item) {
+    element(parent, 'small', [item.roomName, item.kindLabel].filter(Boolean).join(' · '));
     element(parent, 'h3', item.title);
-    if (item.message) element(parent, 'p', item.message);
-    if (Object.keys(item.inputs).length) {
-      const details = element(parent, 'details', '');
-      element(details, 'summary', tx('approval.data'));
-      element(details, 'pre', JSON.stringify(item.inputs, null, 2));
+    if (item.message) {
+      // El motivo del vigilante trae una línea por tarea y, debajo, la Evidencia y el Detalle.
+      for (const line of String(item.message).split('\n')) {
+        const text = line.trim();
+        if (!text) continue;
+        if (/^(Evidencia|Detalle):/.test(text)) element(parent, 'small', text, 'alert-evidence');
+        else element(parent, 'p', text);
+      }
+    }
+    if (item.needed) element(parent, 'p', tx('alerts.needed') + ' ' + item.needed, 'alert-needed');
+    if (item.origin) element(parent, 'p', 'Origen: ' + item.origin.label + (item.requestedBy ? ' · ' + item.requestedBy : ''), 'alert-origin');
+    if (item.data && Object.keys(item.data).length) {
+      const box = element(parent, 'details', '');
+      if (reviewing === key(item)) box.open = true;
+      element(box, 'summary', tx('approval.data'));
+      element(box, 'pre', JSON.stringify(item.data, null, 2));
     }
   }
   function render() {
+    const pending = items.filter(actionable).length;
     trigger.textContent = items.length ? tx('approval.title') + ' (' + items.length + ')' : tx('approval.title');
-    trigger.classList.toggle('has-decisions', items.length > 0);
-    const newest = items.findLast(item => !dismissed.has(key(item)));
+    trigger.classList.toggle('has-decisions', pending > 0);
+    const newest = items.findLast(item => actionable(item) && !dismissed.has(key(item)));
     banner.replaceChildren();
     banner.hidden = !newest || dialog.open;
     if (!banner.hidden) {
-      decisionDetails(banner, newest);
+      details(banner, newest);
       actionsFor(banner, newest);
       button(banner, tx('approval.hide'), () => { dismissed.add(key(newest)); render(); });
     }
@@ -115,9 +161,13 @@
     body.replaceChildren();
     if (!items.length) element(body, 'p', tx('approval.empty'));
     for (const item of items) {
-      const card = element(body, 'article', '', 'sf-card approval-card');
-      decisionDetails(card, item);
+      const card = element(body, 'article', '', 'sf-card approval-card alert-' + (item.kind || item.type));
+      details(card, item);
       actionsFor(card, item);
+      if (reviewing === key(item)) {
+        card.classList.add('is-reviewing');
+        requestAnimationFrame(() => card.scrollIntoView({ block: 'center' }));
+      }
     }
     const settings = dialog.querySelector('.approval-settings');
     settings.replaceChildren();
@@ -125,16 +175,33 @@
       button(settings, tx('approval.notify'), enableNative);
     }
   }
+  function fromDecision(item) {
+    return {
+      type: 'decision', id: item.runId + ':' + item.stepId, runId: item.runId, stepId: item.stepId,
+      roomId: item.roomId, roomName: item.roomName, kindLabel: item.workflowName, title: item.title,
+      message: item.message, data: item.inputs, canAct: item.canDecide, at: item.startedAt, severity: 'action'
+    };
+  }
+  function fromAlert(item) {
+    const approval = item.source === 'tool_approval';
+    return {
+      type: approval ? 'approval' : 'alert', id: item.id, kind: item.kind, severity: item.severity,
+      roomId: item.roomId, roomName: item.roomName, kindLabel: approval ? tx('alerts.toolApproval') : item.kindLabel,
+      title: item.title, message: item.reason, needed: item.needed, data: approval ? item.args : null,
+      canAct: item.canAct, at: item.createdAt, origin: item.origin || null, requestedBy: item.requestedBy || ''
+    };
+  }
   function refresh() {
     if (!api || currentRefresh) return currentRefresh;
-    currentRefresh = api.get('/workflow-decisions').then(({ decisions }) => {
-      const next = new Set(decisions.map(key));
-      if (seen) for (const item of decisions) if (!seen.has(key(item))) {
-        void notify(item);
-      }
-      seen = next;
-      if (JSON.stringify(items) !== JSON.stringify(decisions)) {
-        items = decisions;
+    currentRefresh = Promise.all([
+      api.get('/workflow-decisions').then(({ decisions }) => decisions.map(fromDecision)).catch(() => []),
+      api.get('/alerts').then(({ alerts }) => alerts.map(fromAlert)).catch(() => [])
+    ]).then(([decisions, alerts]) => {
+      const next = [...decisions, ...alerts].sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
+      if (seen) for (const item of next) if (!seen.has(key(item))) void notify(item);
+      seen = new Set(next.map(key));
+      if (JSON.stringify(items) !== JSON.stringify(next)) {
+        items = next;
         render();
       }
     }).catch(() => {}).finally(() => { currentRefresh = undefined; });
@@ -164,7 +231,8 @@
         if (event.data?.agoraApproval) open();
       });
     }
-    if (new URLSearchParams(location.search).has('aprobaciones')) open();
+    const params = new URLSearchParams(location.search);
+    if (params.has('avisos') || params.has('aprobaciones')) open();
     else refresh();
     document.addEventListener('visibilitychange', refresh);
     setInterval(refresh, 12_000);

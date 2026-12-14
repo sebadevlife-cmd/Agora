@@ -34,12 +34,12 @@ export interface RoomToolDto {
   customized: boolean;
 }
 
-async function settingsFor(q: Queryable, roomId: string): Promise<Map<string, SettingRow>> {
+export async function settingsFor(q: Queryable, roomId: string): Promise<Map<string, SettingRow>> {
   const rows = await q.query<SettingRow>("SELECT * FROM room_tool_setting WHERE room_id = $1", [roomId]);
   return new Map(rows.map((row) => [row.tool_id, row]));
 }
 
-function toRoomTool(tool: ToolDefinition<any>, setting: SettingRow | undefined): RoomToolDto {
+export function toRoomTool(tool: ToolDefinition<any>, setting: SettingRow | undefined): RoomToolDto {
   return {
     id: tool.id,
     name: tool.name,

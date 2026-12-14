@@ -60,11 +60,11 @@
       <button type="button" class="rm-toggle" data-act="room-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="room-menu-pop">${icon('menu', 15)}<span>Sala</span></button>
       <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(tx(label))}</strong><small>${esc(tx(detail))}</small></span></button>`).join('')}</div>${hintMarkup(tx('nav.tools'), [
         ['Soul', 'El criterio de esta sala. Lo leen las personas y los agentes antes de trabajar'],
-        ['Meet', 'La reunión permanente. En escritorio queda en la columna del chat y la mesa sigue a la derecha'],
+        ['Reunión', 'La reunión permanente. En escritorio queda en la columna del chat y la mesa sigue a la derecha'],
         ['Workflows', 'Secuencias de tareas. Si un paso publica o manda algo afuera, espera un sí'],
         ['Tools', 'Qué puede usar un agente en esta sala, y con qué riesgo'],
         ['Agents', 'El prompt y el conocimiento de cada agente. Ahí se ajusta cómo trabaja'],
-        ['Drive', 'Los archivos de la sala. No es el archivo de la empresa entera'],
+        ['Archivos', 'Los archivos de la sala. No es el archivo de la empresa entera'],
         ['Proyecto', 'Tareas, acuerdos y el entregable. Abrilo cuando la sala es un proyecto']
       ])}`;
     nav.addEventListener('click', (event) => {
@@ -1031,6 +1031,73 @@
       return el;
     };
 
+    const wsSlot = document.getElementById('ws-tabs-slot');
+    const wsTabs = wsSlot || append(body, 'div', '');
+    if (wsSlot) wsSlot.replaceChildren();
+    wsTabs.className = 'sf-ws-tabs';
+    const tabBtn = (id, label) => {
+      const b = append(wsTabs, 'button', label);
+      b.type = 'button';
+      b.className = 'sf-ws-tab' + ((window.__agoraWsTab || 'projects') === id ? ' is-active' : '');
+      b.onclick = () => { window.__agoraWsTab = id; renderWorkspace(body, alive); };
+    };
+    tabBtn('projects', 'Proyectos');
+    tabBtn('dev', 'Desarrollo');
+
+    if ((window.__agoraWsTab || 'projects') === 'dev') {
+      const devSec = section('Estado de desarrollo');
+      const info = append(devSec, 'p', 'Cargando ramas, CI y despliegues…');
+      info.className = 'sf-muted';
+      const dev = ctx.live ? await ctx.api.api.get(base + '/dev-status').catch(() => null) : null;
+      if (!alive()) return;
+      info.remove();
+      if (!dev) {
+        append(devSec, 'p', 'No pudimos consultar el estado de desarrollo de esta sala.').className = 'sf-muted';
+        return;
+      }
+      const head = append(devSec, 'div', '');
+      head.className = 'sf-dev-head';
+      append(head, 'span', dev.repo ? 'Repo: ' + dev.repo : 'Sin repositorio configurado');
+      button(head, 'Actualizar', () => renderWorkspace(body, alive));
+      if (!dev.configured) {
+        append(devSec, 'p', 'Conectá github.token en Bóveda y configurá el repo de la sala para ver ramas y CI.').className = 'sf-muted';
+      } else {
+        const ciLabel = { passing: 'CI OK', failing: 'CI Falló', pending: 'CI Pendiente', none: 'Sin checks' };
+        const brSec = section('Ramas y CI (' + dev.branches.length + ')');
+        if (!dev.branches.length) append(brSec, 'p', 'Sin ramas detectadas.').className = 'sf-muted';
+        for (const b of dev.branches) {
+          const row = append(brSec, 'div', '');
+          row.className = 'sf-dev-row';
+          append(row, 'span', b.name + (b.protected ? ' 🔒' : '')).className = 'sf-dev-name';
+          append(row, 'code', b.sha).className = 'sf-dev-sha';
+          const pill = append(row, 'span', ciLabel[b.ci] || b.ci);
+          pill.className = 'sf-ci-pill is-' + b.ci;
+        }
+        const prSec = section('Pull Requests abiertos (' + dev.pulls.length + ')');
+        if (!dev.pulls.length) append(prSec, 'p', 'No hay PRs abiertos.').className = 'sf-muted';
+        for (const p of dev.pulls) {
+          const row = append(prSec, 'div', '');
+          row.className = 'sf-dev-row';
+          const link = append(row, 'a', '#' + p.number + ' ' + p.title);
+          link.href = p.url;
+          link.target = '_blank';
+          link.rel = 'noopener';
+          append(row, 'span', p.head + ' → ' + p.base + ' · ' + p.author).className = 'sf-muted';
+        }
+      }
+      const depSec = section('Últimos despliegues (' + (dev.deploys || []).length + ')');
+      if (!(dev.deploys || []).length) append(depSec, 'p', 'Sin despliegues registrados aún.').className = 'sf-muted';
+      for (const d of (dev.deploys || [])) {
+        const row = append(depSec, 'div', '');
+        row.className = 'sf-dev-row';
+        const ok = d.status === 'ok';
+        const pill = append(row, 'span', ok ? 'OK' : d.status);
+        pill.className = 'sf-ci-pill ' + (ok ? 'is-passing' : d.status === 'pending_approval' ? 'is-pending' : 'is-failing');
+        append(row, 'span', new Date(d.created_at).toLocaleString() + (d.error_code ? ' · ' + d.error_code : '')).className = 'sf-muted';
+      }
+      return;
+    }
+
     const desk = r.extra && r.extra.desk && r.extra.desk.project ? r.extra.desk : null;
     if (desk) {
       const owners = section('Responsables');
@@ -1659,4 +1726,154 @@
       }
     }
   };
+})();
+
+;(function initSuperadminConsole() {
+  async function apiJson(path, method, body) {
+    const res = await fetch('/api/v1' + path, {
+      method: method || 'GET',
+      credentials: 'include',
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || ('Error ' + res.status));
+    return data;
+  }
+
+  function openModal(status, refreshBtn) {
+    const existing = document.getElementById('sf-sa-modal');
+    if (existing) existing.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'sf-sa-modal';
+    wrap.className = 'sf-sa-backdrop';
+    const card = document.createElement('div');
+    card.className = 'sf-sa-card';
+    wrap.append(card);
+
+    const h = document.createElement('h3');
+    h.textContent = '🛡️ Consola Superadmin (2FA)';
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'sf-sa-close';
+    close.textContent = '×';
+    close.onclick = () => wrap.remove();
+    const top = document.createElement('div');
+    top.className = 'sf-sa-top';
+    top.append(h, close);
+    card.append(top);
+
+    const msg = document.createElement('p');
+    msg.className = 'sf-muted';
+    const err = document.createElement('p');
+    err.className = 'sf-sa-err';
+
+    const pwd = document.createElement('input');
+    pwd.type = 'password';
+    pwd.placeholder = 'Tu contraseña de acceso';
+    pwd.className = 'sf-sa-input';
+
+    const code = document.createElement('input');
+    code.type = 'text';
+    code.inputMode = 'numeric';
+    code.maxLength = 8;
+    code.placeholder = 'Código 2FA (6 dígitos)';
+    code.className = 'sf-sa-input';
+
+    const secretBox = document.createElement('div');
+    secretBox.className = 'sf-sa-secret';
+    secretBox.hidden = true;
+
+    const actions = document.createElement('div');
+    actions.className = 'sf-sa-actions';
+
+    if (status.unlocked) {
+      msg.textContent = 'Sesión superadmin activa hasta ' + new Date(status.unlockedUntil).toLocaleTimeString() + '.';
+      const lockBtn = document.createElement('button');
+      lockBtn.type = 'button';
+      lockBtn.className = 'sf-btn';
+      lockBtn.textContent = 'Bloquear ahora';
+      lockBtn.onclick = async () => {
+        await apiJson('/superadmin/lock', 'POST', {});
+        wrap.remove();
+        refreshBtn();
+      };
+      actions.append(lockBtn);
+      card.append(msg, actions);
+    } else if (!status.totpEnabled) {
+      msg.textContent = 'Primera configuración: ingresá tu contraseña para generar la clave TOTP (Google Authenticator / Authy).';
+      const genBtn = document.createElement('button');
+      genBtn.type = 'button';
+      genBtn.className = 'sf-btn';
+      genBtn.textContent = '1. Generar clave 2FA';
+
+      const enableBtn = document.createElement('button');
+      enableBtn.type = 'button';
+      enableBtn.className = 'sf-btn';
+      enableBtn.textContent = '2. Activar y entrar';
+      enableBtn.hidden = true;
+      code.hidden = true;
+
+      genBtn.onclick = async () => {
+        err.textContent = '';
+        try {
+          const setup = await apiJson('/superadmin/totp/setup', 'POST', { password: pwd.value });
+          secretBox.hidden = false;
+          secretBox.textContent = 'Clave Base32 para Authenticator/Authy: ' + setup.secret + '\nURI: ' + setup.otpauthUrl;
+          code.hidden = false;
+          enableBtn.hidden = false;
+          genBtn.hidden = true;
+        } catch (e) { err.textContent = e.message; }
+      };
+      enableBtn.onclick = async () => {
+        err.textContent = '';
+        try {
+          await apiJson('/superadmin/totp/enable', 'POST', { password: pwd.value, code: code.value });
+          wrap.remove();
+          location.reload();
+        } catch (e) { err.textContent = e.message; }
+      };
+      actions.append(genBtn, enableBtn);
+      card.append(msg, pwd, secretBox, code, err, actions);
+    } else {
+      msg.textContent = 'Ingresá tu contraseña y el código de 6 dígitos de tu app 2FA para desbloquear la sala.';
+      const unlockBtn = document.createElement('button');
+      unlockBtn.type = 'button';
+      unlockBtn.className = 'sf-btn';
+      unlockBtn.textContent = 'Desbloquear sala';
+      unlockBtn.onclick = async () => {
+        err.textContent = '';
+        try {
+          await apiJson('/superadmin/unlock', 'POST', { password: pwd.value, code: code.value });
+          wrap.remove();
+          location.reload();
+        } catch (e) { err.textContent = e.message; }
+      };
+      actions.append(unlockBtn);
+      card.append(msg, pwd, code, err, actions);
+    }
+
+    document.body.append(wrap);
+  }
+
+  async function mount() {
+    const status = await apiJson('/superadmin/status').catch(() => null);
+    if (!status || !status.isOwner) return;
+    let btn = document.getElementById('sf-sa-trigger');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'sf-sa-trigger';
+      btn.type = 'button';
+      btn.className = 'sf-sa-trigger';
+      document.body.append(btn);
+    }
+    const updateLabel = (st) => {
+      btn.textContent = st.unlocked ? '🔓 Superadmin' : '🛡️ Superadmin';
+      btn.onclick = () => openModal(st, () => apiJson('/superadmin/status').then(updateLabel).catch(() => {}));
+    };
+    updateLabel(status);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
+  else setTimeout(mount, 800);
 })();

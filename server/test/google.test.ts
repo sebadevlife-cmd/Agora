@@ -91,7 +91,7 @@ beforeAll(async () => {
   db = url ? createPgDb(url) : await createPgliteDb("memory://");
   if (url) await db.exec("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
   await migrate(db);
-  const seeded = await seedDemo(db, { password: TEST_PASSWORD });
+  const seeded = await seedDemo(db, { password: TEST_PASSWORD, samples: true });
   if (!seeded.created) throw new Error("La base de prueba no estaba vacía.");
   seed = seeded;
   const config = loadConfig({ NODE_ENV: "test" }, { pgliteDir: "memory://", outboxPollMs: 50, sseHeartbeatMs: 60_000 });

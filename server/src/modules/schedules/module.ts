@@ -36,7 +36,7 @@ registerMaintenance("outbox.prune", async (runtime) => {
 });
 
 registerPackSeed("schedules", async (db, seed) => {
-  await seedLegacyRoutines(db, seed);
+  if (seed.samples !== false) await seedLegacyRoutines(db, seed);
 });
 
 const roomParams = z.object({ roomId: z.string() });

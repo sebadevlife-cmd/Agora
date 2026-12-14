@@ -41,76 +41,25 @@
   function stamp(date = new Date()) {
     return { time: clock(date), createdAt: date.toISOString() };
   }
-  function todayAt(time) {
-    const [hours, minutes] = time.split(":").map(Number);
-    const date = new Date();
-    date.setHours(hours, minutes, 0, 0);
-    return date;
-  }
   function makeVersion(artifact, label, author, note, date, id = uid()) {
     return { id, label, ...stamp(date), author, note, artifact: clone(artifact) };
   }
   function makeMessage(author, text, date, id = uid()) {
     return { id, author, text, ...stamp(date) };
   }
-  function documentPiece(name, headline, subtitle, points) {
-    return { type: "document", name, headline, subtitle, points, color: palette.azul };
-  }
-  function posterPiece() {
-    return {
-      type: "poster", name: "Cartel de campaña", headline: "forma.",
-      subtitle: "Objetos para habitar.", color: palette.azul, points: []
-    };
-  }
-  function seedRoom(id, name, kind, icon, description, members, artifact, firstMessage) {
-    const author = members.find(member => people[member]?.type === "agent") || currentUser;
-    const version = makeVersion(artifact, "v1.0", author, "Primera versión", todayAt("09:10"), id + "-v0");
-    const message = makeMessage(author, firstMessage, todayAt("09:10"), id + "-m0");
-    return {
-      id, name, kind, icon, description, members, artifact,
-      versions: [version], messages: [{ ...message, versionId: version.id }]
-    };
+  function seedRoom(id, name, kind, icon, description, members) {
+    return { id, name, kind, icon, description, members, artifact: null, versions: [], messages: [] };
   }
   function seed() {
-    const forma = seedRoom("forma", "Lanzamiento Forma", "project", "orbit",
-      "Campaña de lanzamiento de la colección Forma.", ["seba", "nico", "clara", "julia"], posterPiece(), "");
-    const earlierPoster = { ...posterPiece(), color: palette.negro, subtitle: "Diseño para todos los días." };
-    const todayVersion = (artifact, label, note, time, id) =>
-      makeVersion(artifact, label, "clara", note, todayAt(time), id);
-    forma.versions = [
-      todayVersion(forma.artifact, "v1.2", "Cartel en azul cobalto", "10:44", "forma-v2"),
-      todayVersion({ ...earlierPoster, color: palette.azul }, "v1.1", "Primera prueba de color", "10:23", "forma-v1"),
-      todayVersion(earlierPoster, "v1.0", "Composición inicial", "09:50", "forma-v0")
-    ];
-    forma.messages = [
-      makeMessage("seba", "Equipo, arranquemos con la identidad visual de Forma. Quiero que la pieza de lanzamiento ponga el objeto en primer plano.", todayAt("10:41"), "forma-m1"),
-      makeMessage("nico", "Me quedaría con una idea simple: objetos para habitar. Habla de cómo se vive el diseño y nos da un hilo para toda la campaña.", todayAt("10:42"), "forma-m2"),
-      { ...makeMessage("clara", "Probé la composición con azul cobalto y un fondo cálido. Les dejo la nueva versión del cartel en la mesa de trabajo.", todayAt("10:44"), "forma-m3"), versionId: "forma-v2" }
-    ];
     return {
       schemaVersion: 1, revision: 0, activeRoomId: "forma",
       rooms: [
-        seedRoom("marketing", "Marketing", "department", "megaphone", "Planificación de campañas y contenidos.",
-          ["seba", "nico", "ines"], documentPiece("Plan editorial", "Plan editorial de diciembre",
-            "Las piezas que vamos a preparar este mes.", ["Definir el foco de la campaña.", "Acordar el calendario de publicaciones.", "Revisar el rendimiento de las piezas."]),
-          "Dejé el plan editorial abierto. Podemos sumar acciones para la próxima campaña."),
-        seedRoom("producto", "Producto", "department", "box", "Investigación y desarrollo de producto.",
-          ["seba", "julia", "teo"], documentPiece("Hoja de ruta", "Próximo ciclo de producto",
-            "Prioridades para la siguiente iteración.", ["Agrupar hallazgos de entrevistas.", "Prototipar el recorrido de alta.", "Validar la propuesta con el equipo."]),
-          "Ya está la hoja de ruta del próximo ciclo. Podemos ajustar las prioridades juntos."),
-        seedRoom("finanzas", "Finanzas", "department", "chart", "Presupuestos y seguimiento financiero.",
-          ["seba", "leo"], documentPiece("Revisión de presupuesto", "Presupuesto operativo",
-            "Decisiones para el cierre del mes.", ["Revisar compromisos de proveedores.", "Consolidar los gastos del período.", "Acordar la reserva del próximo mes."]),
-          "Preparé los puntos para revisar el presupuesto de este mes."),
-        forma,
-        seedRoom("marca", "Identidad de marca", "project", "shapes", "Lenguaje visual y verbal de la marca.",
-          ["seba", "clara", "ines"], documentPiece("Guía de marca", "Una voz para la marca",
-            "Criterios compartidos para escribir y diseñar.", ["Hablar con claridad y cercanía.", "Dar protagonismo al producto.", "Usar ejemplos concretos."]),
-          "Abrí la guía de marca con tres criterios que podemos refinar."),
-        seedRoom("web", "Web corporativa", "project", "globe", "Diseño y contenido del nuevo sitio.",
-          ["seba", "julia", "teo"], documentPiece("Mapa del sitio", "Estructura de la web",
-            "Secciones para la primera versión.", ["Portada y propuesta de valor.", "Catálogo de productos.", "Contacto y preguntas frecuentes."]),
-          "Dejé una primera estructura del sitio para que podamos revisarla.")
+        seedRoom("marketing", "Marketing", "department", "megaphone", "Planificación de campañas y contenidos.", ["seba", "nico", "ines"]),
+        seedRoom("producto", "Producto", "department", "box", "Investigación y desarrollo de producto.", ["seba", "julia", "teo"]),
+        seedRoom("finanzas", "Finanzas", "department", "chart", "Presupuestos y seguimiento financiero.", ["seba", "leo"]),
+        seedRoom("forma", "Lanzamiento Forma", "project", "orbit", "Campaña de lanzamiento de la colección Forma.", ["seba", "nico", "clara", "julia"]),
+        seedRoom("marca", "Identidad de marca", "project", "shapes", "Lenguaje visual y verbal de la marca.", ["seba", "clara", "ines"]),
+        seedRoom("web", "Web corporativa", "project", "globe", "Diseño y contenido del nuevo sitio.", ["seba", "julia", "teo"])
       ]
     };
   }
@@ -120,8 +69,8 @@
       if (!serialized) return null;
       const parsed = JSON.parse(serialized);
       if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.rooms) || !parsed.rooms.length) return null;
-      const valid = parsed.rooms.every(room => room.id && room.name && room.artifact?.type &&
-        Array.isArray(room.members) && Array.isArray(room.messages) && Array.isArray(room.versions) && room.versions.length);
+      const valid = parsed.rooms.every(room => room.id && room.name && (!room.artifact || room.artifact.type) &&
+        Array.isArray(room.members) && Array.isArray(room.messages) && Array.isArray(room.versions));
       return valid ? parsed : null;
     } catch {
       return null;
@@ -159,13 +108,10 @@
     refresh(state);
     const members = memberIds([currentUser, ...memberIds(options.members)]);
     const description = normalizeText(options.description).slice(0, 500);
-    const artifact = options.type === "poster" ? {
-      ...posterPiece(), name: "Cartel de " + name, headline: name, subtitle: description
-    } : { ...documentPiece("Documento de trabajo", name, description, []), ...structuredClone(options.brief) };
     const room = {
       id: uid(), name, kind: options.kind === "department" ? "department" : "project", icon: "folder",
-      description, members, artifact, messages: [],
-      versions: [makeVersion(artifact, "v1.0", currentUser, "Creación de la pieza", new Date())]
+      description, members, artifact: null, messages: [],
+      versions: []
     };
     state.rooms.push(room);
     save(state);
@@ -186,7 +132,7 @@
     return typeof value === "string" && /^#[\da-f]{6}$/i.test(value);
   }
   function applyEdit(room, patch, note, author) {
-    if (!patch || typeof patch !== "object") return null;
+    if (!room.artifact || !patch || typeof patch !== "object") return null;
     const next = { ...room.artifact };
     const limits = { name: 140, headline: 240, subtitle: 1000 };
     for (const [key, value] of Object.entries(patch)) {
@@ -310,12 +256,13 @@
     const target = folded(text);
     const mention = available.find(id => new RegExp("(?:^|\\s)@?" + folded(people[id].name) + "\\b").test(target));
     if (mention) return mention;
-    if (room.artifact.type === "poster" && available.includes("clara")) return "clara";
+    if (room.artifact?.type === "poster" && available.includes("clara")) return "clara";
     return available[0];
   }
   function defaultReply(room, message) {
     const artifact = room.artifact;
     if (message.attachment) return "Recibí «" + message.attachment.name + "». Quedó disponible en la conversación.";
+    if (!artifact) return "La mesa todavía está vacía.";
     if (/\b(resumen|resumir|estado|resumime)\b/.test(folded(message.text))) {
       const detail = artifact.type === "poster" ? [artifact.headline, artifact.subtitle].filter(Boolean).join(" ") : artifact.points.join(" ");
       return "Vamos por " + room.versions[0].label + " de «" + artifact.name + "». " + (detail || "Podemos sumar el primer punto.");
@@ -334,7 +281,7 @@
     if (existing) return existing;
     const agent = respondingMember(room, source.text);
     if (!agent) return null;
-    const change = requestedUpdate(room.artifact, source.text);
+    const change = room.artifact ? requestedUpdate(room.artifact, source.text) : null;
     const version = change ? applyEdit(room, change.patch, change.note, agent) : null;
     const text = version
       ? change.reply + " Ya podés ver la versión " + version.label + " en la mesa de trabajo."

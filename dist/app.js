@@ -149,6 +149,8 @@
   // Modo: offline (file:// o servir.mjs, demo en localStorage) o en vivo contra la API.
   let M = null;
   let boot = await Api.detect();
+  // El cartel de login se arma antes de saber quién sos: sin el copy cargado muestra las claves crudas.
+  await window.AgoraI18n?.load();
   if (boot.mode === "login") boot = await loginFlow();
   const live = boot.mode === "live";
   if (live) {
@@ -193,7 +195,7 @@
           : (en ? "Writing…" : "Escribiendo…");
         return `<article class="msg is-provisional">${avatar(job.agentId,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(name || "El agente")}</strong>${role}<span class="msg-status is-provisional">${esc(label)}</span></div><div class="msg-part"><p>${esc(job.draft)}</p></div></div></article>`;
       }
-      const action = job.absence || (job.writing ? "está escribiendo…" : "está pensando…");
+      const action = job.absence || agentProgressLabel(job, en);
       return `<div class="feedback-line"${job.absence ? ' title="Inferencia no disponible"' : ""}>${icon("sparkles",14)}${esc((name || "El agente") + " " + action)}</div>`;
     }).join("");
     if (statusMarkup !== lines) {
@@ -203,8 +205,27 @@
     agentStatus.hidden = !lines;
   }
 
+  function agentProgressLabel(job, en) {
+    if (job.activity && !en) return job.activity;
+    if (job.writing) return en ? "is writing…" : "está escribiendo…";
+    if (job.tool?.startsWith("github.read_") || job.tool === "github.list_tree") {
+      return en ? "is reading the repository…" : "está leyendo el repositorio…";
+    }
+    if (job.tool?.startsWith("desk.")) {
+      return en ? "is working on the workbench…" : "está trabajando en la mesa…";
+    }
+    if (job.tool === "ops.server_read" || job.phase === "Leyendo el servidor") {
+      return en ? "is reading the server…" : "está consultando el servidor…";
+    }
+    if (job.tool) return en ? "is using a tool…" : "está usando una herramienta…";
+    if (job.phase === "Leyendo el contexto de la sala") {
+      return en ? "is reading the room context…" : "está leyendo el contexto de la sala…";
+    }
+    return en ? "is thinking…" : "está pensando…";
+  }
+
   function trackAgentJob(key, room, agentId, absence, expires = false) {
-    const job = { roomId: room, agentId, absence, writing: false, draft: "", provisional: false };
+    const job = { roomId: room, agentId, absence, writing: false, draft: "", provisional: false, phase: "", tool: "", activity: "" };
     jobs.set(key, job);
     if (!expires) return;
     setTimeout(() => {
@@ -297,6 +318,84 @@
   function driveRow(file) {
     return `<button class="file-row" data-act="open-drive" data-id="${esc(file.id)}"><span class="file-icon">${icon(file.mime.startsWith("image/")?"image":"paperclip",17)}</span><span class="file-info"><strong>${esc(file.name)}</strong><small>${kb(file.size)} · ${esc(M.people[file.uploadedBy.id].name)}${file.folder?" · "+esc(file.folder):""}</small></span><span class="end">${icon("arrow-up-right",14)}</span></button>`;
   }
+  function blockSpanEnd(text, start) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < text.length; i++) {
+      const ch = text[i];
+      if (esc) { esc = false; continue; }
+      if (ch === "\\") { esc = true; continue; }
+      if (ch === '"') { inStr = !inStr; continue; }
+      if (inStr) continue;
+      if (ch === "{") depth++;
+      else if (ch === "}") { depth--; if (depth === 0) return i; }
+    }
+    return -1;
+  }
+  function messageBlocks(raw) {
+    const re = /⟦(credencial|card|suggestions|secret)⟧/g;
+    const spans = [];
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const start = m.index;
+      const after = raw.slice(start + m[0].length);
+      let end = start + m[0].length;
+      const brace = after.indexOf("{");
+      if (brace !== -1) {
+        const bEnd = blockSpanEnd(after, brace);
+        if (bEnd !== -1) end = start + m[0].length + brace + (bEnd - brace + 1);
+      }
+      spans.push({ start, end, type: m[1] });
+    }
+    let clean = raw;
+    for (let i = spans.length - 1; i >= 0; i--) clean = clean.slice(0, spans[i].start) + clean.slice(spans[i].end);
+    const blocks = spans.map(span => {
+      const payload = raw.slice(span.start + "⟦" + span.type + "⟧".length, span.end);
+      let json = null;
+      if (payload.trim().startsWith("{")) { try { json = JSON.parse(payload); } catch {} }
+      return { type: span.type, json };
+    });
+    return { text: clean.trim(), blocks };
+  }
+  function credentialHtml(meta) {
+    const credBrowse = esc(meta.browseUrl || (meta.provider === "gemini" ? "https://aistudio.google.com/apikey" : "https://chatgpt.com/"));
+    return `<form class="credential-card" autocomplete="off" data-browse="${credBrowse}"><p>La clave se guarda en la bóveda de la empresa. No queda en el chat y el agente no la ve.</p><label>Proveedor<select name="kind"><option value="openai"${meta.provider==="openai"?" selected":""}>OpenAI / Codex</option><option value="gemini"${meta.provider==="gemini"?" selected":""}>Gemini</option></select></label><label>Nombre<input name="name" value="${esc(meta.provider === "gemini" ? "Gemini" : "OpenAI")}" maxlength="80"></label><label>Clave o token<input name="key" type="password" autocomplete="off" spellcheck="false"></label><div class="credential-actions"><button type="button" class="muted-btn" data-act="credential-browse">Abrir el navegador</button><button type="button" class="muted-btn" data-act="credential-save">Guardar</button></div><small class="credential-note">Abrí el sitio del proveedor, iniciá sesión y copiá el token al campo. La clave no vuelve sola al chat.</small></form>`;
+  }
+  function cardHtml(json) {
+    let html = `<div class="ui-block ui-card">`;
+    if (json && json.title) html += `<h4>${esc(json.title)}</h4>`;
+    if (json && json.text) html += `<p>${esc(json.text)}</p>`;
+    if (json && Array.isArray(json.buttons) && json.buttons.length) {
+      html += `<div class="ui-block-buttons">`;
+      for (const b of json.buttons) {
+        if (b.kind === "link" && b.url) html += `<button type="button" class="muted-btn" data-act="ui-link" data-url="${esc(b.url)}">${esc(b.label)}</button>`;
+        else html += `<button type="button" class="muted-btn" data-act="ui-action" data-id="${esc(b.id)}" data-label="${esc(b.label)}">${esc(b.label)}</button>`;
+      }
+      html += `</div>`;
+    }
+    html += `</div>`;
+    return html;
+  }
+  function suggestionsHtml(json) {
+    const options = json && Array.isArray(json.options) ? json.options : [];
+    return `<div class="ui-block ui-suggestions">${options.map(o => `<button type="button" class="suggestion-chip" data-act="ui-suggestion" data-text="${esc(o)}">${esc(o)}</button>`).join("")}</div>`;
+  }
+  function secretHtml(json) {
+    const name = json && json.name ? json.name : "";
+    let html = `<form class="ui-block ui-secret" autocomplete="off">`;
+    if (json && json.label) html += `<p>${esc(json.label)}</p>`;
+    if (json && json.hint) html += `<small class="credential-note">${esc(json.hint)}</small>`;
+    html += `<label>Valor<input name="value" type="text" placeholder="Valor del secreto ${esc(name)}"></label><div class="credential-actions"><button type="button" class="muted-btn" data-act="secret-save" data-name="${esc(name)}">Guardar</button></div></form>`;
+    return html;
+  }
+  function renderBlockHtml(block) {
+    if (block.type === "credential") return credentialHtml(block.json || {});
+    if (block.type === "card") return cardHtml(block.json || {});
+    if (block.type === "suggestions") return suggestionsHtml(block.json || {});
+    if (block.type === "secret") return secretHtml(block.json || {});
+    return "";
+  }
   function renderChat(scroll=false) {
     const r=current(), board=$("messages"), previous=board.scrollTop;
     $("composer-region").hidden=tab==="files";
@@ -341,13 +440,13 @@
           return true;
         }).map(item => {
           const raw = String(item.text || "");
-          const asksCredential = raw.includes("⟦credencial⟧");
-          const visible = raw.replaceAll("⟦credencial⟧", "").trim();
+          const blockInfo = messageBlocks(raw);
+          const visible = blockInfo.text.trim();
           const text = visible ? `<p>${esc(visible)}</p>${p.type === "agent" ? `<button type="button" class="msg-speak" data-act="speak" data-id="${esc(item.id)}" aria-label="Leer en voz alta">${icon("volume-2", 13)}</button>` : ""}` : "";
-          const credential = asksCredential ? `<form class="credential-card" autocomplete="off"><p>La clave se guarda en la bóveda de la empresa. No queda en el chat y el agente no la ve.</p><label>Proveedor<select name="kind"><option value="openai">OpenAI / Codex</option><option value="gemini">Gemini</option></select></label><label>Nombre<input name="name" value="OpenAI" maxlength="80"></label><label>Clave o token<input name="key" type="password" autocomplete="off" spellcheck="false"></label><div class="credential-actions"><button type="button" class="muted-btn" data-act="credential-browse">Abrir el navegador</button><button type="button" class="muted-btn" data-act="credential-save">Guardar</button></div><small class="credential-note">OpenAI no devuelve el token de la suscripción a Ágora. El navegador abre el sitio para que inicies sesión y copies el token al campo. Gemini pide una clave que empieza con AIza.</small></form>` : "";
+          const blocksHtml = blockInfo.blocks.map(renderBlockHtml).join("");
           const attachment = item.attachment ? fileRow(item) : "";
           const piece = item.versionId && !shownVersions.has(item.versionId) ? (shownVersions.add(item.versionId), pieceLink(r.versions.find(v => v.id === item.versionId))) : "";
-          return `<div class="msg-part" data-id="${esc(item.id)}">${text}${credential}${attachment}${piece}</div>`;
+          return `<div class="msg-part" data-id="${esc(item.id)}">${text}${blocksHtml}${attachment}${piece}</div>`;
         }).join("");
         return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}${m.inferenceModel?`<span class="role-badge">${esc(m.inferenceModel)}</span>`:""}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;
       }).join("") || `<div class="empty-area"><h3>${esc(t("chat.emptyTitle"))}</h3><p>${esc(t("chat.emptyBody"))}</p></div>`;
@@ -755,7 +854,58 @@
       const age = Date.now() - lastAgentAt(room, room.extra && room.extra.pulse);
       pulseTimer = window.setTimeout(paintPulse, Math.max(250, 20000 - age + 40));
     }
+    const pm = $("pulse-menu");
+    if (pm) {
+      const pulse = (room.extra && room.extra.pulse) || {};
+      const pauseBtn = pm.querySelector('[data-pulse="pause"] .rail-label');
+      if (pauseBtn) pauseBtn.textContent = pulse.paused ? "Reanudar agentes" : "Pausar agentes";
+      const level = pulse.autonomy || "autonomous";
+      pm.querySelectorAll("[data-autonomy]").forEach(b => b.setAttribute("aria-pressed", b.dataset.autonomy === level ? "true" : "false"));
+    }
   }
+  $("room-pulse")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const pm = $("pulse-menu"), btn = $("room-pulse");
+    if (!pm || !btn) return;
+    const open = pm.hidden;
+    pm.hidden = !open;
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  $("pulse-menu")?.addEventListener("click", async (e) => {
+    const room = !viewingHome && current();
+    if (!room) return;
+    const act = e.target.closest("[data-pulse]");
+    const auto = e.target.closest("[data-autonomy]");
+    if (act) {
+      const kind = act.dataset.pulse;
+      const paused = !(room.extra && room.extra.pulse && room.extra.pulse.paused);
+      const r = await fetch(`/api/v1/rooms/${room.id}/pulse/${kind}`, {
+        method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
+        body: JSON.stringify(kind === "pause" ? { paused } : {})
+      });
+      const res = r.ok ? await r.json().catch(() => null) : null;
+      if (res && res.pulse) { room.extra = { ...(room.extra || {}), pulse: res.pulse }; paintPulse(); }
+      $("pulse-menu").hidden = true;
+      $("room-pulse")?.setAttribute("aria-expanded", "false");
+    } else if (auto) {
+      const level = auto.dataset.autonomy;
+      const r = await fetch(`/api/v1/rooms/${room.id}/pulse/autonomy`, {
+        method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ level })
+      });
+      const res = r.ok ? await r.json().catch(() => null) : null;
+      if (res && res.pulse) { room.extra = { ...(room.extra || {}), pulse: res.pulse }; paintPulse(); }
+      $("pulse-menu").hidden = true;
+      $("room-pulse")?.setAttribute("aria-expanded", "false");
+    }
+  });
+  document.addEventListener("click", (e) => {
+    const pm = $("pulse-menu");
+    if (pm && !pm.hidden && !e.target.closest("#pulse-menu") && !e.target.closest("#room-pulse")) {
+      pm.hidden = true;
+      $("room-pulse")?.setAttribute("aria-expanded", "false");
+    }
+  });
   function render() {
     window.AgoraI18n?.apply();
     paintPulse();
@@ -805,7 +955,7 @@
   function revealDecision() {
     const anchor = decisionAnchor;
     if (!anchor || anchor.roomId !== roomId) return;
-    const message = decisionMessage(current(), anchor);
+    const message = (anchor.messageId && (current()?.messages || []).find((entry) => entry.id === anchor.messageId)) || decisionMessage(current(), anchor);
     decisionAnchor = null;
     const board = $("messages");
     if (!message) { board.scrollTop = board.scrollHeight; return; }
@@ -858,7 +1008,12 @@
           else if(!payload.retrying){
             if(!jobs.has(key))trackAgentJob(key,id,job.agentId);
             const tracked=jobs.get(key);
-            tracked.writing=job.progress?.message==="Escribiendo";
+            tracked.absence=undefined;
+            tracked.phase=job.progress?.message||"";
+            tracked.tool=job.progress?.tool||"";
+            tracked.activity=typeof job.progress?.activity==="string"?job.progress.activity:"";
+            tracked.writing=tracked.phase==="Escribiendo";
+            if(tracked.tool){tracked.draft="";tracked.provisional=false;}
             if(job.progress?.provisional&&job.progress?.text){
               tracked.provisional=true;
               tracked.draft=String(job.progress.text);
@@ -892,8 +1047,8 @@
       const authorId=event.data?.payload?.message?.author?.id;
       if(authorId)for(const tracked of jobs.values()){if(tracked.roomId===id&&tracked.agentId===authorId){tracked.draft="";tracked.provisional=false;}}
     }
-    if(type==="tool.approval_requested")toast("Un agente pide aprobación para usar una herramienta. Abrí Workflows o Tools para revisarlo.");
-    if(type.startsWith("workflow.")||type==="room.member_removed")window.AgoraApprovals?.refresh();
+    if(type==="tool.approval_requested")toast("Un agente pide aprobación para usar una herramienta. La ves en Avisos.");
+    if(type.startsWith("workflow.")||type.startsWith("alert.")||type.startsWith("tool.approval_")||type==="desk.updated"||type==="room.member_removed")window.AgoraApprovals?.refresh();
     window.AgoraSurface?.notify(id,event);
     if (!viewingHome && id === roomId) {
       const liveJob = event?.data?.payload?.job;
@@ -1200,9 +1355,9 @@
       case "attach":$("file-input").click();break;
       case "credential": M.post(state, roomId, "⟦credencial⟧"); renderChat(true); break;
       case "credential-browse": {
-        const kind = button.closest("form")?.kind?.value;
-        window.open(kind === "gemini" ? "https://aistudio.google.com/apikey" : "https://chatgpt.com/", "_blank", "noopener");
-        toast(kind === "gemini" ? "Creá la clave en AI Studio y pegala en el campo. Empieza con AIza." : "Iniciá sesión en ChatGPT. El token no vuelve solo: copialo al campo, no al chat.");
+        const url = button.closest("form")?.dataset?.browse || "https://chatgpt.com/";
+        window.open(url, "_blank", "noopener");
+        toast("Iniciá sesión en el sitio del proveedor y copiá el token al campo. No vuelve solo al chat.");
         break;
       }
       case "credential-save": {
@@ -1225,6 +1380,10 @@
         }).catch((error) => toast(error.message || "No se pudo guardar."));
         break;
       }
+      case "ui-link":window.open(button.dataset.url,"_blank","noopener");break;
+      case "ui-action":{const bid=button.dataset.id||"";if(bid.startsWith("approve:")){const aid=bid.slice(8);Api.api.post(`/rooms/${roomId}/approvals/${aid}/approve`,{}).then(()=>renderChat(true)).catch((e)=>toast(e.message||"No se pudo aprobar."));}else if(bid.startsWith("reject:")){const aid=bid.slice(7);Api.api.post(`/rooms/${roomId}/approvals/${aid}/reject`,{}).then(()=>renderChat(true)).catch((e)=>toast(e.message||"No se pudo rechazar."));}else{toast("Acción no disponible.");}break;}
+      case "ui-suggestion":{const input=$("input");input.value=button.dataset.text;input.focus();break;}
+      case "secret-save":{const form=button.closest("form");const name=button.dataset.name;const value=form?form.querySelector("input")?.value.trim():"";if(!value){toast("El valor está vacío.");break;}Promise.resolve().then(async()=>{await Api.api.put("/secrets/"+encodeURIComponent(name),{value});toast("Secreto guardado.");}).catch((e)=>toast(e.message||"No se pudo guardar."));break;}
       case "dictate":dictate();break;
       case "speak-toggle":
         speakAloud=!speakAloud;

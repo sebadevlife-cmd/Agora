@@ -455,7 +455,7 @@ function readStoredPhones(dir: string): Map<string, string> {
   }
   for (const name of names) {
     const match = /^lid-mapping-(\d+)_reverse\.json$/.exec(name);
-    if (!match) continue;
+    if (!match?.[1]) continue;
     try {
       const digits = String(JSON.parse(readFileSync(path.join(dir, name), "utf8"))).replace(/\D/g, "");
       if (/^\d{8,15}$/.test(digits)) phones.set(match[1], digits);

@@ -69,7 +69,9 @@ describe("Soul de la sala", () => {
     const { room } = await rooms.createRoom(t.db, t.actor("seba"), { name: "Sala sin alma", members: [{ type: "human", id: t.seed.users.julia! }] });
     const inherited = (await get("julia", `/rooms/${room.id}/soul`)).json().soul;
     expect(inherited).toMatchObject({ source: "org", version: 0 });
-    expect(inherited.fields.purpose).toContain("orgullosos");
+    // La sala hereda el texto de la organización, no una copia fija del test.
+    const orgPurpose = (await get("julia", "/soul/default")).json().soul.fields.purpose as string;
+    expect(inherited.fields.purpose).toBe(orgPurpose);
 
     const own = await put("julia", `/rooms/${room.id}/soul`, { baseVersion: 0, markdown: "Propio", fields: { purpose: "Probar" } });
     expect(own.json().soul).toMatchObject({ source: "room", version: 1 });
@@ -116,7 +118,7 @@ describe("Soul de la sala", () => {
     const [room] = await t.db.query<RoomRow>("SELECT * FROM room WHERE id = $1", [t.seed.rooms.finanzas]);
     const sections = await buildContext({
       db: t.db, actor: t.actor("seba"), room: room!, role: "owner",
-      agent: { id: "a", name: "Leo", role: "Finanzas", slug: "leo" },
+      agent: { id: t.seed.agents.teo!, name: "Leo", role: "Finanzas", slug: "leo" },
       config: { knowledge: [], memory: { preferences: [] } } as unknown as AgentConfig,
       instruction: "Cerrá el mes", sourceMessage: null
     });
@@ -125,11 +127,16 @@ describe("Soul de la sala", () => {
 });
 
 describe("interfaz web", () => {
-  it("sirve dist/ en la raíz sin romper los 404 de la API", async () => {
+  it("sirve la landing en la raíz y la app en /workspace.html sin romper los 404 de la API", async () => {
+    // La raíz es la landing comercial; la app vive en /workspace.html (ver CONTINUAR.md).
     const index = await t.app.inject({ method: "GET", url: "/" });
     expect(index.statusCode).toBe(200);
     expect(index.headers["content-type"]).toContain("text/html");
-    expect(index.body).toContain("ágora");
+    expect(index.body.toLowerCase()).toContain("rooms");
+    expect(index.body).toContain("workspace.html");
+    const workspace = await t.app.inject({ method: "GET", url: "/workspace.html" });
+    expect(workspace.statusCode).toBe(200);
+    expect(workspace.body.toLowerCase()).toContain("ágora");
     const script = await t.app.inject({ method: "GET", url: "/app.js" });
     expect(script.statusCode).toBe(200);
     const missing = await get("seba", "/no-existe");
