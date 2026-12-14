@@ -71,6 +71,18 @@ export const realAwsTransport: AwsTransport = {
 
 let override: AwsTransport | null = null;
 
+/**
+ * Modo pedido por entorno, sólo fuera de producción:
+ * - "double": el doble local (lo instala src/server.ts al arrancar).
+ * - "none": corta el transporte para ver el error limpio, sin llamar a AWS.
+ * Cualquier otro valor usa el transporte real.
+ */
+export function awsTransportMode(): "double" | "none" | "real" {
+  if (process.env.NODE_ENV === "production") return "real";
+  const mode = (process.env.AWS_TRANSPORT ?? "").trim().toLowerCase();
+  return mode === "double" || mode === "none" ? mode : "real";
+}
+
 /** Instala un doble (tests) o vuelve al transporte real con null. */
 export function setAwsTransport(transport: AwsTransport | null): void {
   override = transport;
@@ -82,6 +94,13 @@ export function hasAwsTransport(): boolean {
 
 export function transportFor(): AwsTransport {
   if (override) return override;
+  const mode = awsTransportMode();
+  if (mode === "none") {
+    throw new AppError(500, "aws_transport_not_configured", "El conector no tiene transporte configurado: no se llama a AWS.");
+  }
+  if (mode === "double") {
+    throw new AppError(500, "aws_transport_not_configured", "Falta instalar el doble local del conector al arrancar.");
+  }
   if (process.env.NODE_ENV === "test") {
     // El CI normal no gasta un peso ni depende de la red.
     throw new AppError(500, "aws_transport_not_configured", "Las pruebas no llaman a AWS: falta registrar un doble con setAwsTransport().");

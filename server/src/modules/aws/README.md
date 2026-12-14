@@ -115,3 +115,18 @@ npx vitest run test/aws-connector.test.ts test/aws-flow.test.ts
 ```
 
 Ninguna prueba llama a AWS: `setAwsTransport(createAwsDouble())` reemplaza la red.
+
+## Desarrollo local sin AWS
+
+El doble vive en `double.ts` (lo comparten las pruebas y el servidor de desarrollo).
+
+```bash
+cd server
+AWS_TRANSPORT=double npm run dev   # instala el doble al arrancar; nunca llama a AWS
+AWS_TRANSPORT=none   npm run dev   # sin transporte: la corrida falla con aws_transport_not_configured
+```
+
+Ambos modos se ignoran con `NODE_ENV=production`. Con `none`, el primer paso de la
+corrida (S3) falla de inmediato y la corrida queda `failed` con el mensaje, en vez
+de quedar «en curso»: los errores de configuración no se reintentan, y si la cola
+de trabajos agota los reintentos, `onFailed` cierra la corrida.
