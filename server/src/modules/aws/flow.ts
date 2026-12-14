@@ -52,14 +52,26 @@ async function runStep<T>(state: FlowState, service: AwsService, toolId: string,
   if (!actor) throw new AppError(500, "aws_run_without_actor", "La corrida no tiene autor.");
   const key = `aws:${service}`;
   const started = Date.now();
-  const result: ToolResult = await executeTool(state.job.runtime, {
-    toolId,
-    args: { connectionId: state.run.connection_id, runId: state.run.id, ...args },
-    actor,
-    roomId: state.run.room_id,
-    job: state.job,
-    stepKey: key
-  });
+  let result: ToolResult;
+  try {
+    result = await executeTool(state.job.runtime, {
+      toolId,
+      args: { connectionId: state.run.connection_id, runId: state.run.id, ...args },
+      actor,
+      roomId: state.run.room_id,
+      job: state.job,
+      stepKey: key
+    });
+  } catch (error) {
+    const code = error instanceof AppError ? error.code : "aws_step_failed";
+    const message = error instanceof Error ? error.message : "Falló el paso del conector.";
+    // Transporte ausente o configuración rota: no se reintenta, la corrida falla visible.
+    const permanent = code === "aws_transport_not_configured" || (error instanceof AppError && error.statusCode < 500);
+    if (!permanent) throw error;
+    mergeStep(state, { key, service, toolId, status: "error", summary: message, errorCode: code, latencyMs: Date.now() - started, at: new Date().toISOString() });
+    await saveRunSteps(state.job.db, state.run.id, state.steps, "running");
+    throw new AwsStepError(code, message);
+  }
   const at = new Date().toISOString();
   if (!result.ok) {
     mergeStep(state, { key, service, toolId, status: "error", summary: result.error.message, errorCode: result.error.code, latencyMs: Date.now() - started, at });
@@ -161,6 +173,16 @@ registerJobHandler("aws.simulation_return", {
       }
       throw error;
     }
+  },
+  // Si la cola agota los reintentos, la corrida no puede quedarse «en curso».
+  async onFailed(runtime, job, error) {
+    const runId = String(job.payload?.runId ?? "");
+    if (!runId) return;
+    await runtime.db.tx(async (q) => {
+      const [run] = await q.query<AwsRunRow>("SELECT * FROM aws_run WHERE id = $1 AND org_id = $2", [runId, job.org_id]);
+      if (!run || run.status !== "running") return;
+      await finishRun(q, run, { status: "failed", steps: run.steps ?? [], error });
+    });
   }
 });
 

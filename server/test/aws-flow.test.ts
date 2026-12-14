@@ -237,4 +237,23 @@ describe("flujo de la devolución sobre la simulación clínica", () => {
     }
     await grantAws(t, cookie, forma, connectionId, { agentIds: [] });
   }, 60_000);
+
+  it("sin transporte la corrida falla visible, no se queda en curso", async () => {
+    setAwsTransport(null);
+    clearAwsSessions();
+    try {
+      const started = await startRun("run-sin-transporte");
+      expect(started.status).toBe(202);
+      await rt().queue.drain();
+
+      const { run } = (await seba.get(`/rooms/${forma}/aws/runs/${started.runId}`)).json();
+      expect(run.status).toBe("failed");
+      expect(run.error.code).toBe("aws_transport_not_configured");
+      expect(run.steps.find((step: { key: string }) => step.key === "aws:s3").errorCode).toBe("aws_transport_not_configured");
+    } finally {
+      setAwsTransport(double);
+      clearAwsSessions();
+      double.reset();
+    }
+  }, 60_000);
 });

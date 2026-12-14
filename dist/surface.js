@@ -1367,6 +1367,8 @@
     const labels = { s3: 'S3', opensearch: 'OpenSearch', bedrock: 'Bedrock', apigw: 'API Gateway', lambda: 'Lambda', sagemaker: 'SageMaker', dynamodb: 'DynamoDB' };
     const services = Object.keys(labels);
     const current = view.connections.find(connection => connection.grant);
+    // Una concesión sin servicios todavía no dice nada: mostramos los siete marcados.
+    const grantedServices = current?.grant?.services?.length ? current.grant.services : services;
     const agents = agentsResponse.agents || [];
     const approvals = approvalsResponse.approvals || [];
     const runLabels = { queued: 'En cola', running: 'En curso', succeeded: 'Completada', partial: 'Completada con un aviso', failed: 'Falló' };
@@ -1393,14 +1395,14 @@
     }
     body.innerHTML = `<section class="sf-section"><h3>Devolución sobre una simulación clínica</h3>
       <p>El agente lee el escenario de S3, busca la rúbrica en OpenSearch, redacta con Bedrock, normaliza por API Gateway y Lambda, puntúa con SageMaker y guarda el resultado en DynamoDB. Datos sintéticos y credenciales temporales del rol de Ágora.</p>
-      ${current ? `<p>Cuenta ${esc(current.name)} · ${esc(current.region)} · ${current.enabled ? 'habilitada' : 'deshabilitada'}${current.grant ? ' · servicios asignados: ' + esc(current.grant.services.map(id => labels[id] || id).join(', ')) : ''}</p>` : '<p>Esta sala todavía no tiene una cuenta de AWS asignada.</p>'}
+      ${current ? `<p>Conexión ${esc(current.name)} · ${esc(current.region)} · ${current.enabled ? 'habilitada' : 'deshabilitada'}${current.grant ? ' · servicios asignados: ' + esc(current.grant.services.map(id => labels[id] || id).join(', ') || 'ninguno') : ''}</p>` : '<p>Esta sala todavía no tiene una cuenta de AWS asignada.</p>'}
       ${current && canEditRoom() ? `<button class="sf-btn sf-primary" type="button" data-sf="aws-run" data-connection="${esc(current.id)}"${current.enabled ? '' : ' disabled'}>Preparar devolución de simulación</button>` : ''}
       ${ctx.M.me?.orgRole === 'admin' ? '<p><small>El alta, las políticas IAM y la prueba de conexión están en Administración → AWS.</small></p>' : ''}
     </section>
     ${approvals.length ? `<section class="sf-section"><h3>Aprobaciones pendientes</h3>${approvals.map(approval => `<article><strong>${esc(approval.toolName)}</strong><p>Pide ${esc(approval.toolId)} · ${esc(approval.risk || 'external')}</p><button class="sf-btn" type="button" data-sf="ap-approve" data-id="${esc(approval.id)}">Aprobar</button> <button class="sf-btn sf-danger" type="button" data-sf="ap-reject" data-id="${esc(approval.id)}">Rechazar</button></article>`).join('')}</section>` : ''}
     ${r.myRole === 'owner' ? `<section class="sf-section"><h3>Capacidades de la sala</h3>
       <form data-aws="grant"><label>Conexión<select name="connectionId">${view.connections.map(connection => `<option value="${esc(connection.id)}"${connection.id === current?.id ? ' selected' : ''}>${esc(connection.name)} (${esc(connection.region)})</option>`).join('')}</select></label>
-      <div>${services.map(id => `<label><input type="checkbox" name="svc-${id}"${current?.grant?.services?.includes(id) ? ' checked' : ''}> ${esc(labels[id])}</label>`).join('')}</div>
+      <div>${services.map(id => `<label><input type="checkbox" name="svc-${id}"${grantedServices.includes(id) ? ' checked' : ''}> ${esc(labels[id])}</label>`).join('')}</div>
       <div>${agents.map(agent => `<label><input type="checkbox" name="agent-${esc(agent.id)}"${current?.grant?.agentIds?.includes(agent.id) ? ' checked' : ''}> ${esc(agent.name)}</label>`).join('')}</div>
       <small>Sin agentes marcados, cualquier agente de la sala puede usar el conector. Los servicios tienen que estar habilitados en la conexión.</small>
       <button class="sf-btn sf-primary" type="submit">Guardar capacidades</button></form></section>` : ''}
@@ -1416,6 +1418,19 @@
       const agentIds = agents.map(agent => agent.id).filter(id => data.get('agent-' + id));
       const done = await guarded(event.submitter, () => ctx.api.api.put(`/rooms/${r.id}/aws/grants`, { connectionId, services: granted, agentIds }));
       if (done !== undefined) { ctx.toast('Capacidades guardadas.'); load(); }
+    };
+    const select = grant.querySelector('select[name="connectionId"]');
+    if (select) select.onchange = () => {
+      const chosen = view.connections.find(connection => connection.id === select.value);
+      const granted = chosen?.grant?.services?.length ? chosen.grant.services : services;
+      for (const id of services) {
+        const box = grant.querySelector(`[name="svc-${id}"]`);
+        if (box) box.checked = granted.includes(id);
+      }
+      for (const agent of agents) {
+        const box = grant.querySelector(`[name="agent-${agent.id}"]`);
+        if (box) box.checked = Boolean(chosen?.grant?.agentIds?.includes(agent.id));
+      }
     };
   }
   const renderers = { workspace: renderWorkspace, soul: renderSoul, meet: renderMeet, workflows: renderWorkflows, tools: renderTools, agents: renderAgents, drive: renderDrive, whatsapp: renderWhatsapp, ghl: renderGhl, aws: renderAws };
