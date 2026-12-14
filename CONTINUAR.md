@@ -10,6 +10,22 @@ Handoff del 2026-12-10, actualizado el 2026-12-11. `main` y `origin/main` están
 
 Esta copia de trabajo es un clon superficial (`git log` muestra sólo `b4b5553`). Para ver la historia completa, mirá el repo del equipo.
 
+## Cierre del 2026-12-14: conector AWS (rama `feat/aws-multicloud-connector`)
+
+Iteración A de un pedido mayor. **No se aprovisionó nada en AWS, no se usaron credenciales reales y no se desplegó nada.** Sin merge: lo decide el usuario.
+
+- Migración `1400_aws_connector.sql`: `aws_connection`, `aws_room_grant`, `aws_run`, `aws_call_audit`. En desarrollo la aplica el arranque; antes de un deploy, `npm run migrate` en `server/`.
+- Módulo `server/src/modules/aws/`: STS AssumeRole con ExternalId propio y bootstrap en la bóveda (`aws.<id>.bootstrap`), transporte único con doble de prueba, adaptadores de S3, OpenSearch, Bedrock, API Gateway, Lambda (handler), SageMaker y DynamoDB, y cinco tools `aws.*` que arrancan apagadas.
+- Flujo `aws.simulation_return`: una corrida, siete capacidades, desde `POST /rooms/:roomId/aws/runs` (el mismo punto de entrada que usa la UI). Los pasos de Bedrock y API Gateway piden aprobación; cada paso queda en `aws_run.steps`, `tool_audit` y `aws_call_audit`.
+- Se reutilizó: `executeTool` (permisos, aprobaciones, idempotencia por paso), la cola de trabajos, la bóveda, `signV4` de `llm/adapters/aws.ts`, `recordUsage`, el patrón de conexión de `modules/google` y el diálogo admin.
+- UI: pestaña **AWS** en Administración (alta, servicios con sus permisos IAM, listas permitidas, política de confianza con ExternalId, probar conexión, prueba funcional aparte, habilitar/deshabilitar, asignar a una sala) y panel **AWS** en la sala (capacidades, agentes habilitados, corridas, aprobaciones y trazabilidad). El evento `aws.run_updated` entra en `dist/api.js`.
+- Bedrock usa Converse por el transporte auditado, no por la capa `llm/http`: así cada llamada queda en `aws_call_audit` y el CI puede interceptarla. Es texto simple (sin tools ni streaming) y sin cascada: si falla, el paso falla; no hay fallback a otro proveedor.
+- OpenSearch: dominio administrado (no Serverless) por costo en la demo; firma `es` y política del dominio documentadas en `server/src/modules/aws/README.md`. Serverless implicaría firma `aoss`.
+- Lambda: Ágora no tiene `lambda:InvokeFunction`; la invoca API Gateway. El rol de la función (SageMaker + DynamoDB + logs) es aparte. No existe tool de invocación directa.
+- Pruebas: `npm run typecheck` limpio y **423 tests en 52 archivos, todos verdes**, medido sobre `origin/main` más esta rama. Los dos archivos nuevos son `test/aws-connector.test.ts` (8) y `test/aws-flow.test.ts` (6). Ninguna prueba llama a AWS: `setAwsTransport` instala un doble y en `env=test` sin doble el transporte falla.
+- La rama sale de `origin/main`, no de `feat/llm-connect-provider`: no usa la migración `1301` ni la columna `auto` de `room_tool_setting`.
+- Queda fuera: IaC (Terraform/CDK), smoke test real opt-in, creación de recursos, despliegue del endpoint de SageMaker y credenciales. Para la iteración B hace falta una cuenta sandbox, aprobación de costos (OpenSearch t3.small y el endpoint de SageMaker son los que gastan), región y modelo de Bedrock habilitado.
+
 ## Cambios que estaban sólo en el servidor (2026-12-11)
 
 Cuatro archivos de `server/src` tenían cambios que nunca se commitearon y estaban vivos en producción. Cada deploy los pisaba y se volvían a aplicar a mano, así que lo que corría no era lo que había en el repo. Entraron en la rama `fix/cambios-solo-en-servidor`:
