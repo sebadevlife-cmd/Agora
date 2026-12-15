@@ -239,11 +239,6 @@ export function namedProjects(text: string): string[] {
   return found;
 }
 
-function junkTitle(title: string): boolean {
-  if (!validProjectTitle(title)) return true;
-  return /[?]/.test(title) || /\bo\s+nos\b/.test(fold(title));
-}
-
 function titleTokens(title: string): Set<string> {
   const stop = new Set(["para", "los", "las", "del", "una", "con", "por", "que", "este", "esta"]);
   return new Set(taskStem(title).split(/\s+/).filter((word) => word.length > 2 && !stop.has(word)));
@@ -271,23 +266,22 @@ export function projectRemoval(text: string): "active" | string | null {
   return query || "active";
 }
 
-async function applyStoredRemovals(q: Queryable, roomId: string): Promise<void> {
-  const messages = await q.query<{ id: string; text: string }>(
-    `SELECT m.id, m.text FROM message m
-      WHERE m.room_id = $1 AND m.author_type = 'human'
-        AND position('proyecto' in lower(m.text)) > 0
-        AND NOT EXISTS (SELECT 1 FROM desk_message_effect e WHERE e.message_id = m.id)
-      ORDER BY m.seq DESC LIMIT 30`,
+async function archiveIds(q: Queryable, ids: string[]): Promise<void> {
+  for (const id of ids) await q.query("UPDATE desk_project SET status = 'archivado' WHERE id = $1 AND status <> 'archivado'", [id]);
+}
+
+async function removeByIntent(q: Queryable, roomId: string, removal: "active" | string): Promise<boolean> {
+  const rows = await q.query<ProjectRow>(
+    "SELECT id, title, status, coordinator_type, coordinator_id FROM desk_project WHERE room_id = $1",
     [roomId]
   );
-  for (const message of messages.reverse()) {
-    const removal = projectRemoval(message.text);
-    if (removal) await removeByIntent(q, roomId, removal);
-    await q.query(
-      "INSERT INTO desk_message_effect (message_id, effect) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-      [message.id, removal ? "remove" : "none"]
-    );
-  }
+  const targets = removal === "active"
+    ? rows.filter((row) => row.status === "activo")
+    : rows.filter((row) => fold(row.title).includes(removal) || nearDuplicate(row.title, removal));
+  if (!targets.length) return false;
+  await archiveIds(q, targets.map((row) => row.id));
+  await promoteIfEmpty(q, roomId);
+  return true;
 }
 
 async function promoteIfEmpty(q: Queryable, roomId: string): Promise<void> {
@@ -305,50 +299,6 @@ async function promoteIfEmpty(q: Queryable, roomId: string): Promise<void> {
       )`,
     [roomId]
   );
-}
-
-async function archiveIds(q: Queryable, ids: string[]): Promise<void> {
-  for (const id of ids) await q.query("UPDATE desk_project SET status = 'archivado' WHERE id = $1 AND status <> 'archivado'", [id]);
-}
-
-async function repairDeskProjects(q: Queryable, roomId: string): Promise<void> {
-  const rows = await q.query<ProjectRow>(
-    "SELECT id, title, status, coordinator_type, coordinator_id FROM desk_project WHERE room_id = $1 ORDER BY created_at",
-    [roomId]
-  );
-  await archiveIds(q, rows.filter((row) => junkTitle(row.title)).map((row) => row.id));
-  const left = rows.filter((row) => !junkTitle(row.title));
-  const drop = new Set<string>();
-  for (let i = 0; i < left.length; i += 1) {
-    if (drop.has(left[i]!.id)) continue;
-    for (let j = i + 1; j < left.length; j += 1) {
-      if (drop.has(left[j]!.id) || !nearDuplicate(left[i]!.title, left[j]!.title)) continue;
-      const first = left[i]!;
-      const second = left[j]!;
-      const loser = first.status === "activo" && second.status !== "activo"
-        ? second
-        : second.status === "activo" && first.status !== "activo"
-          ? first
-          : first.title.length >= second.title.length ? second : first;
-      drop.add(loser.id);
-    }
-  }
-  await archiveIds(q, [...drop]);
-  await promoteIfEmpty(q, roomId);
-}
-
-async function removeByIntent(q: Queryable, roomId: string, removal: "active" | string): Promise<boolean> {
-  const rows = await q.query<ProjectRow>(
-    "SELECT id, title, status, coordinator_type, coordinator_id FROM desk_project WHERE room_id = $1",
-    [roomId]
-  );
-  const targets = removal === "active"
-    ? rows.filter((row) => row.status === "activo")
-    : rows.filter((row) => fold(row.title).includes(removal) || nearDuplicate(row.title, removal));
-  if (!targets.length) return false;
-  await archiveIds(q, targets.map((row) => row.id));
-  await promoteIfEmpty(q, roomId);
-  return true;
 }
 
 function linesOf(text: string): Array<{ task: string; projectTitle?: string }> {
@@ -430,22 +380,6 @@ async function ensureNamedProject(q: Queryable, input: {
   return row ?? null;
 }
 
-async function backfillNamedProjects(q: Queryable, orgId: string, roomId: string): Promise<void> {
-  const agents = await roomAgents(q, roomId);
-  if (!agents.length) return;
-  const messages = await q.query<{ text: string }>(
-    `SELECT text FROM message
-      WHERE room_id = $1 AND position('proyecto' in lower(text)) > 0
-      ORDER BY seq DESC LIMIT 30`,
-    [roomId]
-  );
-  for (const message of messages.reverse()) {
-    for (const title of namedProjects(message.text)) {
-      await ensureNamedProject(q, { orgId, roomId, title, agents });
-    }
-  }
-}
-
 async function nextSequence(q: Queryable, projectId: string, owner: Principal | null): Promise<number> {
   if (!owner) return 0;
   const [row] = await q.query<{ n: number }>(
@@ -466,7 +400,13 @@ export async function syncDeskMessage(q: Queryable, input: {
   humanCanWrite?: boolean;
 }): Promise<DeskView | null> {
   const agents = await roomAgents(q, input.roomId);
-  if (input.author.type === "human" && projectRemoval(input.text)) return deskSnapshot(q, input.orgId, input.roomId);
+  if (input.author.type === "human") {
+    const removal = projectRemoval(input.text);
+    if (removal) {
+      await removeByIntent(q, input.roomId, removal);
+      return deskSnapshot(q, input.roomId);
+    }
+  }
   if (input.author.type === "human" && input.humanCanWrite && asksToCompleteTask(input.text)) {
     const project = await activeProject(q, input.roomId);
     if (project) {
@@ -483,7 +423,7 @@ export async function syncDeskMessage(q: Queryable, input: {
       for (const task of targets) {
         await q.query("UPDATE desk_task SET status = 'listo' WHERE id = $1", [task.id]);
       }
-      if (targets.length) return deskSnapshot(q, input.orgId, input.roomId);
+      if (targets.length) return deskSnapshot(q, input.roomId);
     }
   }
   const named = namedProjects(input.text);
@@ -504,7 +444,7 @@ export async function syncDeskMessage(q: Queryable, input: {
         AND t.stem = $4 AND t.status IN ('pendiente', 'en curso', 'en revision') RETURNING t.id`,
     [input.orgId, input.roomId, input.author.id, taskStem(blockedTitle)]
   ) : [];
-  if (!commitment && !tasks.length && !parts.length) return opened.length || updated.length ? deskSnapshot(q, input.orgId, input.roomId) : null;
+  if (!commitment && !tasks.length && !parts.length) return opened.length || updated.length ? deskSnapshot(q, input.roomId) : null;
 
   if (commitment) {
     const project = await ensureProject(q, {
@@ -553,7 +493,7 @@ export async function syncDeskMessage(q: Queryable, input: {
         }
       }
     }
-    return deskSnapshot(q, input.orgId, input.roomId);
+    return deskSnapshot(q, input.roomId);
   }
 
   const unscoped = tasks.filter(task => !task.projectTitle);
@@ -625,20 +565,7 @@ export async function syncDeskMessage(q: Queryable, input: {
       [newId(), project.id, input.roomId, part.title, stem, skill, owner?.type ?? null, owner?.id ?? null, sequence, parent.id]
     );
   }
-  return deskSnapshot(q, input.orgId, input.roomId);
-}
-
-export async function backfillDesk(q: Queryable, orgId: string, roomId: string): Promise<void> {
-  if (await activeProject(q, roomId)) return;
-  const messages = await q.query<{ author_type: "human" | "agent"; author_id: string; text: string }>(
-    `SELECT author_type, author_id, text FROM message
-      WHERE room_id = $1 AND position('Tarea:' in text) > 0
-      ORDER BY seq ASC LIMIT 40`,
-    [roomId]
-  );
-  for (const message of messages) {
-    await syncDeskMessage(q, { orgId, roomId, author: { type: message.author_type, id: message.author_id }, text: message.text, announce: false });
-  }
+  return deskSnapshot(q, input.roomId);
 }
 
 async function repairCoordinator(q: Queryable, roomId: string, project: ProjectRow): Promise<ProjectRow> {
@@ -651,15 +578,7 @@ async function repairCoordinator(q: Queryable, roomId: string, project: ProjectR
   return { ...project, coordinator_type: "agent", coordinator_id: better.id };
 }
 
-export async function deskSnapshot(q: Queryable, orgId: string, roomId: string): Promise<DeskView> {
-  await backfillDesk(q, orgId, roomId);
-  await backfillNamedProjects(q, orgId, roomId);
-  await applyStoredRemovals(q, roomId);
-  await repairDeskProjects(q, roomId);
-  const stray = await q.query<{ id: string; title: string }>("SELECT id, title FROM desk_task WHERE room_id = $1", [roomId]);
-  for (const task of stray) {
-    if (isPlaceholderPart(task.title)) await q.query("DELETE FROM desk_task WHERE id = $1", [task.id]);
-  }
+export async function deskSnapshot(q: Queryable, roomId: string): Promise<DeskView> {
   const rows = await q.query<ProjectRow>(
     `SELECT id, title, status, coordinator_type, coordinator_id
        FROM desk_project WHERE room_id = $1 AND status <> 'archivado'
@@ -718,7 +637,7 @@ export async function activateDeskProject(q: Queryable, actor: Actor, roomId: st
     [room.id, projectId]
   );
   await q.query("UPDATE desk_project SET status = 'activo' WHERE id = $1 AND room_id = $2", [projectId, room.id]);
-  return deskSnapshot(q, actor.orgId, room.id);
+  return deskSnapshot(q, room.id);
 }
 
 /** Saca un proyecto de la mesa. Si era el activo, sube el siguiente. */
@@ -731,8 +650,26 @@ export async function removeDeskProject(q: Queryable, actor: Actor, roomId: stri
   return publishDesk(q, actor, room.id);
 }
 
+/** Cierra un proyecto manualmente. Sólo puede hacerlo quien tiene escritura en la sala, y sólo si todas sus tareas están listas. */
+export async function completeDeskProject(q: Queryable, actor: Actor, roomId: string, projectId: string): Promise<DeskView> {
+  const { room } = await requireRoomAccess(q, actor, roomId, "write");
+  const [project] = await q.query<{ id: string; status: string }>(
+    "SELECT id, status FROM desk_project WHERE id = $1 AND room_id = $2",
+    [projectId, room.id]
+  );
+  if (!project) throw notFound("No encontramos ese proyecto.");
+  if (project.status === "archivado") throw badRequest("status", "Ese proyecto ya está archivado.");
+  const open = await q.query<{ id: string }>(
+    "SELECT id FROM desk_task WHERE project_id = $1 AND status <> 'listo' LIMIT 1",
+    [projectId]
+  );
+  if (open.length) throw badRequest("status", "El proyecto todavía tiene tareas que no están listas.");
+  await q.query("UPDATE desk_project SET status = 'listo' WHERE id = $1 AND room_id = $2", [projectId, room.id]);
+  return publishDesk(q, actor, room.id);
+}
+
 export async function publishDesk(q: Queryable, actor: Actor, roomId: string): Promise<DeskView> {
-  const desk = await deskSnapshot(q, actor.orgId, roomId);
+  const desk = await deskSnapshot(q, roomId);
   await emit(q, { orgId: actor.orgId, roomId, type: "desk.updated", payload: { desk }, actor: actor.principal });
   return desk;
 }

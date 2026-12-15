@@ -66,7 +66,7 @@ registerTool({
     }
     await ctx.db.query("UPDATE desk_task SET project_id=$1 WHERE room_id=$2 AND id=ANY($3::uuid[])",
       [destinationProjectId, ctx.roomId, [...moving]]);
-    const desk = await deskSnapshot(ctx.db, ctx.actor.orgId, ctx.roomId);
+    const desk = await deskSnapshot(ctx.db, ctx.roomId);
     await emit(ctx.db, { orgId: ctx.actor.orgId, roomId: ctx.roomId, type: "desk.updated",
       payload: { desk, moved: { taskId, sourceProjectId, destinationProjectId } }, actor: ctx.actor.principal });
     return { data: { taskId, sourceProjectId, destinationProjectId, moved: true, taskCount: moving.size },

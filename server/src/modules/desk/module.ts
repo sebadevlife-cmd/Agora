@@ -3,13 +3,13 @@ import "./tools.ts";
 import { actorOf } from "../../lib/auth.ts";
 import { defineModule } from "../../lib/module.ts";
 import { registerContextProvider } from "../agents/context.ts";
-import { activateDeskProject, addDeskTask, deskSnapshot, editDeskTask, removeDeskProject, renameDeskProject } from "./ownership.ts";
+import { activateDeskProject, addDeskTask, completeDeskProject, deskSnapshot, editDeskTask, removeDeskProject, renameDeskProject } from "./ownership.ts";
 
 registerContextProvider({
   name: "desk",
   order: 120,
   async provide({ db, room, agent }) {
-    const desk = await deskSnapshot(db, room.org_id, room.id);
+    const desk = await deskSnapshot(db, room.id);
     if (!desk.project) return null;
     const mine = desk.tasks.filter((task) => task.owner?.type === "agent" && task.owner.id === agent.id && task.status !== "listo");
     const active = mine[0];
@@ -36,11 +36,16 @@ registerContextProvider({
 export default defineModule({
   name: "desk",
   order: 125,
-  roomSnapshot: (q, scope) => deskSnapshot(q, scope.actor.orgId, scope.room.id).then((desk) => ({ desk })),
+  roomSnapshot: (q, scope) => deskSnapshot(q, scope.room.id).then((desk) => ({ desk })),
   routes(api, { db }) {
     api.post("/rooms/:roomId/desk/projects/:projectId/activate", async (request) => {
       const params = z.object({ roomId: z.string().uuid(), projectId: z.string().uuid() }).parse(request.params);
       const desk = await db.tx((q) => activateDeskProject(q, actorOf(request), params.roomId, params.projectId));
+      return { desk };
+    });
+    api.post("/rooms/:roomId/desk/projects/:projectId/complete", async (request) => {
+      const params = z.object({ roomId: z.string().uuid(), projectId: z.string().uuid() }).parse(request.params);
+      const desk = await db.tx((q) => completeDeskProject(q, actorOf(request), params.roomId, params.projectId));
       return { desk };
     });
     api.post("/rooms/:roomId/desk/projects/:projectId/remove", async (request) => {
