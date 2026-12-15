@@ -9,7 +9,7 @@ if (config.env === "production") {
   console.error("El seed de demostración no se ejecuta en producción.");
   process.exit(1);
 }
-const password = process.env.SEED_PASSWORD || "SEED_PASSWORD_REPLACE_ME";
+const password = process.env.SEED_PASSWORD || "";
 const db = await createDb(config);
 try {
   await migrate(db);

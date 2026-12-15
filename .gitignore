@@ -1,6 +1,14 @@
 # Dependencies
 node_modules/
 
+
+# Archivos de sesion local. No se versionan.
+*cookies.txt
+cookies.txt
+dev-login.json
+temp_login.json
+session.xml
+
 # Environment
 .env
 .env.*
