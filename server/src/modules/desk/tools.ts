@@ -5,7 +5,7 @@ import type { Principal } from "../../lib/principal.ts";
 import { emit } from "../../lib/outbox.ts";
 import { registerTool, type ToolContext } from "../tools/registry.ts";
 import { confirmAssignment } from "../always-on/delegation.ts";
-import { activeProject, addDeskTask, deskSnapshot, editDeskTask, taskStem } from "./ownership.ts";
+import { activeProject, addDeskTask, deskSnapshot, editDeskTask, nearDuplicate, taskStem } from "./ownership.ts";
 
 registerTool({
   id: "desk.find_tasks",
@@ -114,12 +114,19 @@ registerTool({
     status: z.enum(["pendiente", "en curso"]).default("pendiente")
   }).strict(),
   async handler({ title, projectId, owner, status }, ctx) {
-    const [existing] = await ctx.db.query<{ id: string; project_id: string }>(
-      "SELECT id, project_id FROM desk_task WHERE room_id = $1 AND stem = $2 AND status <> 'listo' LIMIT 1",
-      [ctx.roomId, taskStem(title)]
-    );
+    const [candidates, stem] = await Promise.all([
+      ctx.db.query<{ id: string; project_id: string; title: string }>(
+        "SELECT id, project_id, title FROM desk_task WHERE room_id = $1 AND status <> 'listo'",
+        [ctx.roomId]
+      ),
+      Promise.resolve(taskStem(title))
+    ]);
+    const existing = candidates.find((item) => taskStem(item.title) === stem || nearDuplicate(item.title, title));
     if (existing) {
-      return { data: { taskId: existing.id, projectId: existing.project_id, duplicate: true }, summary: `Ya existe una tarea abierta similar («${title}») en la mesa.` };
+      return {
+        data: { taskId: existing.id, projectId: existing.project_id, duplicate: true },
+        summary: `Ya existe una tarea abierta similar («${existing.title}») en la mesa; no creé otra.`
+      };
     }
     const project = projectId ?? (await activeProject(ctx.db, ctx.roomId))?.id;
     if (!project) throw notFound("No hay un proyecto activo en la sala. Abrí uno con una línea «Proyecto: …» o pasá projectId.");

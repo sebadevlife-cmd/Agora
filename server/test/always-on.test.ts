@@ -182,6 +182,29 @@ describe("always-on", () => {
     expect(inbox[0]?.detail).toContain("Tarea:");
   });
 
+  it("una aprobación en espera no frena la bandeja del agente", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.tecnologia!;
+    const agentId = t.seed.agents.teo!;
+    await t.db.query("UPDATE job SET status = 'cancelled' WHERE room_id = $1 AND agent_id = $2 AND status IN ('queued', 'running', 'waiting')", [roomId, agentId]);
+    await t.db.query("UPDATE agent_inbox SET status = 'done' WHERE room_id = $1 AND agent_id = $2 AND status IN ('pending', 'claimed')", [roomId, agentId]);
+    const waitingJob = newId();
+    await t.db.query(
+      `INSERT INTO job (id, org_id, room_id, agent_id, kind, idempotency_key, status, created_by_type, created_by_id)
+       VALUES ($1, $2, $3, $4, 'agent.task', $5, 'waiting', 'agent', $4)`,
+      [waitingJob, t.seed.orgId, roomId, agentId, `waiting-${waitingJob}`]
+    );
+    const seba = t.as(await t.login("seba"));
+    const sent = await seba.post(`/rooms/${roomId}/agents/${agentId}/inbox`, {
+      summary: "Trabajo mientras espera una aprobación",
+      idempotencyKey: `wait-claim-${waitingJob}`
+    });
+    expect(sent.statusCode).toBe(201);
+    const drained = await drainInbox(runtime);
+    expect(drained.claimed).toBeGreaterThanOrEqual(1);
+    await t.db.query("UPDATE job SET status = 'cancelled' WHERE id = $1", [waitingJob]);
+  });
+
   it("a los 150 segundos un modelo decide una sola vez por pausa", async () => {
     const runtime = runtimeOf(t.app.agora);
     const roomId = t.seed.rooms.producto!;

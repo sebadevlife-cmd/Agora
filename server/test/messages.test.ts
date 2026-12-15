@@ -84,6 +84,29 @@ describe("mensajes", () => {
     expect(res.json().error.code).toBe("invalid_reply");
   });
 
+  it("una persona con escritura cierra la tarea desde el chat y no duplica tareas equivalentes", async () => {
+    const deskRoom = t.seed.rooms.web!;
+    await seba.post(`/rooms/${deskRoom}/messages`, {
+      text: "Proyecto: Cierre desde el chat\nTarea: Ajustar la portada para el lanzamiento — en curso"
+    }, { "idempotency-key": "k-desk-open" });
+    await seba.post(`/rooms/${deskRoom}/messages`, {
+      text: "Tarea: Ajustar la portada del sitio para el lanzamiento — en curso"
+    }, { "idempotency-key": "k-desk-dup" });
+    const tasksOf = () => t.db.query<{ id: string; status: string; title: string }>(
+      `SELECT t.id, t.status, t.title FROM desk_task t JOIN desk_project p ON p.id = t.project_id
+        WHERE p.room_id = $1 AND p.title = 'Cierre desde el chat'`,
+      [deskRoom]
+    );
+    expect(await tasksOf()).toHaveLength(1);
+    expect((await tasksOf())[0]?.status).toBe("en curso");
+
+    const closed = await seba.post(`/rooms/${deskRoom}/messages`, {
+      text: "marcá la tarea como lista"
+    }, { "idempotency-key": "k-desk-close" });
+    expect(closed.statusCode).toBe(201);
+    expect((await tasksOf())[0]?.status).toBe("listo");
+  });
+
   it("pagina hacia atrás con cursor sin repetir ni saltear mensajes", async () => {
     const pageRoom = t.seed.rooms.finanzas!;
     for (let i = 1; i <= 7; i += 1) {

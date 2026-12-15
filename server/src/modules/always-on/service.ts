@@ -9,6 +9,7 @@ import { findPeople, personKey } from "../../lib/people.ts";
 import { agentWakes, editDeskTask } from "../desk/ownership.ts";
 import { raiseAlert, resolveUnblocked } from "../alerts/service.ts";
 import { sweepAlerts } from "../alerts/lifecycle.ts";
+import { expireOverdueApprovals } from "../tools/service.ts";
 import { releaseStaleDeployRuns } from "../../packs/ai-factory/deploy-runs.ts";
 import { blockedAlertText, blockNote, type BlockedItem } from "./blocked-alerts.ts";
 import { agentHasTools, holderOfTools, toolsForTask } from "./task-tools.ts";
@@ -242,7 +243,7 @@ async function claimInbox(runtime: Runtime, now: Date): Promise<number> {
         AND NOT EXISTS (
           SELECT 1 FROM job
            WHERE job.room_id = agent_inbox.room_id AND job.agent_id = agent_inbox.agent_id
-             AND job.kind = ANY($2::text[]) AND job.status IN ('queued', 'running', 'waiting')
+             AND job.kind = ANY($2::text[]) AND job.status IN ('queued', 'running')
         )
       ORDER BY created_at
       LIMIT 20`,
@@ -261,7 +262,7 @@ async function claimInbox(runtime: Runtime, now: Date): Promise<number> {
       );
       if (!locked) return;
       const [busy] = await q.query(
-        `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running', 'waiting')`,
+        `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running')`,
         [locked.room_id, locked.agent_id, BUSY]
       );
       if (busy) return;
@@ -1307,6 +1308,7 @@ export async function watchProjects(runtime: Runtime, now = new Date()): Promise
 
 /** Aprobaciones que llevan rato pendientes: una entrada con dueño y la acción concreta. */
 export async function watchPendingApprovals(runtime: Runtime, now = new Date()): Promise<number> {
+  const expired = await expireOverdueApprovals(runtime.db, now);
   const rows = await runtime.db.query<{
     id: string; org_id: string; room_id: string; tool_id: string; requested_by_type: "human" | "agent";
     requested_by_id: string; job_id: string; created_at: Date;
@@ -1315,10 +1317,11 @@ export async function watchPendingApprovals(runtime: Runtime, now = new Date()):
        FROM tool_approval a JOIN room r ON r.id = a.room_id AND r.archived_at IS NULL
       WHERE a.status = 'pending' AND r.always_on_paused = false
         AND a.created_at <= $1::timestamptz - interval '15 minutes'
+        AND a.expires_at > $1
       LIMIT 20`,
     [now]
   );
-  let touched = 0;
+  let touched = expired;
   for (const approval of rows) {
     const tool = approval.tool_id;
     const alert = await raiseAlert(runtime.db, {
@@ -1329,7 +1332,10 @@ export async function watchPendingApprovals(runtime: Runtime, now = new Date()):
       needed: `Aprobá o rechazá ${tool} en Aprobaciones. Si falta contexto, pedí la evidencia antes de decidir.`,
       dedupeKey: `approval:${approval.id}`
     });
-    if (alert.created) touched += 1;
+    if (alert.created) {
+      touched += 1;
+      await runtime.db.query("UPDATE tool_approval SET escalated_at = now() WHERE id = $1 AND escalated_at IS NULL", [approval.id]);
+    }
   }
   await runtime.db.query(
     `UPDATE alert SET status = 'resolved', resolved_at = now()
@@ -1439,16 +1445,24 @@ async function deliverWake(tx: Db, job: JobRow, inboxId: string, text: string) {
     "SELECT outcome, body FROM agent_outbox WHERE job_id = $1",
     [job.id]
   );
-  const outcome = chosen?.outcome ?? inferOutcome(text);
+  let outcome = chosen?.outcome ?? inferOutcome(text);
   const body = stripToolEcho(chosen?.body || text);
   let messageId: string | null = null;
   if (outcome !== "silent" && body) {
-    const posted = outcome === "confirm" ? `Para seguir necesito un sí:\n\n${body}` : body;
-    const { message } = await messages.postMessage(tx, actor, job.room_id!, {
-      idempotencyKey: `job:${job.id}:wake`,
-      text: posted.slice(0, 12_000)
-    });
-    messageId = message.id;
+    const posted = (outcome === "confirm" ? `Para seguir necesito un sí:\n\n${body}` : body).slice(0, 12_000);
+    const [last] = await tx.query<{ text: string }>(
+      "SELECT text FROM message WHERE room_id = $1 AND author_type = 'agent' AND author_id = $2 ORDER BY seq DESC LIMIT 1",
+      [job.room_id, job.agent_id]
+    );
+    if (last && last.text.trim() === posted.trim()) {
+      outcome = "silent";
+    } else {
+      const { message } = await messages.postMessage(tx, actor, job.room_id!, {
+        idempotencyKey: `job:${job.id}:wake`,
+        text: posted
+      });
+      messageId = message.id;
+    }
   }
   await tx.query(
     `INSERT INTO agent_outbox (id, org_id, room_id, agent_id, job_id, inbox_id, outcome, body, message_id)

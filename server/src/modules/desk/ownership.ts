@@ -5,6 +5,7 @@ import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import type { Actor, Principal } from "../../lib/principal.ts";
 import { MessageEvents } from "../messages/events.ts";
+import { asksToCompleteTask } from "../agents/desk-tasks.ts";
 
 const fold = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
@@ -248,7 +249,7 @@ function titleTokens(title: string): Set<string> {
   return new Set(taskStem(title).split(/\s+/).filter((word) => word.length > 2 && !stop.has(word)));
 }
 
-function nearDuplicate(a: string, b: string): boolean {
+export function nearDuplicate(a: string, b: string): boolean {
   if (sameProject(a, b)) return true;
   const left = titleTokens(a);
   const right = titleTokens(b);
@@ -367,6 +368,14 @@ function linesOf(text: string): Array<{ task: string; projectTitle?: string }> {
   return found;
 }
 
+async function findSimilarTask(q: Queryable, projectId: string, title: string, excludeId?: string) {
+  const rows = await q.query<{
+    id: string; title: string; stem: string; owner_type: "human" | "agent" | null; owner_id: string | null; status: string;
+  }>("SELECT id, title, stem, owner_type, owner_id, status FROM desk_task WHERE project_id = $1", [projectId]);
+  const stem = taskStem(title);
+  return rows.find((row) => row.id !== excludeId && (row.stem === stem || nearDuplicate(row.title, title))) ?? null;
+}
+
 async function ensureProject(q: Queryable, input: {
   orgId: string;
   roomId: string;
@@ -454,9 +463,29 @@ export async function syncDeskMessage(q: Queryable, input: {
   author: Principal;
   text: string;
   announce?: boolean;
+  humanCanWrite?: boolean;
 }): Promise<DeskView | null> {
   const agents = await roomAgents(q, input.roomId);
   if (input.author.type === "human" && projectRemoval(input.text)) return deskSnapshot(q, input.orgId, input.roomId);
+  if (input.author.type === "human" && input.humanCanWrite && asksToCompleteTask(input.text)) {
+    const project = await activeProject(q, input.roomId);
+    if (project) {
+      const inProgress = await q.query<{ id: string }>(
+        "SELECT id FROM desk_task WHERE project_id = $1 AND status IN ('en curso', 'en revision') ORDER BY sequence, created_at",
+        [project.id]
+      );
+      const targets = inProgress.length
+        ? inProgress
+        : await q.query<{ id: string }>(
+          "SELECT id FROM desk_task WHERE project_id = $1 AND status = 'pendiente' ORDER BY sequence, created_at LIMIT 1",
+          [project.id]
+        );
+      for (const task of targets) {
+        await q.query("UPDATE desk_task SET status = 'listo' WHERE id = $1", [task.id]);
+      }
+      if (targets.length) return deskSnapshot(q, input.orgId, input.roomId);
+    }
+  }
   const named = namedProjects(input.text);
   const opened: ProjectRow[] = [];
   for (const title of named) {
@@ -547,10 +576,7 @@ export async function syncDeskMessage(q: Queryable, input: {
     const stem = taskStem(raw);
     const status = taskStatus(raw);
     const title = raw.replace(/\s+[-—–]\s+(pendiente|en curso|en revision|listo|hecho|bloqueado|bloqueada)\b.*$/i, "").trim();
-    const [existing] = await q.query<{ id: string; owner_type: string | null; owner_id: string | null; status: string }>(
-      "SELECT id, owner_type, owner_id, status FROM desk_task WHERE project_id = $1 AND stem = $2",
-      [project.id, stem]
-    );
+    const existing = await findSimilarTask(q, project.id, title);
     if (!existing) {
       const skill = skillFor(title);
       const owner = taskOwner(agentForSkill(agents, skill), input.author, project);
@@ -564,7 +590,8 @@ export async function syncDeskMessage(q: Queryable, input: {
     }
     const sameOwner = existing.owner_type === input.author.type && existing.owner_id === input.author.id;
     const isCoordinator = project.coordinator_type === input.author.type && project.coordinator_id === input.author.id;
-    if (!sameOwner && !isCoordinator) continue;
+    const humanWriter = input.author.type === "human" && input.humanCanWrite === true;
+    if (!sameOwner && !isCoordinator && !humanWriter) continue;
     if (existing.status === "listo" && status !== "listo") continue;
     const kept = status === "listo" && surveyTaskTitle(title) && !serverReadEvidence(input.text) ? existing.status : status;
     if (kept === "listo") {
@@ -731,8 +758,8 @@ export async function addDeskTask(q: Queryable, actor: Actor, roomId: string, pr
   );
   if (!project) throw notFound("No encontramos ese proyecto.");
   const stem = taskStem(clean);
-  const [dup] = await q.query("SELECT 1 FROM desk_task WHERE project_id = $1 AND stem = $2", [projectId, stem]);
-  if (dup) throw conflict("task_exists", "Ya hay una tarea con ese nombre.");
+  const dup = await findSimilarTask(q, projectId, clean);
+  if (dup) throw conflict("task_exists", "Ya hay una tarea con ese nombre o equivalente.");
   const skill = skillFor(clean);
   const owner = taskOwner(agentForSkill(await roomAgents(q, room.id), skill), actor.principal, project);
   const sequence = await nextSequence(q, projectId, owner);
@@ -760,8 +787,8 @@ export async function editDeskTask(q: Queryable, actor: Actor, roomId: string, t
     const clean = patch.title.trim().replace(/\s+/g, " ").slice(0, 220);
     if (clean.length < 3) throw badRequest("title", "La tarea es demasiado corta.");
     const stem = taskStem(clean);
-    const [dup] = await q.query("SELECT id FROM desk_task WHERE project_id = $1 AND stem = $2 AND id <> $3", [task.project_id, stem, task.id]);
-    if (dup) throw conflict("task_exists", "Ya hay una tarea con ese nombre.");
+    const dup = await findSimilarTask(q, task.project_id, clean, task.id);
+    if (dup) throw conflict("task_exists", "Ya hay una tarea con ese nombre o equivalente.");
     await q.query("UPDATE desk_task SET title = $2, stem = $3 WHERE id = $1", [task.id, clean, stem]);
   }
   if (patch.details != null) {
