@@ -1,4 +1,5 @@
 import { defineDepartment } from "../_shared/department.ts";
+import { SKILLS_BY_PACK } from "../../modules/skills/assignments.ts";
 import { decisionRecordSchema, meetingMinutesSchema, okrTreeSchema, strategicPlanSchema } from "./artifacts.ts";
 import "./tools.ts";
 
@@ -9,6 +10,7 @@ export default defineDepartment({
   pack: "direccion",
   department: "Dirección & Estrategia",
   order: 1200,
+  skills: SKILLS_BY_PACK.direccion,
   room: {
     slug: "direccion",
     name: "Dirección & Estrategia",

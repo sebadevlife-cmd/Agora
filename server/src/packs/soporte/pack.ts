@@ -1,4 +1,5 @@
 import { defineDepartment } from "../_shared/department.ts";
+import { SKILLS_BY_PACK } from "../../modules/skills/assignments.ts";
 import { csatReportSchema, kbArticleSchema, ticketDigestSchema } from "./artifacts.ts";
 import "./tools.ts";
 
@@ -9,6 +10,7 @@ export default defineDepartment({
   pack: "soporte",
   department: "Soporte & Atención",
   order: 1240,
+  skills: SKILLS_BY_PACK.soporte,
   room: {
     slug: "soporte",
     name: "Soporte & Atención",

@@ -1,4 +1,5 @@
 import { defineDepartment } from "../_shared/department.ts";
+import { SKILLS_BY_PACK } from "../../modules/skills/assignments.ts";
 import { candidateScorecardSchema, jobDescriptionSchema, onboardingPlanSchema } from "./artifacts.ts";
 import "./tools.ts";
 
@@ -9,6 +10,7 @@ export default defineDepartment({
   pack: "talento",
   department: "Talento & Personas",
   order: 1260,
+  skills: SKILLS_BY_PACK.talento,
   room: {
     slug: "talento",
     name: "Talento & Personas",

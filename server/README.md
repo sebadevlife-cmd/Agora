@@ -35,8 +35,12 @@ npm run dev
 | `npm run migrate` | Aplica migraciones pendientes. En producción se corre antes del deploy. |
 | `npm run seed` | Migra y carga los datos de demostración si la base está vacía. |
 | `npm run db:reset` | Borra todo, migra y vuelve a sembrar (nunca en producción). |
+| `npm run db:restore -- --from <archivo.sql>` | Restaura una copia lógica en un PGlite nuevo, migrado; guarda la base anterior sin borrarla. Sin `--from` usa la copia diaria más reciente. |
+| `npm run db:doctor` | Revisa migraciones, `message.seq`, secuencias, conteos y copias sin escribir en la base. |
+| `npm run skills:sync` | Actualiza desde wondelai/skills las skills vendorizadas en `skills/wondelai/` y regenera `manifest.json`. Usá `--from <carpeta>` o `--ref <commit>`. |
 | `npm run typecheck` | `tsc --noEmit` sobre `src` y `test`. |
 | `npm test` | Vitest. Cada archivo usa un PGlite en memoria nuevo. |
+| `npm run check` | Typecheck y suite completa. |
 | `npm run build` / `start:dist` | Compila a `dist/` y lo ejecuta con Node. |
 | `npm run db:wire` | Expone un PGlite en memoria por protocolo Postgres (puerto 54329) para probar el adaptador `pg` sin Docker. |
 

@@ -1,4 +1,5 @@
 import { defineDepartment } from "../_shared/department.ts";
+import { SKILLS_BY_PACK } from "../../modules/skills/assignments.ts";
 import { prdSchema, researchSynthesisSchema, roadmapSchema } from "./artifacts.ts";
 import "./tools.ts";
 
@@ -9,6 +10,7 @@ export default defineDepartment({
   pack: "producto",
   department: "Producto",
   order: 1250,
+  skills: SKILLS_BY_PACK.producto,
   room: {
     slug: "producto",
     name: "Producto",

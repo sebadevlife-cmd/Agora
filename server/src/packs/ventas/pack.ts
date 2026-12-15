@@ -1,5 +1,6 @@
 import { listTools } from "../../modules/tools/registry.ts";
 import { defineDepartment, departmentTemplate } from "../_shared/department.ts";
+import { SKILLS_BY_PACK } from "../../modules/skills/assignments.ts";
 import { accountPlanSchema, outreachSequenceSchema, pipelineReviewSchema } from "./artifacts.ts";
 import "./tools.ts";
 
@@ -13,6 +14,7 @@ export default defineDepartment({
   pack: "ventas",
   department: "Ventas & CRM",
   order: 1210,
+  skills: SKILLS_BY_PACK.ventas,
   room: {
     slug: "ventas",
     name: "Ventas & CRM",

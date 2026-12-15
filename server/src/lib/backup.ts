@@ -113,7 +113,8 @@ export async function writeSqlDump(db: Queryable, filePath: string): Promise<voi
   try {
     await handle.write(
       "-- Copia lógica de Ágora. Solo datos del esquema public; el esquema está en las migraciones.\n" +
-        "-- Restaurar con el servidor detenido, sobre una base ya migrada.\n" +
+        "-- Restaurar con el servidor detenido: en server/, npm run db:restore -- --from <este-archivo>.\n" +
+        "-- El script migra una base nueva, conserva el historial de migraciones y no borra la base anterior.\n" +
         "BEGIN;\n" +
         "SET session_replication_role = replica;\n"
     );
@@ -169,6 +170,99 @@ async function listPublicTables(db: Queryable): Promise<DumpTable[]> {
     table.columns.push({ name: row.column_name, dataType });
   }
   return [...tables.values()];
+}
+
+export interface TableCount {
+  table: string;
+  rows: number;
+}
+
+/** Cuenta las filas de cada tabla de public. No modifica la base. */
+export async function tableCounts(db: Queryable): Promise<TableCount[]> {
+  const tables = await db.query<{ table_name: string }>(
+    `SELECT table_name FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_type = 'BASE TABLE'
+      ORDER BY table_name`
+  );
+  const counts: TableCount[] = [];
+  for (const { table_name } of tables) {
+    const [row] = await db.query<{ count: number | string }>(
+      `SELECT count(*)::int AS count FROM "public".${quoteIdent(table_name)}`
+    );
+    counts.push({ table: table_name, rows: Number(row?.count ?? 0) });
+  }
+  return counts;
+}
+
+/** Cuenta los INSERT por tabla de un volcado lógico de writeSqlDump. */
+export function countDumpRows(sql: string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const insert = /INSERT INTO "public"\."((?:[^"]|"")+)"\s*\(/g;
+  let match: RegExpExecArray | null;
+  while ((match = insert.exec(sql))) {
+    const table = match[1]!.replaceAll('""', '"');
+    counts[table] = (counts[table] ?? 0) + 1;
+  }
+  return counts;
+}
+
+export interface SequenceState {
+  table: string;
+  column: string;
+  sequence: string;
+  lastValue: string;
+  isCalled: boolean;
+  max: string;
+  stale: boolean;
+}
+
+/** Revisa todas las secuencias de columnas identidad o serial respecto del máximo actual. */
+export async function inspectSequences(db: Queryable): Promise<SequenceState[]> {
+  const columns = await db.query<{ table_name: string; column_name: string; sequence: string | null }>(
+    `SELECT c.table_name, c.column_name,
+            pg_get_serial_sequence(format('%I.%I', c.table_schema, c.table_name), c.column_name) AS sequence
+       FROM information_schema.columns c
+       JOIN information_schema.tables t
+         ON t.table_schema = c.table_schema AND t.table_name = c.table_name
+      WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
+        AND (c.is_identity = 'YES' OR c.column_default LIKE 'nextval(%')
+      ORDER BY c.table_name, c.ordinal_position`
+  );
+  const states: SequenceState[] = [];
+  for (const column of columns) {
+    if (!column.sequence) continue;
+    const [maxRow] = await db.query<{ max: string | null }>(
+      `SELECT COALESCE(MAX(${quoteIdent(column.column_name)}), 0)::text AS max
+         FROM "public".${quoteIdent(column.table_name)}`
+    );
+    const [seqRow] = await db.query<{ last_value: string; is_called: boolean }>(
+      `SELECT last_value::text AS last_value, is_called FROM ${column.sequence}`
+    );
+    const max = String(maxRow?.max ?? "0");
+    const lastValue = String(seqRow?.last_value ?? "1");
+    const isCalled = Boolean(seqRow?.is_called);
+    const next = isCalled ? BigInt(lastValue) + 1n : BigInt(lastValue);
+    states.push({
+      table: column.table_name,
+      column: column.column_name,
+      sequence: column.sequence,
+      lastValue,
+      isCalled,
+      max,
+      stale: next <= BigInt(max)
+    });
+  }
+  return states;
+}
+
+/** Deja cada secuencia en max(columna) + 1 para que el próximo INSERT no choque. */
+export async function resetSequences(db: Queryable): Promise<number> {
+  const states = await inspectSequences(db);
+  for (const state of states) {
+    const target = BigInt(state.max) + 1n;
+    await db.query("SELECT setval($1::regclass, $2::bigint, false)", [state.sequence, target.toString()]);
+  }
+  return states.length;
 }
 
 export function selectBackupsToDelete(

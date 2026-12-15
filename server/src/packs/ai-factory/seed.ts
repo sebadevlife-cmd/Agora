@@ -6,6 +6,7 @@ import type { Actor } from "../../lib/principal.ts";
 import { saveProfile } from "../../modules/agents/config.ts";
 import { Runtime } from "../../modules/jobs/runtime.ts";
 import { registerPackSeed, type DemoSeed } from "../../modules/packs/index.ts";
+import { ensureRoomSkills, SKILLS_BY_PACK } from "../../modules/skills/assignments.ts";
 import * as rooms from "../../modules/rooms/service.ts";
 import { getSoul, saveSoul } from "../../modules/soul/service.ts";
 import { decideStep, startRun } from "../../modules/workflows/service.ts";
@@ -98,6 +99,7 @@ async function attachFactoryRooms(db: Db, actor: Actor, orgId: string, agents: R
   for (const factory of factories) {
     if (factory.id === exceptRoomId) continue;
     await rooms.addMembers(db, actor, factory.id, members);
+    await ensureRoomSkills(db, { orgId, roomId: factory.id, keys: SKILLS_BY_PACK["ai-factory"], by: actor.principal });
   }
   return factories.length;
 }
@@ -113,6 +115,7 @@ export async function seedFactoryAgents(db: Db, seed: DemoSeed): Promise<{ roomI
   const agents = await constituteFactoryAgents(db, seed.orgId, seba);
   for (const template of FACTORY_AGENTS) seed.agents[template.slug] = agents[template.key]!;
   await rooms.addMembers(db, seba, roomId, asMembers(agents));
+  await ensureRoomSkills(db, { orgId: seed.orgId, roomId, keys: SKILLS_BY_PACK["ai-factory"], by: seba.principal });
   await attachFactoryRooms(db, seba, seed.orgId, agents, roomId);
   return { roomId, agents };
 }

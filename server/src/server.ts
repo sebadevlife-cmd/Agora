@@ -13,6 +13,7 @@ const db = await createDb(config);
 // Los ensure* son idempotentes: en prod también constituyen especialistas faltantes al levantar.
 let factorySpecialists = 0;
 let marketingSpecialists = 0;
+let roomSkills = 0;
 if (config.env !== "production") await migrate(db);
 {
   const { ensureFactorySpecialists } = await import("./packs/ai-factory/seed.ts");
@@ -21,6 +22,8 @@ if (config.env !== "production") await migrate(db);
   const { ensureMarketingSpecialists } = await import("./packs/marketing/seed.ts");
   const marketing = await ensureMarketingSpecialists(db);
   marketingSpecialists = marketing.reduce((sum, item) => sum + item.agents, 0);
+  const { ensureAllRoomDefaultSkills } = await import("./modules/skills/assignments.ts");
+  roomSkills = await ensureAllRoomDefaultSkills(db);
 }
 
 const app = await buildApp({ config, db });
@@ -33,6 +36,7 @@ const backups = startLogicalBackups(db, {
 if (!config.databaseUrl) app.log.info(`Sin DATABASE_URL: usando PGlite en ${config.pgliteDir}`);
 if (factorySpecialists) app.log.info(`Especialistas de AI Factory listos: ${factorySpecialists}.`);
 if (marketingSpecialists) app.log.info(`Especialistas de Marketing listos: ${marketingSpecialists}.`);
+if (roomSkills) app.log.info(`Skills por defecto asignadas en ${roomSkills} sala(s).`);
 if (config.env !== "production") {
   const { ensureFactoryRepoAccess } = await import("./packs/ai-factory/repo.ts");
   const repoAccess = await ensureFactoryRepoAccess(db);
