@@ -6,6 +6,7 @@ import { emit } from "../../lib/outbox.ts";
 import { registerTool, type ToolContext } from "../tools/registry.ts";
 import { confirmAssignment } from "../always-on/delegation.ts";
 import { activeProject, addDeskTask, deskSnapshot, editDeskTask, taskStem } from "./ownership.ts";
+import { proposePlanFromActor } from "./plan.ts";
 
 registerTool({
   id: "desk.find_tasks",
@@ -211,6 +212,67 @@ registerTool({
         escalated: outcome?.escalated ?? false
       },
       summary: `Actualicé «${taskTitle}»${parts ? `: ${parts}` : ""}.${outcome ? ` ${outcome.confirmation}` : ""}`
+    };
+  }
+});
+
+registerTool({
+  id: "desk.progress",
+  name: "Ver el avance de la mesa",
+  description: "Devuelve el avance del proyecto activo (tareas listas sobre el total, bloqueos), los cambios de plan aplicados y la propuesta de rediseño pendiente, si hay.",
+  category: "desk", risk: "read",
+  input: z.object({}).strict(),
+  async handler(_input, ctx) {
+    const desk = await deskSnapshot(ctx.db, ctx.actor.orgId, ctx.roomId);
+    const p = desk.progress;
+    const pending = desk.pendingProposal;
+    const data = {
+      project: desk.project ? { id: desk.project.id, title: desk.project.title } : null,
+      progress: p,
+      pendingProposal: pending
+        ? {
+          id: pending.id, summary: pending.summary, generatedBy: pending.generatedBy, createdAt: pending.createdAt,
+          generator: pending.generator, changeCount: pending.changes.length
+        }
+        : null,
+      recentProposals: desk.planProposals.map((proposal) => ({
+        id: proposal.id, status: proposal.status, summary: proposal.summary,
+        decidedBy: proposal.decidedBy, decidedAt: proposal.decidedAt, changeCount: proposal.changes.length
+      }))
+    };
+    const parts = [
+      `Avance: ${p.done} de ${p.total} tareas listas`,
+      p.blocked ? `${p.blocked} bloqueada(s)` : "",
+      `${p.planChanges} cambio(s) de plan aplicados`
+    ].filter(Boolean).join(", ");
+    const pendingText = pending ? ` Hay una propuesta de plan pendiente de una persona: «${pending.summary}».` : "";
+    return { data, summary: `${parts}.${pendingText}` };
+  }
+});
+
+registerTool({
+  id: "desk.propose_plan",
+  name: "Proponer un rediseño del plan",
+  description: "Crea una propuesta de rediseño para el proyecto activo (o projectId): crear, cerrar, reasignar, replanificar o reordenar tareas, con el motivo y la evidencia del estado real. La propuesta queda visible en la mesa y recién una persona la acepta, la edita o la descarta; sin eso no cambia ninguna tarea.",
+  category: "desk", risk: "write",
+  input: z.object({
+    summary: z.string().trim().min(3).max(800),
+    reasoning: z.string().trim().min(3).max(4000),
+    projectId: z.string().uuid().optional(),
+    changes: z.array(z.record(z.string(), z.unknown())).min(1).max(20)
+  }).strict(),
+  async handler(input, ctx) {
+    const { proposal } = await proposePlanFromActor(ctx.db, ctx.actor, ctx.roomId, input);
+    return {
+      data: {
+        proposalId: proposal.id,
+        summary: proposal.summary,
+        changes: proposal.changes.length,
+        status: proposal.status,
+        generatedBy: proposal.generatedBy,
+        createdAt: proposal.createdAt
+      },
+      summary: `Dejé la propuesta de plan «${proposal.summary}» para que una persona la acepte, la edite o la descarte. Todavía no cambió ninguna tarea.`
     };
   }
 });

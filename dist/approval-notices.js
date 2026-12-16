@@ -2,7 +2,7 @@
   // Avisos: todo lo que espera a una persona. Decisiones de flujos, aprobaciones de herramientas
   // y contingencias (faltan medios, tarea atascada, revisión, denegación, proyecto terminado).
   let api, toast, trigger, dialog, banner, items = [], currentRefresh, serviceWorker;
-  let seen, deciding = false;
+  let seen, deciding = false, bannerKey = null, bannerTimer = null;
   const dismissed = new Set();
   const tx = (key) => window.AgoraI18n?.text(key) || key;
   const key = item => item.type + ':' + item.id;
@@ -149,12 +149,24 @@
     trigger.textContent = items.length ? tx('approval.title') + ' (' + items.length + ')' : tx('approval.title');
     trigger.classList.toggle('has-decisions', pending > 0);
     const newest = items.findLast(item => actionable(item) && !dismissed.has(key(item)));
+    const newKey = (!dialog.open && newest) ? key(newest) : null;
+    if (newKey !== bannerKey) {
+      if (bannerTimer) { clearTimeout(bannerTimer); bannerTimer = null; }
+      banner.classList.remove('is-fading');
+      bannerKey = newKey;
+      if (newKey) {
+        bannerTimer = setTimeout(() => {
+          banner.classList.add('is-fading');
+          setTimeout(() => { dismissed.add(bannerKey); bannerKey = null; bannerTimer = null; render(); }, 450);
+        }, 4000);
+      }
+    }
     banner.replaceChildren();
     banner.hidden = !newest || dialog.open;
     if (!banner.hidden) {
       details(banner, newest);
       actionsFor(banner, newest);
-      button(banner, tx('approval.hide'), () => { dismissed.add(key(newest)); render(); });
+      button(banner, tx('approval.hide'), () => { if (bannerTimer) { clearTimeout(bannerTimer); bannerTimer = null; } bannerKey = null; banner.classList.remove('is-fading'); dismissed.add(key(newest)); render(); });
     }
     if (!dialog.open) return;
     const body = dialog.querySelector('.approval-list');

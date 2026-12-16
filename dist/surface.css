@@ -7,7 +7,7 @@
 .approval-dialog .approval-card small{color:var(--quiet)}
 .approval-dialog .approval-card pre{margin:8px 0 0;white-space:pre-wrap}
 .approval-settings:not(:empty){margin-top:16px}
-.approval-banner{position:fixed;right:16px;top:60px;z-index:6;width:min(340px,calc(100% - 32px));display:grid;gap:8px;padding:12px;background:var(--white);border:1px solid var(--blue-border);border-radius:10px;box-shadow:var(--dialog-shadow);overflow-wrap:anywhere}
+.approval-banner{position:fixed;right:16px;top:60px;z-index:6;width:min(340px,calc(100% - 32px));display:grid;gap:8px;padding:12px;background:var(--white);border:1px solid var(--blue-border);border-radius:10px;box-shadow:var(--dialog-shadow);overflow-wrap:anywhere;transition:opacity .45s ease,transform .45s ease}
 body:has(.app.show-home) .approval-banner{top:auto;bottom:16px}
 .approval-banner small{color:var(--quiet)}
 .approval-banner h3{font-size:14px}
@@ -474,3 +474,5 @@ button.sf-row:hover{border-color:var(--blue-border);background:var(--panel)}
 .sf-sa-secret { background: #f3f4f6; padding: 10px; border-radius: 8px; font-family: monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
 .sf-sa-err { color: #b91c1c; font-size: 12px; margin: 0; }
 .sf-sa-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.approval-banner.is-fading{opacity:0;transform:translateY(-6px);pointer-events:none}

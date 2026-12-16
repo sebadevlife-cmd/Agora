@@ -123,7 +123,7 @@ export const CORE_TOOL_IDS = [
   "artifact.read", "artifact.propose_revision", "room.post_message", "knowledge.search",
   "memory.list", "memory.read", "memory.write", "timer.arm", "session.deliver",
   "drive.list_files", "drive.read_file", "drive.read_spreadsheet", "llm.ask_credential", "tools.discover",
-  "desk.find_tasks", "desk.add_task", "desk.update_task"
+  "desk.find_tasks", "desk.add_task", "desk.update_task", "desk.progress", "desk.propose_plan"
 ];
 
 const REPO_READ_TOOL_IDS = new Set(["github.read_tree", "github.read_file", "github.read_checks", "local.read_tree", "local.read_file"]);

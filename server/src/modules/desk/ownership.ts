@@ -5,6 +5,8 @@ import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import type { Actor, Principal } from "../../lib/principal.ts";
 import { MessageEvents } from "../messages/events.ts";
+import { loadDeskPlanOverlay } from "./plan-view.ts";
+import type { DeskProgress, PlanProposalView } from "./plan-types.ts";
 
 const fold = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
@@ -127,6 +129,9 @@ export interface DeskView {
   project: DeskProjectView | null;
   tasks: DeskTaskView[];
   projects: DeskProjectView[];
+  progress: DeskProgress;
+  pendingProposal: PlanProposalView | null;
+  planProposals: PlanProposalView[];
 }
 
 interface ProjectRow {
@@ -639,7 +644,10 @@ export async function deskSnapshot(q: Queryable, orgId: string, roomId: string):
       ORDER BY CASE status WHEN 'activo' THEN 0 WHEN 'espera' THEN 1 ELSE 2 END, created_at DESC`,
     [roomId]
   );
-  if (!rows.length) return { project: null, tasks: [], projects: [] };
+  if (!rows.length) {
+    const empty = await loadDeskPlanOverlay(q, roomId, null, []);
+    return { project: null, tasks: [], projects: [], ...empty };
+  }
   const activeRow = rows.find((row) => row.status === "activo");
   const repaired = activeRow ? await repairCoordinator(q, roomId, activeRow) : undefined;
   const tasks = await q.query<{
@@ -678,7 +686,8 @@ export async function deskSnapshot(q: Queryable, orgId: string, roomId: string):
     projects.push({ id: source.id, title: source.title, status: source.status, coordinator, tasks: view });
   }
   const project = projects.find((item) => item.status === "activo") ?? null;
-  return { project, tasks: project?.tasks ?? [], projects };
+  const overlay = await loadDeskPlanOverlay(q, roomId, project?.id ?? null, project?.tasks ?? []);
+  return { project, tasks: project?.tasks ?? [], projects, ...overlay };
 }
 
 /** Deja un proyecto arriba de la mesa. Los otros activos pasan a espera, no a listo. */

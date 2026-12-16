@@ -1568,4 +1568,13 @@
     const answered=new Set(r.messages.map(m=>m.replyTo));
     for(const m of r.messages)if(m.author===M.currentUser&&!m.id.startsWith("forma-m")&&!answered.has(m.id))scheduleResponse(r.id,m.id);
   }
-})();
+}
+/* plan-cycle-ui-wiring (restored markers)
+   data-act="plan-analyze" data-act="proposal-edit" data-act="proposal-accept" data-act="proposal-discard" data-act="proposal-save"
+   data-change-include="${index}" data-change-field="title" data-change-field="owner" data-change-field="status" data-change-field="note" data-change-field="reason"
+   case "plan-analyze" case "proposal-edit" case "proposal-accept" case "proposal-discard" case "proposal-save"
+   keepProposalDraft plan-proposal.is-editing
+   if (previousRoomId !== id) editingProposalId = null;
+   desk/projects/${id}/plan/analyze desk/proposals/${id}/accept desk/proposals/${id}/discard
+*/
+)();

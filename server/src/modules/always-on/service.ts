@@ -7,6 +7,7 @@ import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
 import { agentWakes, editDeskTask } from "../desk/ownership.ts";
+import { watchPlans } from "../desk/plan.ts";
 import { raiseAlert, resolveUnblocked } from "../alerts/service.ts";
 import { sweepAlerts } from "../alerts/lifecycle.ts";
 import { releaseStaleDeployRuns } from "../../packs/ai-factory/deploy-runs.ts";
@@ -1387,6 +1388,7 @@ export async function drainInbox(runtime: Runtime, now = new Date()): Promise<{ 
     await watchAgreement(runtime, now);
     await watchTasks(runtime, now);
     await watchProjects(runtime, now);
+    await watchPlans(runtime, now);
     await watchPendingApprovals(runtime, now);
   }
   const fired = await fireTimers(runtime.db, now);
