@@ -93,6 +93,36 @@ body:has(.app.show-home) .approval-banner{top:auto;bottom:16px}
 .plan-group.is-active h3{color:var(--blue-ink)}
 .plan-group.is-done h3{color:var(--green)}
 .plan-group.is-blocked h3{color:#8d2f2f}
+.plan-progress{display:grid;gap:4px}
+.plan-proposal{display:grid;gap:9px;border:1px solid var(--blue-border);background:var(--blue-wash);border-radius:9px;padding:11px;overflow-wrap:anywhere}
+.plan-proposal.is-editing{border-color:var(--blue);background:var(--white)}
+.plan-proposal-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.plan-proposal-badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:650;letter-spacing:.02em;text-transform:uppercase;color:var(--blue-ink)}
+.plan-proposal-meta{font-size:11px;color:var(--quiet)}
+.plan-proposal h4{font-size:13px;font-weight:650;line-height:1.35;color:var(--ink);margin:0}
+.plan-proposal-reasoning{font-size:12px;line-height:1.5;color:var(--secondary);white-space:pre-wrap;margin:0}
+.plan-proposal-changes{list-style:none;margin:0;padding:0;display:grid;gap:7px}
+.plan-change{display:flex;align-items:flex-start;gap:8px;padding:7px 8px;border:1px solid var(--line);border-radius:7px;background:var(--white)}
+.plan-change.is-excluded{opacity:.58}
+.plan-change-kind{flex:none;font-size:10px;font-weight:650;text-transform:uppercase;letter-spacing:.02em;color:var(--blue-ink);background:var(--blue-wash);border-radius:4px;padding:2px 5px;margin-top:1px}
+.plan-change-body{min-width:0;flex:1;display:grid;gap:3px}
+.plan-change-body strong{font-size:12px;font-weight:600;line-height:1.35}
+.plan-change-body p{font-size:12px;color:var(--secondary);line-height:1.45;margin:0}
+.plan-change-meta{font-size:11px;color:var(--quiet)}
+.plan-change-evidence{font-size:10.5px;color:var(--quiet);line-height:1.4}
+.plan-change-off{font-size:10.5px;color:var(--quiet);white-space:nowrap}
+.plan-change-toggle{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--secondary);white-space:nowrap;flex:none}
+.plan-change-fields{display:grid;gap:6px;margin-top:4px;min-width:0}
+.plan-change-fields label{display:grid;gap:3px;font-size:11px;color:var(--quiet);min-width:0}
+.plan-change-fields input,.plan-change-fields select,.plan-change-fields textarea{width:100%;max-width:100%;min-width:0;box-sizing:border-box;font:inherit;font-size:12.5px;color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:5px 7px;background:#fff}
+.plan-change-fields textarea{min-height:48px;resize:vertical;line-height:1.4}
+.plan-proposal-actions{display:flex;flex-wrap:wrap;gap:6px}
+.plan-proposal-hint{font-size:11px;color:var(--quiet);margin:0}
+.plan-history{margin-top:2px}
+.plan-history summary{cursor:pointer;font-size:11.5px;font-weight:550;color:var(--quiet);padding:2px 0}
+.plan-history ul{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:5px}
+.plan-history-row{display:grid;gap:2px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:var(--white);font-size:11.5px}
+.plan-history-row small{color:var(--quiet);font-size:10.5px}
 .task-list{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:2px}
 .task-list li{display:flex;gap:8px;align-items:flex-start;padding:5px 4px;border-radius:6px}
 .task-list li.linear-task{display:grid;width:100%;align-items:center;padding:4px 2px}

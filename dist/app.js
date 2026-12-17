@@ -466,6 +466,7 @@
   };
   const TASK_ORDER = ["en curso", "en revision", "bloqueado", "pendiente", "listo"];
   let openTaskId = null;
+  let editingProposalId = null, proposalDraft = null;
   function statusName(status) {
     const state = TASK_STATE[status] || TASK_STATE.pendiente;
     const label = t(state[0]);
@@ -517,6 +518,171 @@
       <span class="plan-count">${esc(count)}</span>
     </summary>`;
   }
+  const PLAN_CHANGE_LABEL = { create: "Crear tarea", close: "Cerrar tarea", reassign: "Reasignar", replan: "Replanificar", reorder: "Reordenar" };
+  const PLAN_REPLAN_STATUSES = ["pendiente", "en curso", "en revision", "bloqueado"];
+  function planDate(iso) {
+    if (!iso) return "";
+    const date = new Date(iso);
+    return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("es-AR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  }
+  function proposalEntry(change) {
+    return {
+      ...change,
+      include: true,
+      draft: {
+        title: change.title || "",
+        owner: change.owner ? `${change.owner.type}:${change.owner.id}` : "",
+        status: change.status || "pendiente",
+        note: change.note || "",
+        reason: change.reason || ""
+      }
+    };
+  }
+  function startProposalDraft(proposal) {
+    editingProposalId = proposal.id;
+    proposalDraft = { id: proposal.id, changes: (proposal.changes || []).map(proposalEntry) };
+  }
+  function ownerFromValue(value) {
+    const [type, id] = String(value || "").split(":");
+    if (!id || (type !== "human" && type !== "agent")) return null;
+    return { type, id };
+  }
+  function ownerNameFromValue(value) {
+    const ref = ownerFromValue(value);
+    if (!ref) return "Sin responsable";
+    return M.people?.[ref.id]?.name || "Responsable";
+  }
+  function updateProposalDraftField(input) {
+    if (!proposalDraft) return;
+    const index = Number(input.dataset.changeIndex);
+    const entry = proposalDraft.changes[index];
+    if (!entry) return;
+    if (input.dataset.changeInclude !== undefined) { entry.include = !!input.checked; return; }
+    const field = input.dataset.changeField;
+    if (!field) return;
+    entry.draft[field] = input.value;
+  }
+  function keepProposalDraft() {
+    const card = document.querySelector(".plan-proposal.is-editing");
+    if (!card || !proposalDraft) return;
+    card.querySelectorAll("[data-change-include]").forEach((input) => updateProposalDraftField(input));
+    card.querySelectorAll("[data-change-field]").forEach((input) => updateProposalDraftField(input));
+  }
+  function proposalDraftChanges(proposal) {
+    const entries = proposalDraft && proposalDraft.id === proposal.id
+      ? proposalDraft.changes
+      : (proposal.changes || []).map(proposalEntry);
+    const changes = [];
+    for (const entry of entries) {
+      if (!entry.include) continue;
+      const reason = String(entry.draft.reason || "").trim();
+      if (entry.kind === "create") {
+        const title = String(entry.draft.title || "").trim();
+        if (title.length < 3) continue;
+        const owner = ownerFromValue(entry.draft.owner);
+        changes.push({ kind: "create", title, ...(owner ? { owner } : {}), status: entry.draft.status === "en curso" ? "en curso" : "pendiente", reason });
+        continue;
+      }
+      if (entry.kind === "reassign") {
+        changes.push({ kind: "reassign", taskId: entry.taskId, owner: ownerFromValue(entry.draft.owner), reason });
+        continue;
+      }
+      if (entry.kind === "replan") {
+        const note = String(entry.draft.note || "").trim();
+        changes.push({ kind: "replan", taskId: entry.taskId, status: entry.draft.status || "pendiente", ...(note ? { note } : {}), reason });
+        continue;
+      }
+      if (entry.kind === "close") {
+        changes.push({ kind: "close", taskId: entry.taskId, reason });
+        continue;
+      }
+      if (entry.kind === "reorder") {
+        changes.push({ kind: "reorder", taskIds: entry.taskIds, reason });
+      }
+    }
+    return changes;
+  }
+  function planProgressHtml(desk) {
+    const progress = desk.progress || {};
+    const total = Number(progress.total) || 0;
+    const done = Number(progress.done) || 0;
+    const percent = Math.max(0, Math.min(100, Number(progress.percent) || (total ? Math.round((done / total) * 100) : 0)));
+    const parts = [`${done} de ${total} listas (${percent}%)`];
+    if (progress.blocked) parts.push(`${progress.blocked} bloqueada${progress.blocked === 1 ? "" : "s"}`);
+    if (progress.inProgress) parts.push(`${progress.inProgress} en curso`);
+    if (progress.planChanges) parts.push(`${progress.planChanges} cambios de plan aplicados`);
+    return `<div class="plan-progress" aria-label="Avance del plan"><div class="plan-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></div><p class="plan-meter-label">${esc(parts.join(" · "))}</p></div>`;
+  }
+  function planChangesHtml(proposal, desk, room, editing) {
+    const tasks = new Map((desk.tasks || []).map((task) => [task.id, task.title]));
+    const entries = proposalDraft && proposalDraft.id === proposal.id ? proposalDraft.changes : (proposal.changes || []).map(proposalEntry);
+    const taskTitle = (taskId) => tasks.get(taskId) || "Tarea del plan";
+    return entries.map((entry, index) => {
+      const draft = entry.draft;
+      const kindLabel = PLAN_CHANGE_LABEL[entry.kind] || entry.kind;
+      if (editing) {
+        const people = roomPeople(room);
+        const ownerOptions = [`<option value="">Sin responsable</option>`, ...people.map((person) => {
+          const value = `${person.type || "human"}:${person.id}`;
+          return `<option value="${esc(value)}"${value === draft.owner ? " selected" : ""}>${esc(person.name)}</option>`;
+        })].join("");
+        const statuses = entry.kind === "create" ? ["pendiente", "en curso"] : PLAN_REPLAN_STATUSES;
+        const statusOptions = statuses.map((status) => `<option value="${esc(status)}"${status === draft.status ? " selected" : ""}>${esc(statusName(status))}</option>`).join("");
+        const titleInput = `<label>Título<input type="text" data-change-index="${index}" data-change-field="title" value="${esc(draft.title)}" maxlength="220"></label>`;
+        const ownerInput = `<label>Responsable<select data-change-index="${index}" data-change-field="owner">${ownerOptions}</select></label>`;
+        const statusInput = `<label>Estado<select data-change-index="${index}" data-change-field="status">${statusOptions}</select></label>`;
+        const noteInput = `<label>Nota<textarea data-change-index="${index}" data-change-field="note" rows="2" maxlength="600">${esc(draft.note)}</textarea></label>`;
+        const reasonInput = `<label>Motivo<input type="text" data-change-index="${index}" data-change-field="reason" value="${esc(draft.reason)}" maxlength="400"></label>`;
+        let fields = reasonInput;
+        if (entry.kind === "create") fields = titleInput + ownerInput + statusInput + reasonInput;
+        else if (entry.kind === "reassign") fields = ownerInput + reasonInput;
+        else if (entry.kind === "replan") fields = statusInput + noteInput + reasonInput;
+        const target = entry.kind === "reorder"
+          ? (entry.taskIds || []).map(taskTitle).join(" → ")
+          : entry.kind === "create" ? "" : taskTitle(entry.taskId);
+        return `<li class="plan-change is-editing${entry.include ? "" : " is-excluded"}"><label class="plan-change-toggle"><input type="checkbox" data-change-include="${index}" data-change-index="${index}"${entry.include ? " checked" : ""}>Incluir</label><div class="plan-change-body"><span class="plan-change-kind">${esc(kindLabel)}</span>${target ? `<strong>${esc(target)}</strong>` : ""}<small class="plan-change-evidence">Evidencia: ${esc(entry.evidence || "sin evidencia")}</small><div class="plan-change-fields">${fields}</div></div></li>`;
+      }
+      const detail = entry.kind === "create"
+        ? (draft.title || entry.title || "")
+        : entry.kind === "reorder"
+          ? (entry.taskIds || []).map(taskTitle).join(" → ")
+          : taskTitle(entry.taskId);
+      const meta = [];
+      if (entry.kind === "create" || entry.kind === "reassign") meta.push(ownerNameFromValue(draft.owner));
+      if (entry.kind === "create" || entry.kind === "replan") meta.push(statusName(draft.status));
+      if (entry.kind === "replan" && draft.note) meta.push(`Nota: ${draft.note}`);
+      return `<li class="plan-change${entry.include ? "" : " is-excluded"}"><span class="plan-change-kind">${esc(kindLabel)}</span><div class="plan-change-body"><strong>${esc(detail)}</strong>${meta.length ? `<span class="plan-change-meta">${esc(meta.join(" · "))}</span>` : ""}<p>${esc(draft.reason || entry.reason || "")}</p><small class="plan-change-evidence">Evidencia: ${esc(entry.evidence || "sin evidencia")}</small></div>${entry.include ? "" : `<span class="plan-change-off">No se aplica</span>`}</li>`;
+    }).join("");
+  }
+  function planProposalHtml(desk, room) {
+    const proposal = desk.pendingProposal;
+    if (!proposal) return "";
+    const editing = editingProposalId === proposal.id;
+    const generator = proposal.generator === "model" ? "modelo" : proposal.generator === "manual" ? "agente" : "pulso";
+    const when = planDate(proposal.createdAt);
+    const who = proposal.generatedBy?.name || "Alguien";
+    const actions = editing
+      ? `<div class="plan-proposal-actions"><button type="button" class="muted-btn" data-act="proposal-save">${icon("check", 12)}Guardar cambios</button><button type="button" class="muted-btn" data-act="proposal-accept" data-id="${esc(proposal.id)}">${icon("check", 12)}Aceptar cambios</button><button type="button" class="muted-btn" data-act="proposal-cancel">Cancelar</button></div>`
+      : `<div class="plan-proposal-actions"><button type="button" class="muted-btn" data-act="proposal-edit" data-id="${esc(proposal.id)}">${icon("pencil", 12)}Editar</button><button type="button" class="muted-btn" data-act="proposal-accept" data-id="${esc(proposal.id)}">${icon("check", 12)}Aceptar</button><button type="button" class="muted-btn" data-act="proposal-discard" data-id="${esc(proposal.id)}">Descartar</button></div>`;
+    return `<section class="plan-proposal${editing ? " is-editing" : ""}" data-proposal-id="${esc(proposal.id)}" aria-label="Propuesta de rediseño de plan">
+      <header class="plan-proposal-head"><span class="plan-proposal-badge">${icon("sparkles", 12)}Propuesta de plan</span><span class="plan-proposal-meta">${esc(who)} · ${esc(when)} · ${esc(generator)}</span></header>
+      <h4>${esc(proposal.summary)}</h4>
+      <p class="plan-proposal-reasoning">${esc(proposal.reasoning || "")}</p>
+      <ul class="plan-proposal-changes">${planChangesHtml(proposal, desk, room, editing)}</ul>
+      ${actions}
+      ${editing ? `<p class="plan-proposal-hint">Desmarcá lo que no querés aplicar. Aceptar aplica sólo los cambios marcados.</p>` : ""}
+    </section>`;
+  }
+  function planHistoryHtml(desk) {
+    const decided = (desk.planProposals || []).filter((item) => item && item.status !== "pending");
+    if (!decided.length) return "";
+    const rows = decided.map((item) => {
+      const when = planDate(item.decidedAt || item.createdAt);
+      const status = item.status === "accepted" ? "Aceptada" : "Descartada";
+      return `<li class="plan-history-row"><strong>${esc(status)}</strong><span>${esc(item.summary)}</span><small>${esc(item.decidedBy?.name || item.generatedBy?.name || "")} · ${esc(when)}${item.decisionNote ? ` · ${esc(item.decisionNote)}` : ""}</small></li>`;
+    }).join("");
+    return `<details class="plan-history"><summary>Propuestas decididas (${decided.length})</summary><ul>${rows}</ul></details>`;
+  }
   function projectSummary(room) {
     const minutes = window.AgoraWorkspace.extractMinutes(room.messages || []);
     const desk = room.extra && room.extra.desk && room.extra.desk.project ? room.extra.desk : null;
@@ -542,7 +708,7 @@
     return `<details class="artifact-card project-summary is-working project-disclosure" data-project-card="${esc(desk.project.id)}"${projectOpen(desk.project.id, true) ? " open" : ""}>
       ${projectCardHeader(desk.project, count, true)}
       <div class="project-summary-content">
-        <div class="project-title-row"><input class="project-title-input" data-act="project-title" data-id="${esc(desk.project.id)}" value="${esc(desk.project.title)}" maxlength="120" aria-label="Título del proyecto"><button type="button" class="muted-btn" data-act="archive-project" data-id="${esc(desk.project.id)}" data-title="${esc(desk.project.title)}">Archivar</button></div>
+        <div class="project-title-row"><input class="project-title-input" data-act="project-title" data-id="${esc(desk.project.id)}" value="${esc(desk.project.title)}" maxlength="120" aria-label="Título del proyecto">${tasks.length ? `<button type="button" class="muted-btn" data-act="plan-analyze" data-id="${esc(desk.project.id)}">${icon("sparkles", 12)}Analizar plan</button>` : ""}<button type="button" class="muted-btn" data-act="archive-project" data-id="${esc(desk.project.id)}" data-title="${esc(desk.project.title)}">Archivar</button></div>${planProgressHtml(desk)}${planProposalHtml(desk, room)}${planHistoryHtml(desk)}
         ${tasks.length ? `<ul class="task-list linear-tasks">${rows}</ul>` : `<p>${esc(t("desk.noTasksYet"))}</p>`}
         <form class="task-add"><input data-act="task-add-input" placeholder="Nueva tarea" maxlength="220" aria-label="Nueva tarea"><button type="button" class="muted-btn" data-act="task-add" data-id="${esc(desk.project.id)}">Agregar</button></form>
         ${list(t("desk.decisions"), decisions)}
@@ -753,6 +919,7 @@
     const r=current(),v=r.versions[0],body=$("work-body"),pin=$("work-active");
     const keepPrompt = document.activeElement?.id === "piece-prompt";
     const editingDesk = pin && pin.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+    keepProposalDraft();
     const summary = projectSummary(r);
     if (pin && !editingDesk) pin.innerHTML = summary;
     const parked = parkedProjects(r);
@@ -972,6 +1139,9 @@
     viewingHome = false;
     noteRoomUse(id);
     room.openError="";
+    const previousRoomId = roomId;
+    if (previousRoomId !== id) editingProposalId = null;
+    if (previousRoomId !== id) proposalDraft = null;
     drafts.set(roomId,$("input").value);roomId=id;tab="chat";historyOpen=false;
     try{sessionStorage.setItem("agora.openRoom",id);}catch{}
     $("input").value=drafts.get(id)||"";closePopovers();$("app").classList.remove("nav-open");render();
@@ -1341,6 +1511,77 @@
       }
       case "task-save": saveTask(button); break;
       case "task-add": addTask(button); break;
+      case "plan-analyze": {
+        if (!id) break;
+        if (!live) { toast("El análisis del plan se guarda en el servidor."); break; }
+        button.disabled = true;
+        Api.api.post(`/rooms/${roomId}/desk/projects/${id}/plan/analyze`, {})
+          .then((result) => {
+            if (result.desk && r) { r.extra = r.extra || {}; r.extra.desk = result.desk; }
+            editingProposalId = null;
+            proposalDraft = null;
+            renderWork();
+            toast("Propuesta lista para revisar.");
+          })
+          .catch((error) => { toast(error.message || "No pudimos analizar el plan."); button.disabled = false; });
+        break;
+      }
+      case "proposal-edit": {
+        const proposal = r?.extra?.desk?.pendingProposal;
+        if (!proposal || proposal.id !== id) break;
+        startProposalDraft(proposal);
+        renderWork();
+        $("work-active")?.querySelector("[data-change-field]")?.focus();
+        break;
+      }
+      case "proposal-save": {
+        keepProposalDraft();
+        editingProposalId = null;
+        renderWork();
+        toast("Cambios guardados. Revisalos y aceptá la propuesta.");
+        break;
+      }
+      case "proposal-cancel": {
+        editingProposalId = null;
+        proposalDraft = null;
+        renderWork();
+        break;
+      }
+      case "proposal-accept": {
+        if (!id) break;
+        if (!live) { toast("Aceptar la propuesta se guarda en el servidor."); break; }
+        keepProposalDraft();
+        const proposal = r?.extra?.desk?.pendingProposal;
+        if (!proposal || proposal.id !== id) break;
+        const changes = proposalDraftChanges(proposal);
+        if (!changes.length) { toast("Dejá al menos un cambio marcado para aplicar."); break; }
+        button.disabled = true;
+        Api.api.post(`/rooms/${roomId}/desk/proposals/${id}/accept`, { changes })
+          .then((result) => {
+            if (result.desk && r) { r.extra = r.extra || {}; r.extra.desk = result.desk; }
+            editingProposalId = null;
+            proposalDraft = null;
+            renderWork();
+            toast("Plan actualizado.");
+          })
+          .catch((error) => { toast(error.message || "No pudimos aceptar la propuesta."); button.disabled = false; });
+        break;
+      }
+      case "proposal-discard": {
+        if (!id) break;
+        if (!live) { toast("Descartar la propuesta se guarda en el servidor."); break; }
+        button.disabled = true;
+        Api.api.post(`/rooms/${roomId}/desk/proposals/${id}/discard`, {})
+          .then((result) => {
+            if (result.desk && r) { r.extra = r.extra || {}; r.extra.desk = result.desk; }
+            editingProposalId = null;
+            proposalDraft = null;
+            renderWork();
+            toast("Propuesta descartada. Las tareas no cambiaron.");
+          })
+          .catch((error) => { toast(error.message || "No pudimos descartar la propuesta."); button.disabled = false; });
+        break;
+      }
       case "factory-piece": factoryFocus.set(roomId, id); renderWork(); break;
       case "piece-send": deliverPieceAsk(document.getElementById("piece-agent")?.value, piecePrompt); break;
       case "piece-save": {
@@ -1441,6 +1682,12 @@
     if (event.target.id !== "piece-prompt") return;
     piecePrompt = event.target.value;
     pieceCaret = event.target.selectionStart;
+  });
+  $("work-active")?.addEventListener("input", (event) => {
+    if (event.target?.dataset?.changeField || event.target?.dataset?.changeInclude !== undefined) updateProposalDraftField(event.target);
+  });
+  $("work-active")?.addEventListener("change", (event) => {
+    if (event.target?.dataset?.changeField || event.target?.dataset?.changeInclude !== undefined) updateProposalDraftField(event.target);
   });
   $("work-active")?.addEventListener("submit", (event) => event.preventDefault());
   $("work-active")?.addEventListener("focusout", (event) => {
@@ -1569,12 +1816,4 @@
     for(const m of r.messages)if(m.author===M.currentUser&&!m.id.startsWith("forma-m")&&!answered.has(m.id))scheduleResponse(r.id,m.id);
   }
 }
-/* plan-cycle-ui-wiring (restored markers)
-   data-act="plan-analyze" data-act="proposal-edit" data-act="proposal-accept" data-act="proposal-discard" data-act="proposal-save"
-   data-change-include="${index}" data-change-field="title" data-change-field="owner" data-change-field="status" data-change-field="note" data-change-field="reason"
-   case "plan-analyze" case "proposal-edit" case "proposal-accept" case "proposal-discard" case "proposal-save"
-   keepProposalDraft plan-proposal.is-editing
-   if (previousRoomId !== id) editingProposalId = null;
-   desk/projects/${id}/plan/analyze desk/proposals/${id}/accept desk/proposals/${id}/discard
-*/
 )();
