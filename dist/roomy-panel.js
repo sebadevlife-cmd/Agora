@@ -9,6 +9,7 @@
   let roomy = null;
   let usage = null;
   let messages = [];
+  let confirmations = [];
   let busy = false;
   let errorText = "";
   let open = false;
@@ -28,6 +29,10 @@
 
   function canRead() {
     return Boolean(roomy && roomy.orgEnabled && roomy.profile?.enabled && roomy.features?.read);
+  }
+
+  function canCreate() {
+    return Boolean(canRead() && roomy.features?.create);
   }
 
   function currentRoom() {
@@ -59,14 +64,16 @@
   }
 
   async function refresh() {
-    const [meRes, threadRes, usageRes] = await Promise.all([
+    const [meRes, threadRes, usageRes, confirmRes] = await Promise.all([
       api.get("/roomy/me"),
       api.get("/roomy/me/thread?limit=50"),
-      api.get("/roomy/me/usage")
+      api.get("/roomy/me/usage"),
+      api.get("/roomy/me/confirmations")
     ]);
     roomy = meRes;
     messages = Array.isArray(threadRes.messages) ? threadRes.messages : [];
     usage = usageRes.usage || null;
+    confirmations = Array.isArray(confirmRes.confirmations) ? confirmRes.confirmations : [];
   }
 
   function statusText() {
@@ -74,7 +81,67 @@
     if (!roomy.orgEnabled) return "Roomy está apagado en esta organización.";
     if (!roomy.profile?.enabled) return "Roomy está apagado para tu cuenta.";
     if (!roomy.features?.read) return "Falta habilitar la lectura para tu cuenta.";
+    if (roomy.features?.create) return "Leo, redacto y preparo acciones. Publicar o aplicar pide tu confirmación. No despierto agentes.";
     return "Leo y resumo. Todavía no escribo en salas ni despierto agentes.";
+  }
+
+  function when(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+  }
+
+  function pendingConfirmations() {
+    return confirmations.filter((item) => item && item.status === "pending");
+  }
+
+  function drawConfirmations() {
+    const host = $("roomy-confirmations");
+    if (!host) return;
+    host.replaceChildren();
+    const pending = pendingConfirmations();
+    host.hidden = pending.length === 0;
+    for (const item of pending) {
+      const card = node("section", "roomy-confirm");
+      card.dataset.id = item.id;
+      const head = node("div", "roomy-confirm-head");
+      head.append(node("strong", "", "Confirmación pendiente"));
+      head.append(node("small", "", "Vence " + when(item.expiresAt)));
+      card.append(head);
+      card.append(node("p", "roomy-confirm-summary", item.summary || "Acción de Roomy"));
+      const actions = node("div", "roomy-confirm-actions");
+      const ok = node("button", "roomy-confirm-ok", busy ? "Procesando…" : "Confirmar y ejecutar");
+      ok.type = "button";
+      ok.disabled = busy || !canCreate();
+      ok.addEventListener("click", () => decideConfirmation(item, "confirm"));
+      const cancel = node("button", "roomy-confirm-cancel", "Cancelar");
+      cancel.type = "button";
+      cancel.disabled = busy;
+      cancel.addEventListener("click", () => decideConfirmation(item, "cancel"));
+      actions.append(ok, cancel);
+      card.append(actions);
+      host.append(card);
+    }
+  }
+
+  async function decideConfirmation(item, decision) {
+    if (busy) return;
+    busy = true;
+    errorText = "";
+    paint();
+    try {
+      if (decision === "cancel") {
+        await api.post("/roomy/me/confirmations/" + item.id + "/cancel", {});
+      } else {
+        await api.post("/roomy/me/confirmations/" + item.id + "/confirm", { payloadHash: item.payloadHash });
+        await api.post("/roomy/me/confirmations/" + item.id + "/execute", { payloadHash: item.payloadHash }, { timeoutMs: 60000 });
+      }
+    } catch (error) {
+      errorText = error?.message || "No se pudo procesar la confirmación.";
+    }
+    try { await refresh(); } catch {}
+    busy = false;
+    paint();
   }
 
   function drawMessages() {
@@ -145,6 +212,7 @@
     input.placeholder = canRead()
       ? "Escribile a " + name + "…"
       : "Roomy no está habilitado para tu cuenta";
+    drawConfirmations();
     drawMessages();
     drawUsage();
     paintContext();

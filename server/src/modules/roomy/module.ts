@@ -3,10 +3,12 @@ import { actorOf } from "../../lib/auth.ts";
 import { defineModule } from "../../lib/module.ts";
 import { runtimeOf } from "../jobs/runtime.ts";
 import { sendRoomyMessage } from "./chat.ts";
+import { executeConfirmation, listCreations } from "./create.ts";
 import { getStatusOverview } from "./read.ts";
 import {
   addMemory,
   appendMessage,
+  decideConfirmation,
   forgetAllMemory,
   forgetMemory,
   getAdminConfig,
@@ -16,6 +18,7 @@ import {
   listMemory,
   listOrgActions,
   listOwnActions,
+  listOwnConfirmations,
   listRoomyUsers,
   listThreadMessages,
   requireRoomyAdmin,
@@ -71,10 +74,11 @@ const roomyMessageBody = z.object({
   text: z.string().min(1).max(4000),
   roomId: z.string().uuid().nullable().optional()
 }).strict();
+const confirmationParams = z.object({ id: z.string().uuid() });
+const confirmationHashBody = z.object({ payloadHash: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
 
 /**
- * Roomy: identidad, ajustes, hilo, memoria, lectura, auditoría y costo.
- * Este módulo no registra herramientas, no llama modelos y no lee salas.
+ * Roomy: identidad, ajustes, hilo, memoria, lectura, creación con confirmación, auditoría y costo.
  */
 export default defineModule({
   name: "roomy",
@@ -94,6 +98,35 @@ export default defineModule({
       const actor = actorOf(request);
       await requireRoomyFeature(db, actor, "read");
       return { status: await getStatusOverview(db, actor) };
+    });
+
+    api.get("/roomy/me/confirmations", async (request) => {
+      return { confirmations: await listOwnConfirmations(db, actorOf(request)) };
+    });
+
+    api.post("/roomy/me/confirmations/:id/confirm", async (request) => {
+      const actor = actorOf(request);
+      const { id } = confirmationParams.parse(request.params);
+      const body = confirmationHashBody.parse(request.body ?? {});
+      await requireRoomyFeature(db, actor, "create");
+      return { confirmation: await db.tx((q) => decideConfirmation(q, actor, id, "confirm", body.payloadHash)) };
+    });
+
+    api.post("/roomy/me/confirmations/:id/cancel", async (request) => {
+      const actor = actorOf(request);
+      const { id } = confirmationParams.parse(request.params);
+      return { confirmation: await db.tx((q) => decideConfirmation(q, actor, id, "cancel")) };
+    });
+
+    api.post("/roomy/me/confirmations/:id/execute", async (request) => {
+      const actor = actorOf(request);
+      const { id } = confirmationParams.parse(request.params);
+      const body = confirmationHashBody.parse(request.body ?? {});
+      return executeConfirmation(runtime, actor, id, body.payloadHash);
+    });
+
+    api.get("/roomy/me/creations", async (request) => {
+      return { creations: await listCreations(db, actorOf(request)) };
     });
 
     api.put("/roomy/me", async (request) => {
