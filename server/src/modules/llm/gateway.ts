@@ -66,6 +66,11 @@ export interface CallScope {
   agentId?: string | null;
   jobId?: string | null;
   taskType?: TaskType | null;
+  /** Atribución opcional de Roomy. Cada llamada sigue siendo una sola fila de uso. */
+  roomyOwnerUserId?: string | null;
+  roomyTurnId?: string | null;
+  roomyActionId?: string | null;
+  roomyPurpose?: string | null;
 }
 
 export interface CompleteInput extends CallScope {
@@ -590,7 +595,9 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
 }
 
 const scopeOf = (scope: CallScope) => ({
-  orgId: scope.orgId, roomId: scope.roomId ?? null, agentId: scope.agentId ?? null, jobId: scope.jobId ?? null, taskType: scope.taskType ?? null
+  orgId: scope.orgId, roomId: scope.roomId ?? null, agentId: scope.agentId ?? null, jobId: scope.jobId ?? null, taskType: scope.taskType ?? null,
+  roomyOwnerUserId: scope.roomyOwnerUserId ?? null, roomyTurnId: scope.roomyTurnId ?? null,
+  roomyActionId: scope.roomyActionId ?? null, roomyPurpose: scope.roomyPurpose ?? null
 });
 
 // --- Embeddings --------------------------------------------------------------------

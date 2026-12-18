@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { actorOf } from "../../lib/auth.ts";
 import { defineModule } from "../../lib/module.ts";
+import { runtimeOf } from "../jobs/runtime.ts";
+import { sendRoomyMessage } from "./chat.ts";
+import { getStatusOverview } from "./read.ts";
 import {
   addMemory,
   appendMessage,
@@ -9,6 +12,7 @@ import {
   getAdminConfig,
   getMe,
   getOwnUsage,
+  requireRoomyFeature,
   listMemory,
   listOrgActions,
   listOwnActions,
@@ -63,9 +67,13 @@ const userParams = z.object({ userId: z.string().uuid() });
 const memoryParams = z.object({ id: z.string().uuid() });
 const limitQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).optional() });
 const adminActionsQuery = limitQuery.extend({ userId: z.string().uuid().optional() });
+const roomyMessageBody = z.object({
+  text: z.string().min(1).max(4000),
+  roomId: z.string().uuid().nullable().optional()
+}).strict();
 
 /**
- * Etapa 1 de Roomy: identidad, ajustes, hilo, memoria, confirmaciones, auditoría y costo.
+ * Roomy: identidad, ajustes, hilo, memoria, lectura, auditoría y costo.
  * Este módulo no registra herramientas, no llama modelos y no lee salas.
  */
 export default defineModule({
@@ -73,8 +81,20 @@ export default defineModule({
   order: 125,
   routes(api, ctx) {
     const { db } = ctx;
+    const runtime = runtimeOf(ctx);
 
     api.get("/roomy/me", async (request) => getMe(db, actorOf(request)));
+
+    api.post("/roomy/me/messages", async (request) => {
+      const body = roomyMessageBody.parse(request.body ?? {});
+      return sendRoomyMessage(runtime, actorOf(request), body);
+    });
+
+    api.get("/roomy/me/status", async (request) => {
+      const actor = actorOf(request);
+      await requireRoomyFeature(db, actor, "read");
+      return { status: await getStatusOverview(db, actor) };
+    });
 
     api.put("/roomy/me", async (request) => {
       const body = ownSettingsBody.parse(request.body ?? {});

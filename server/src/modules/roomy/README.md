@@ -1,8 +1,8 @@
-# Roomy · etapa 1: contrato y datos base
+# Roomy · etapas 1 y 2: contrato, lectura y panel
 
-Roomy es la asistente personal de cada persona humana en una organización. No es un agente, no es miembro de una sala y no tiene identidad propia en Rooms. Cada lectura o escritura futura se hará con la identidad de su dueño y con su membresía comprobada en ese momento. La auditoría guarda que la acción la hizo Roomy en nombre de esa persona.
+Roomy es la asistente personal de cada persona humana en una organización. No es un agente, no es miembro de una sala y no tiene identidad propia en Rooms. Cada lectura o escritura se hace con la identidad de su dueño y con su membresía comprobada en ese momento. La auditoría guarda que la acción la hizo Roomy en nombre de esa persona.
 
-**Esta etapa no activa capacidades.** No hay herramientas de Roomy, no se llama a ningún modelo, no se leen salas y no se crean trabajos ni despertares. Sólo existen los datos, las guardas y las rutas de configuración y memoria personal.
+La etapa 1 dejó los datos, las guardas y las rutas de configuración y memoria, **sin capacidades activas**. La etapa 2 habilita sólo `read`: explicar Rooms, listar salas, agentes, tareas y chats, resumir conversaciones, mostrar estado y cuota, y atender el panel lateral. **No hay escrituras en salas, no se crean trabajos ni despertares y no se toca la bóveda ni la administración.**
 
 ## Contrato
 
@@ -28,7 +28,9 @@ Todas requieren sesión humana.
 | `DELETE /roomy/me/memory/:id` | dueño | Olvida un recuerdo. |
 | `DELETE /roomy/me/memory` | dueño | Olvida todos sus recuerdos. |
 | `GET /roomy/me/thread` | dueño | Devuelve su hilo y sus mensajes. |
-| `GET /roomy/me/usage` | dueño | Gasto y topes propios de Roomy. |
+| `POST /roomy/me/messages` | dueño | Envía una pregunta o pedido de resumen (`{ text, roomId? }`) y devuelve la respuesta, herramientas usadas y costo. Exige `read`. |
+| `GET /roomy/me/status` | dueño | Vista de estado: qué trabaja, qué falló o se detuvo, qué terminó y qué está trabado con dueño y acción. Exige `read`. |
+| `GET /roomy/me/usage` | dueño | Gasto, respuestas de la última hora y topes propios de Roomy. |
 | `GET /roomy/me/actions` | dueño | Sus acciones auditadas. |
 | `GET /roomy/admin/config` | admin | Configuración y funciones de la organización. |
 | `PUT /roomy/admin/config` | admin | Nombre, tono, idioma, topes, habilitación e interruptores de organización. |
@@ -43,16 +45,35 @@ Todas requieren sesión humana.
 - Idioma: `es-AR`.
 - Límites: 40 respuestas por persona por hora, 1 dólar por persona por día y 5 despertares por persona por hora.
 - Organización, personas y funciones: apagadas.
-- En la etapa 1 los límites se guardan y se muestran, pero todavía no cortan llamadas.
+- En la etapa 2 las respuestas se cuentan por mensajes `assistant` del hilo en la última hora y el costo por filas de `llm_usage` atribuidas al dueño. Ambos topes cortan antes de llamar al modelo.
+
+## Etapa 2: leer y entender
+
+- **Herramientas propias de sólo lectura:** `rooms.list`, `rooms.agents`, `rooms.read`, `rooms.search`, `tasks.list`, `status.overview` y `usage.get`. El modelo no ve el registro general de herramientas de agentes. Cualquier otro nombre, incluido `vault.*` o `admin.*`, se rechaza con `tool_not_allowed`. Toda salida vuelve envuelta como `{ trust: "data_only", source, data | error }`.
+- **Permisos en el momento:** cada herramienta usa el `Actor` humano del dueño y `requireRoomAccess`. Si le quitan la membresía a una sala, la sala, sus mensajes y sus tareas dejan de aparecer en la siguiente lectura; el endpoint devuelve 404 antes de llamar al modelo.
+- **Resumen:** `rooms.read` devuelve hasta 50 mensajes recientes (30 por defecto), recorta cada texto a 1200 caracteres y marca `truncated`. No copia mensajes a la sala ni crea piezas.
+- **Modelo:** elige entre los proveedores y modelos de chat con herramientas ya configurados en Rooms, ordenados por precio (locales primero; nube por suma de entrada y salida; desconocidos al final). Usa el más barato disponible, sin cascada a reglas ni a otro modelo si falla.
+- **Estado:** `getStatusOverview` arma `workingNow`, `failedOrStopped`, `recentlyFinished` y `blocked`. Los bloqueos salen de tareas `desk_task` en estado `bloqueado` y avisos `alert` abiertos de severidad `action`, con dueño y acción; los que no tienen dueño se marcan `Sin dueño`.
+- **Límites y costo:** 40 respuestas por persona por hora y US$ 1 por persona por día; se serializa por dueño dentro del proceso para evitar carreras. Los errores `roomy_hourly_limit` y `roomy_daily_cost_limit` devuelven 429 con `{ error: { code, message } }`. Cada llamada queda en `llm_usage` con dueño, turno, acción y propósito; cada respuesta exitosa deja una acción auditada `answer_question` con `actor_kind = 'roomy'` y `on_behalf_of_user_id` del dueño.
+- **Panel:** `dist/roomy-panel.js` y `dist/roomy-panel.css`, cargados desde `dist/workspace.html`. Se abre con el botón Roomy de la barra superior, queda fijo a la derecha y empuja el contenido. Tiene un solo hilo por persona, muestra estado, mensajes, actividad de herramientas, error y cuota/costo; adjunta la sala abierta como contexto si existe. Con `read` apagado se muestra el aviso de configuración y no se puede enviar.
+- **Prueba local con el piloto:** habilitar en Administración o con `PUT /api/v1/roomy/admin/config` (`{ "enabled": true, "features": { "read": true } }`) y `PUT /api/v1/roomy/admin/users/<id-de-seba>` (`{ "enabled": true, "features": { "read": true } }`), confirmar con `GET /api/v1/roomy/me` y abrir `workspace.html`. Todo arranca apagado; no hace falta migración nueva para esta etapa.
 
 ## Archivos
 
 - `server/migrations/1600_roomy_base.sql`
 - `server/src/modules/roomy/constants.ts`
 - `server/src/modules/roomy/service.ts`
+- `server/src/modules/roomy/read.ts`
+- `server/src/modules/roomy/model.ts`
+- `server/src/modules/roomy/chat.ts`
 - `server/src/modules/roomy/module.ts`
+- `server/src/modules/llm/gateway.ts`
+- `dist/roomy-panel.js`
+- `dist/roomy-panel.css`
+- `dist/workspace.html`
 - `server/test/roomy-base.test.ts`
+- `server/test/roomy-read.test.ts`
 
-## Etapa 2
+## Etapa 3
 
-Leer y entender: explicar Rooms, listar y resumir con permisos del dueño, armar la vista de estado, sumar el panel lateral y mostrar cuota y costo. Ahí se consumen estas tablas y guardas, sin agregar todavía escrituras en salas.
+Crear sin efectos externos: borradores, tareas, eventos, recordatorios y documentos. Toda publicación o efecto externo pide confirmación del dueño y usa el mecanismo de confirmaciones atadas al hash y de un solo uso. Sin despertares todavía; eso queda para la etapa 4 con su permiso aparte.

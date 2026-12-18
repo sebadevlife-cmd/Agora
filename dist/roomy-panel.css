@@ -1,0 +1,201 @@
+/* Panel lateral de Roomy. Se suma a la app sin cambiar el layout de chats y salas. */
+.roomy-toggle[hidden] { display: none !important; }
+.roomy-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 1px solid var(--line, #e4e0da);
+  border-radius: 18px;
+  background: var(--panel, #fff);
+  color: var(--ink, #202327);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.roomy-toggle:hover { background: var(--soft, #f4f2ef); }
+.roomy-toggle[aria-expanded="true"] { border-color: var(--blue, #3b5bdb); color: var(--blue-ink, #2d49b3); background: var(--blue-wash, #eef2ff); }
+.roomy-toggle > span:first-child { color: var(--blue, #3b5bdb); font-size: 13px; line-height: 1; }
+
+body.roomy-open .main {
+  margin-right: min(390px, 34vw);
+}
+
+.roomy-panel {
+  position: fixed;
+  z-index: 85;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(390px, 34vw);
+  min-width: 320px;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel, #fff);
+  color: var(--ink, #202327);
+  border-left: 1px solid var(--line, #e4e0da);
+  box-shadow: -14px 0 38px rgba(25, 28, 34, .1);
+  font-family: inherit;
+}
+.roomy-panel[hidden] { display: none; }
+
+.roomy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 53px;
+  padding: 8px 14px 8px 18px;
+  border-bottom: 1px solid var(--line, #e4e0da);
+  flex: none;
+}
+.roomy-head-id { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.roomy-head-id strong { font-size: 14px; letter-spacing: -.15px; }
+.roomy-head-id small { color: var(--quiet, #727985); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.roomy-close {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--quiet, #727985);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+.roomy-close:hover { background: var(--soft, #f4f2ef); color: var(--ink, #202327); }
+
+.roomy-status {
+  padding: 9px 18px;
+  border-bottom: 1px solid var(--line, #e4e0da);
+  background: var(--soft, #f7f6f3);
+  color: var(--quiet, #727985);
+  font-size: 11.5px;
+  line-height: 1.35;
+  flex: none;
+}
+.roomy-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 16px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line, #e4e0da) transparent;
+}
+.roomy-empty { margin: auto 6px; text-align: center; color: var(--quiet, #727985); font-size: 13px; line-height: 1.45; }
+.roomy-empty strong { display: block; margin-bottom: 6px; color: var(--ink, #202327); font-size: 15px; }
+.roomy-empty p { margin: 0; }
+.roomy-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-top: 14px; }
+.roomy-chip {
+  border: 1px solid var(--line, #e4e0da);
+  border-radius: 16px;
+  background: var(--panel, #fff);
+  color: var(--blue-ink, #2d49b3);
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.roomy-chip:hover { background: var(--blue-wash, #eef2ff); }
+
+.roomy-msg { display: flex; flex-direction: column; gap: 4px; max-width: 94%; }
+.roomy-msg.is-user { align-self: flex-end; align-items: flex-end; }
+.roomy-msg.is-assistant, .roomy-msg.is-event { align-self: flex-start; align-items: flex-start; }
+.roomy-msg-who { color: var(--quiet, #727985); font-size: 10.5px; font-weight: 600; padding: 0 3px; }
+.roomy-msg-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-radius: 13px;
+  padding: 9px 12px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  background: var(--soft, #f4f2ef);
+  color: var(--ink, #202327);
+}
+.roomy-msg.is-user .roomy-msg-body { background: var(--blue, #3b5bdb); color: var(--white, #fff); border-bottom-right-radius: 4px; }
+.roomy-msg.is-assistant .roomy-msg-body { background: var(--white, #fff); border: 1px solid var(--line, #e4e0da); border-bottom-left-radius: 4px; }
+.roomy-msg.is-event .roomy-msg-body { font-size: 12px; color: var(--quiet, #727985); }
+
+.roomy-error {
+  margin: 0 14px 8px;
+  border: 1px solid #f0c9c4;
+  border-radius: 9px;
+  background: #fff5f3;
+  color: #8e2f24;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  flex: none;
+}
+.roomy-activity { padding: 0 18px 6px; color: var(--quiet, #727985); font-size: 11.5px; flex: none; }
+
+.roomy-compose {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 14px 8px;
+  border-top: 1px solid var(--line, #e4e0da);
+  flex: none;
+}
+.roomy-compose textarea {
+  flex: 1;
+  min-height: 42px;
+  max-height: 130px;
+  resize: vertical;
+  border: 1px solid var(--line, #e4e0da);
+  border-radius: 11px;
+  background: var(--panel, #fff);
+  color: var(--ink, #202327);
+  padding: 9px 11px;
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.roomy-compose textarea:focus { outline: 2px solid var(--blue-wash, #eef2ff); border-color: var(--blue, #3b5bdb); }
+.roomy-compose textarea:disabled { background: var(--soft, #f4f2ef); color: var(--quiet, #727985); }
+.roomy-send {
+  min-width: 68px;
+  min-height: 42px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--blue, #3b5bdb);
+  color: var(--white, #fff);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.roomy-send:hover { filter: brightness(.95); }
+.roomy-send:disabled { opacity: .45; cursor: default; }
+
+.roomy-quota {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 0 16px 11px;
+  color: var(--quiet, #727985);
+  font-size: 10.5px;
+  line-height: 1.35;
+  flex: none;
+}
+.roomy-toggle:focus-visible, .roomy-close:focus-visible, .roomy-chip:focus-visible, .roomy-send:focus-visible {
+  outline: 2px solid var(--blue, #3b5bdb);
+  outline-offset: 2px;
+}
+
+@media (max-width: 1100px) {
+  body.roomy-open .main { margin-right: min(340px, 36vw); }
+  .roomy-panel { width: min(340px, 36vw); min-width: 300px; }
+}
+@media (max-width: 900px) {
+  body.roomy-open .main { margin-right: 0; }
+  .roomy-panel { width: 100vw; min-width: 0; z-index: 120; }
+  .roomy-toggle > span:last-child { display: none; }
+}
