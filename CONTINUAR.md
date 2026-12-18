@@ -1,5 +1,9 @@
 # Continuar Ágora
 
+## Prospección en Marketing · 18/12/2026
+
+Aplicá `1320_prospecting.sql` antes de activar la API. Se reservó 1310 para Work. En Marketing abrí Prospección. Las campañas arrancan en pausa y la búsqueda automática queda desactivada hasta que el propietario la configure. Ver [guía, pruebas y límites](docs/prospeccion.md). No configures datos de producción para probar el ejemplo.
+
 Handoff del 2026-12-10, actualizado el 2026-12-11. `main` y `origin/main` están en `6644ddb`, con el árbol limpio. Se trabaja sobre `main`; los cinco commits de superadmin del handoff original son:
 
 - `5a50544` fix(superadmin,agents): drop non-existent room_id on vault_secret y avisos amables en el chat

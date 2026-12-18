@@ -1690,6 +1690,7 @@
       mountStaticHints();
       if (!ctx) return;
       const r = room();
+      window.RoomsProspecting?.mount(ctx, r);
       document.getElementById('room-menu').classList.toggle('is-disabled', !r);
       if (dockState.roomId && (!r || r.id !== dockState.roomId)) leaveDock({ silent: true });
       if (!drawer.open || !r) return;
