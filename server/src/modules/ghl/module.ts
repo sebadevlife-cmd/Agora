@@ -11,6 +11,7 @@ import { masterKey, seal, open } from "../vault/crypto.ts";
 import { runtimeOf } from "../jobs/runtime.ts";
 import { findContact, ghlRequest, verifyLocation } from "./client.ts";
 import "./tools.ts";
+import { proposeContact } from "./proposals.ts";
 
 const connection = z.object({ locationId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/), token: z.string().trim().min(8).max(4096) }).strict();
 const contact = z.object({ name: z.string().trim().min(1).max(160), email: z.string().trim().email().max(254) }).strict();
@@ -92,11 +93,7 @@ export default defineModule({
       const actor=actorOf(req), {roomId}=roomParams.parse(req.params);
       await requireRoomAccess(db,actor,roomId,"write");
       const {name,email}=contact.parse(req.body);
-      const [card]=await db.query(`INSERT INTO ghl_contact_proposal(id,org_id,room_id,location_id,generation,name,email,created_by)
-        SELECT $1,org_id,$2,location_id,generation,$3,$4,$5 FROM ghl_connection WHERE org_id=$6 RETURNING id`,
-        [newId(),roomId,name,email,actor.principal.id,actor.orgId]);
-      if (!card) throw conflict("ghl_disconnected","Conectá primero una subcuenta.");
-      return card;
+      return proposeContact(db,actor.orgId,roomId,actor.principal.id,name,email);
     });
     api.post(base+"/contacts/:id/reconcile",async req => {
       const actor=actorOf(req), {roomId,id}=proposalParams.parse(req.params);

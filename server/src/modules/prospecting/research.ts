@@ -39,7 +39,7 @@ export function homepage(input: string) {
 }
 
 // Only the homepage over HTTPS. Pin the validated A record through TLS, recheck every hop.
-async function readHome(url: URL, hops = 0): Promise<{ domain: string; text: string }> {
+export async function readHome(url: URL, hops = 0): Promise<{ domain: string; text: string }> {
   const { address } = await lookup(url.hostname, { family: 4 });
   if (!publicAddress(address)) throw Error();
   const response = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {

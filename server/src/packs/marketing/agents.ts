@@ -1,4 +1,5 @@
 import { CORE_TOOL_IDS } from "../../modules/agents/config.ts";
+import { skills, skillIds } from "../../modules/prospecting/skills.ts";
 import { registerAgentTemplate, type AgentTemplate } from "../../modules/packs/index.ts";
 
 /**
@@ -722,6 +723,14 @@ export const marketingAgentTemplates: MarketingAgentTemplate[] = [
     routing: { keywords: ["web", "landing", "wordpress", "elementor", "formulario", "tracking", "utm", "pixel", "ga4"] }
   }
 ];
+
+for (const template of marketingAgentTemplates) {
+  const ids = skillIds(template.key);
+  if (!ids.length) continue;
+  template.toolIds = [...new Set([...(template.toolIds ?? []), ...ids])];
+  const keywords = skills.filter(s => s.role === template.key).flatMap(s => s.keywords);
+  template.routing = { ...template.routing, keywords: [...new Set([...(template.routing?.keywords ?? []), ...keywords])] };
+}
 
 export const MARKETING_TEMPLATE_KEYS = marketingAgentTemplates.map((template) => template.key);
 

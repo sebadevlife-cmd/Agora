@@ -3,6 +3,10 @@ import type { Runtime } from "../jobs/runtime.ts";
 import { campaign, contact, lockOrg, log } from "./service.ts";
 import { sender, deliver } from "./providers.ts";
 
+export function dailyCap(c: { brief: { daily: number }; ramp_at: Date | null }, now: Date) {
+  const days = c.ramp_at ? Math.max(0, Math.floor((now.getTime() - new Date(c.ramp_at).getTime()) / 86400000)) : 20;
+  return Math.min(c.brief.daily, 5 * (days + 1));
+}
 // Claim one due step under an org lock. Never keep a DB transaction open during delivery.
 export async function dispatch(rt: Runtime, now = new Date()) {
   const hour = now.getUTCHours();
@@ -14,7 +18,8 @@ export async function dispatch(rt: Runtime, now = new Date()) {
     JOIN gtm_campaign c ON c.id=p.campaign_id JOIN room r ON r.id=c.room_id
     WHERE p.stage='queued' AND c.active AND NOT c.archived AND p.due_at<=$1 AND r.archived_at IS NULL
       AND (c.brief->>'start')::int<=$2 AND (c.brief->>'end')::int>$2
-      AND (SELECT count(*) FROM gtm_event e WHERE e.campaign_id=c.id AND e.kind='attempt' AND e.created_at>=$3)<(c.brief->>'daily')::int
+      AND (SELECT count(*) FROM gtm_event e WHERE e.campaign_id=c.id AND e.kind='attempt' AND e.created_at>=$3)<LEAST((c.brief->>'daily')::int,
+        CASE WHEN c.ramp_at IS NULL THEN 100 ELSE 5*(1+GREATEST(0,floor(extract(epoch from ($1::timestamptz-c.ramp_at))/86400))) END)
     ORDER BY p.due_at,p.id LIMIT 1`,
     [now, hour, day],
   );
@@ -38,7 +43,7 @@ export async function dispatch(rt: Runtime, now = new Date()) {
       "SELECT count(*)::int n FROM gtm_event WHERE campaign_id=$1 AND kind='attempt' AND created_at>=$2",
       [c.id, day],
     );
-    if (count!.n >= c.brief.daily) return;
+    if (count!.n >= dailyCap(c, now)) return;
     const [permission] = await q.query(
       `SELECT 1 FROM room_membership m JOIN room r ON m.room_id=r.id
       WHERE m.room_id=$1 AND m.principal_id=$2 AND m.principal_type='human' AND m.role='owner'

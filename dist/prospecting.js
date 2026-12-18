@@ -33,6 +33,16 @@
     restore: "Restauración",
     verify: "Verificación",
     approved: "Aprobación",
+    evidence: "Evidencia web",
+    qualify: "Calificación",
+    crm: "Propuesta en GHL",
+    calendar: "Invitación de Calendar",
+    reply_draft: "Borrador en Gmail",
+    hunter: "Consulta de Hunter",
+    skills: "Permisos de especialistas",
+    auto_pause: "Pausa automática",
+    complaint: "Queja",
+    hard_bounce: "Rebote permanente",
     edit: "Edición",
     attempt: "Intento de envío",
     cancel: "Cancelación",
@@ -271,11 +281,16 @@
     const msg = p.sequence[step],
       canEdit = editable && step >= p.step;
     const history = view.events.filter((e) => e.contact_id === p.id && e.detail.text);
+    const assessment = view.events.find((e) => e.contact_id === p.id && e.kind === "qualify")?.detail;
+    const priority = { high: "Prioridad alta", review: "Revisar encaje", discard: "Descartado por el equipo" };
     return `<section class="gt-person-head"><div class="gt-row"><h2>${esc(f.name || f.company)}</h2>${chip(p.stage)}<div class="gt-spacer"></div>
+      ${view.campaign.autonomy && catalog.worker && editable && (catalog.hunter || f.verification === "valid") ? btn("prepare", "Preparar con el equipo") : ""}
+      ${view.campaign.autonomy && catalog.worker && can && p.stage !== "blocked" && (p.step > 0 || ["sent", "reply", "interested", "booked"].includes(p.stage)) ? btn("sync", "Revisar en Gmail") : ""}
       ${can && p.stage !== "blocked" ? btn("ghl", "Proponer en GHL") : ""}</div>
       <p>${esc([f.role, f.company, f.market, f.source].filter(Boolean).join(" · "))}</p>
       <div class="gt-row"><b>${esc(p.email)}</b><small>${verifyText[f.verification]}</small>${editable && catalog.hunter ? btn("verify", "Verificar con Hunter") : ""}</div>
       <div class="gt-score"><b>${f.score}/100</b> <span>${esc(f.reasons.join(" · ") || "Sin coincidencias")}</span></div>
+      ${assessment ? `<p><b>${esc(priority[assessment.priority])}</b> · ${esc(assessment.reason)}</p>` : ""}
       ${f.signal ? `<p>Señal · ${esc(f.signal)}</p>` : ""}</section>
       ${
         history.length
@@ -367,6 +382,25 @@
           : "<small>Requiere Hunter y el procesamiento de trabajos activo.</small>"
       }</details>`;
   }
+  function specialists(c) {
+    const levels = [
+      "0 · Solo consulta",
+      "1 · Aprobar cada cambio",
+      "2 · Preparar borradores y fichas",
+      "3 · Buscar y verificar con límite",
+    ];
+    if (!catalog.owner || c.archived) return `<h3>Especialistas</h3><p>${levels[c.autonomy]}</p>`;
+    return `<h3>Especialistas de Marketing</h3>
+      <form data-form="skills">
+      <label>Autonomía de esta campaña<select name="autonomy">${levels.map((text, i) => `<option value="${i}" ${i === c.autonomy ? "selected" : ""}>${text}</option>`).join("")}</select></label>
+      <p>En el nivel 2 se aprueban las consultas de Hunter. En el 3 se descuentan del límite diario del agente. Una búsqueda reserva seis consultas y una verificación reserva una.</p>
+      ${field("hunterLimit", "Consultas de Hunter por día UTC · nivel 3", c.hunter_limit || 6, 'min="1" max="100" required', "number")}
+      <p>El límite cubre las herramientas de los agentes. El plan de búsqueda programada se configura por separado. La pausa de la cola no impide investigar una ficha a pedido.</p>
+      <p>Gmail y Calendar siempre requieren aprobación del titular. El alta en GHL se confirma en su tarjeta. El envío inicial requiere tu autorización.</p>
+      <label class="gt-check"><input name="ramp" type="checkbox" ${c.ramp_at ? "checked" : ""}> Empezar con 5 intentos y sumar 5 cada 24 horas hasta el máximo diario</label>
+      <button class="gt-btn primary">Guardar permisos</button>
+      </form>`;
+  }
   function settings() {
     const c = view.campaign,
       b = c.brief;
@@ -375,7 +409,7 @@
       <p>${esc(b.cta)} ${esc(b.booking)}</p>${btn("duplicate", "Crear variante")}
       <h3>Conexiones</h3><div class="gt-strip">Hunter · ${catalog.hunter ? "Clave guardada" : "Sin clave"}<p>Brevo · ${esc(catalog.from || "Sin configurar")}</p>Respuestas · ${catalog.inbound ? "Token guardado" : "Manuales"}</div>
       <p>Configurá los secretos en Conectores. Para automatizar respuestas entrantes, conectá el correo y la agenda desde tu integración a esta ruta.</p>
-      <code>POST /api/v1${endpoint()}/inbound</code></section><section><h3>Horario y presupuesto</h3>
+      <code>POST /api/v1${endpoint()}/inbound</code>${specialists(c)}</section><section><h3>Horario y presupuesto</h3>
       <p>El máximo diario cuenta intentos. El coste estimado excluye las consultas de datos y de IA.</p>
       <form data-form="settings"><div class="gt-two">${field("daily", "Máximo diario", b.daily, 'required min="1" max="100"', "number")}${field("price", "€/correo", b.price, 'required step="0.001" min="0" max="100"', "number")}</div>
       <div class="gt-two">${field("start", "Desde (UTC)", b.start, 'required min="0" max="23"', "number")}${field("end", "Hasta (UTC)", b.end, 'required min="1" max="24"', "number")}</div>
@@ -564,6 +598,16 @@
           await reload(token);
           note("Plan guardado. La búsqueda requiere una cola activa.");
           return;
+        case "skills":
+          await api().post(endpoint() + "/skills", {
+            version: view.campaign.version,
+            autonomy: +input.autonomy,
+            hunterLimit: +input.hunterLimit,
+            ramp: !!input.ramp,
+          });
+          await reload(token);
+          note("Permisos de especialistas actualizados.");
+          return;
         case "settings":
           return settingsChange(token, "settings", Object.fromEntries(Object.entries(input).map(([k, v]) => [k, +v])));
         case "import":
@@ -682,9 +726,40 @@
               data.events
                 .map(
                   (ev) =>
-                    `<div class="gt-event"><b>${esc(labels[ev.kind] || ev.kind)}</b><small>${date(ev.created_at)} · ${esc(ev.actor_id || "Sistema")}</small>${ev.detail.text ? `<p>${esc(ev.detail.text)}</p>` : ""}${ev.detail.providerId ? `<small>${esc(ev.detail.providerId)}</small>` : ""}</div>`,
+                    `<div class="gt-event"><b>${esc(labels[ev.kind] || ev.kind)}</b><small>${date(ev.created_at)} · ${esc(ev.actor_id || "Sistema")}</small>${ev.detail.text ? `<p>${esc(ev.detail.text)}</p>` : ""}${ev.detail.source ? `<small>${esc(ev.detail.source)}</small>` : ""}${ev.detail.quote || ev.detail.reason ? `<p>${esc(ev.detail.quote || ev.detail.reason)}</p>` : ""}${ev.detail.start ? `<p>${date(ev.detail.start)}</p>` : ""}${ev.detail.providerId ? `<small>${esc(ev.detail.providerId)}</small>` : ""}</div>`,
                 )
                 .join("") || "<p>Todavía no hay actividad.</p>";
+          return;
+        }
+        case "prepare":
+        case "sync": {
+          const flow = action === "prepare" ? "gtm_prepare_lead" : "gtm_sync_replies";
+          const inputs = {
+            campaignId: key,
+            campaignVersion: view.campaign.version,
+            contactId: p.id,
+            version: p.version,
+          };
+          const path = "/rooms/" + roomId;
+          const { run } = await api().post(path + "/workflows/" + flow + "/runs", {
+            inputs,
+            idempotencyKey: [flow, key, inputs.campaignVersion, p.id, p.version, Math.floor(Date.now() / 30000)].join(
+              "-",
+            ),
+          });
+          let status = run;
+          for (let n = 0; n < 8 && status.status === "running" && token === epoch; n++) {
+            note("El equipo está revisando la ficha…");
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            if (token !== epoch) return;
+            status = (await api().get(path + "/runs/" + run.id)).run;
+          }
+          if (token !== epoch) return;
+          await reload(token);
+          if (status.status === "failed") throw Error(status.error?.message || "Revisá la ejecución en Flujos.");
+          if (status.status === "waiting") note("Revisá las aprobaciones pendientes en la sala.");
+          else if (status.status === "succeeded") note("Revisión terminada. Consultá la ficha y su historial.");
+          else note("Consultá el estado en Flujos y actualizá la ficha.");
           return;
         }
         case "ghl":

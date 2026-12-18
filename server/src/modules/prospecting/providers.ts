@@ -5,10 +5,11 @@ import { vaultOf } from "../vault/module.ts";
 import { email, line, type Brief, type Lead, type Mail } from "./engine.ts";
 
 export const footer = "Si preferís no recibir más mensajes, respondé BAJA.";
-async function credential(rt: Runtime, org: string, name: string) {
+type Credentials = Runtime | ((name: string) => Promise<string>);
+async function credential(rt: Credentials, org: string, name: string) {
   if (process.env.MARKETING_CONNECTORS_MODE === "mock") throw badRequest("gtm_mock", "Conectores en modo de prueba.");
   try {
-    return await vaultOf(rt).reveal(rt.db, org, name);
+    return typeof rt === "function" ? await rt(name) : await vaultOf(rt).reveal(rt.db, org, name);
   } catch {
     throw badRequest("gtm_setup", "Configurá " + name + " en la bóveda de Rooms.");
   }
@@ -27,7 +28,7 @@ async function hunter(key: string, path: string, body?: object) {
     throw badRequest("gtm_hunter", "Hunter no pudo completar la consulta. Revisá el filtro, la clave y el saldo.");
   }
 }
-export async function discover(rt: Runtime, org: string, b: Brief, offset: number) {
+export async function discover(rt: Credentials, org: string, b: Brief, offset: number) {
   const key = await credential(rt, org, "gtm.hunter");
   const query = [b.segment, b.market].filter(Boolean).join(" in ");
   const companies = z
@@ -75,7 +76,7 @@ export async function discover(rt: Runtime, org: string, b: Brief, offset: numbe
     domains: companies.map((c) => c.domain),
   };
 }
-export async function verifyEmail(rt: Runtime, org: string, address: string) {
+export async function verifyEmail(rt: Credentials, org: string, address: string) {
   const key = await credential(rt, org, "gtm.hunter");
   const data = z
     .object({ status: z.string(), email })
@@ -84,7 +85,7 @@ export async function verifyEmail(rt: Runtime, org: string, address: string) {
   return data.status === "valid" ? "valid" : data.status === "invalid" ? "invalid" : "unknown";
 }
 const account = z.object({ apiKey: line(500), senderEmail: email, senderName: line(120) });
-export async function sender(rt: Runtime, org: string) {
+export async function sender(rt: Credentials, org: string) {
   const raw = await credential(rt, org, "gtm.brevo");
   try {
     return account.parse(JSON.parse(raw));
