@@ -44,6 +44,8 @@ export interface AgentRunInput {
   taskContext?: string;
   /** Tipo de tarea para el ruteo de modelos; si no, se deduce de la plantilla del agente. */
   taskType?: TaskType | null;
+  /** Despertar de Roomy: no arma temporizadores de seguimiento ni cadenas. */
+  disableFollowUps?: boolean;
 }
 
 export interface AgentRunResult {
@@ -803,7 +805,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     || (revision ? `Dejé la versión ${revision.label} en la mesa de trabajo.` : "");
   // La continuación se encola antes de publicar: sólo se anuncia lo que ya quedó armado.
   let followUpQueued = false;
-  if (unfinished && !wake && depth < 1 && !armed && input.instruction.trim()) {
+  if (unfinished && !wake && !input.disableFollowUps && depth < 1 && !armed && input.instruction.trim()) {
     const base = input.instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "");
     await armTimer(db, actor, room.id, agent.id, {
       name: "Seguir el pedido",
@@ -843,7 +845,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     || repeatsRecentMessages(finalText, await recentAgentTexts(db, room.id, humanSeq)));
   // Un solo seguimiento automático por pedido, y ninguno detrás de una respuesta repetida.
   // En un despertar de la mesa no se arma otro timer: el ciclo de la tarea decide si sigue.
-  const again = !unfinished && depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
+  const again = !unfinished && !input.disableFollowUps && depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
   if (!armed && input.instruction.trim() && again) {
     const base = input.instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "");
     const next = serverStall

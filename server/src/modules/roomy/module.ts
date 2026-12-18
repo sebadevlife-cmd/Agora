@@ -5,6 +5,7 @@ import { runtimeOf } from "../jobs/runtime.ts";
 import { sendRoomyMessage } from "./chat.ts";
 import { executeConfirmation, listCreations } from "./create.ts";
 import { getStatusOverview } from "./read.ts";
+import { listOwnWakes } from "./wake.ts";
 import {
   addMemory,
   appendMessage,
@@ -108,7 +109,11 @@ export default defineModule({
       const actor = actorOf(request);
       const { id } = confirmationParams.parse(request.params);
       const body = confirmationHashBody.parse(request.body ?? {});
-      await requireRoomyFeature(db, actor, "create");
+      const [confirmation] = await db.query<{ action_type: string }>(
+        "SELECT action_type FROM roomy_confirmation WHERE id = $1 AND org_id = $2 AND user_id = $3",
+        [id, actor.orgId, actor.principal.id]
+      );
+      await requireRoomyFeature(db, actor, confirmation?.action_type === "agent.wake" ? "wake" : "create");
       return { confirmation: await db.tx((q) => decideConfirmation(q, actor, id, "confirm", body.payloadHash)) };
     });
 
@@ -166,6 +171,10 @@ export default defineModule({
     api.get("/roomy/me/actions", async (request) => {
       const { limit } = limitQuery.parse(request.query ?? {});
       return { actions: await listOwnActions(db, actorOf(request), limit) };
+    });
+
+    api.get("/roomy/me/wakes", async (request) => {
+      return { wakes: await listOwnWakes(db, actorOf(request)) };
     });
 
     // --- Administración de la organización ------------------------------------

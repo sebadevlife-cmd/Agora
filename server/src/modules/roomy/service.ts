@@ -1027,6 +1027,7 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
     today_cost_usd: string;
     last_hour_calls: string;
     last_hour_replies: string;
+    last_hour_wakes: string;
   }>(
     `SELECT count(*) AS calls,
             count(*) FILTER (WHERE status = 'error') AS errors,
@@ -1038,7 +1039,10 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
             count(*) FILTER (WHERE created_at >= now() - interval '1 hour') AS last_hour_calls,
             (SELECT count(*) FROM roomy_message msg JOIN roomy_thread t ON t.id = msg.thread_id
               WHERE t.org_id = $1 AND t.user_id = $2 AND msg.org_id = $1 AND msg.user_id = $2
-                AND msg.role = 'assistant' AND msg.created_at >= now() - interval '1 hour') AS last_hour_replies
+                AND msg.role = 'assistant' AND msg.created_at >= now() - interval '1 hour') AS last_hour_replies,
+            (SELECT count(*) FROM roomy_wake w
+              WHERE w.org_id = $1 AND w.owner_user_id = $2 AND w.created_at >= now() - interval '1 hour'
+                AND w.status IN ('queued', 'running', 'succeeded', 'failed')) AS last_hour_wakes
        FROM llm_usage
       WHERE org_id = $1 AND roomy_owner_user_id = $2`,
     [owner.orgId, owner.userId]
@@ -1049,6 +1053,7 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
   const todayCostUsd = Number(usage?.today_cost_usd ?? 0);
   const lastHourCalls = Number(usage?.last_hour_calls ?? 0);
   const lastHourReplies = Number(usage?.last_hour_replies ?? 0);
+  const lastHourWakes = Number(usage?.last_hour_wakes ?? 0);
   return {
     calls,
     errors: Number(usage?.errors ?? 0),
@@ -1059,11 +1064,13 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
     todayCostUsd,
     lastHourCalls,
     lastHourReplies,
+    lastHourWakes,
     limits: {
       hourlyReplyLimit: settings.hourlyReplyLimit,
       dailyCostLimitUsd: settings.dailyCostLimitUsd,
       hourlyWakeLimit: settings.hourlyWakeLimit,
       remainingHourlyReplies: Math.max(0, settings.hourlyReplyLimit - lastHourReplies),
+      remainingHourlyWakes: Math.max(0, settings.hourlyWakeLimit - lastHourWakes),
       remainingDailyUsd: Math.max(0, Number((settings.dailyCostLimitUsd - todayCostUsd).toFixed(6)))
     }
   };

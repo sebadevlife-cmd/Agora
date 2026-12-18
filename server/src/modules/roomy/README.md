@@ -1,8 +1,8 @@
-# Roomy · etapas 1 a 4: contrato, lectura, creación, handoff y panel
+# Roomy · etapas 1 a 5: contrato, lectura, creación, handoff, despertar y panel
 
 Roomy es la asistente personal de cada persona humana en una organización. No es un agente, no es miembro de una sala y no tiene identidad propia en Rooms. Cada lectura o escritura se hace con la identidad de su dueño y con su membresía comprobada en ese momento. La auditoría guarda que la acción la hizo Roomy en nombre de esa persona.
 
-La etapa 1 dejó los datos, las guardas y las rutas de configuración y memoria, **sin capacidades activas**. La etapa 2 habilitó `read`: explicar Rooms, listar salas, agentes, tareas y chats, resumir conversaciones, mostrar estado y cuota, y atender el panel lateral. La etapa 3 sumó `create` y `room_write` para borradores, eventos y recordatorios locales, documentos, mensajes y tareas: lo privado se guarda localmente y lo que publica o cambia la mesa pide confirmación previa del dueño. La etapa 4 suma resúmenes para la sala, seguimientos con dueño humano, handoffs entre salas y eventos de sala, siempre con confirmación y sin despertar agentes. **No hay efectos externos, despertares ni autorización general, no se crean trabajos para agentes y la bóveda y la administración siguen fuera del catálogo.**
+La etapa 1 dejó los datos, las guardas y las rutas de configuración y memoria, **sin capacidades activas**. La etapa 2 habilitó `read`: explicar Rooms, listar salas, agentes, tareas y chats, resumir conversaciones, mostrar estado y cuota, y atender el panel lateral. La etapa 3 sumó `create` y `room_write` para borradores, eventos y recordatorios locales, documentos, mensajes y tareas: lo privado se guarda localmente y lo que publica o cambia la mesa pide confirmación previa del dueño. La etapa 4 sumó resúmenes para la sala, seguimientos con dueño humano, handoffs entre salas y eventos de sala, siempre con confirmación y sin despertar agentes. La etapa 5 suma el permiso aparte `wake`, apagado por defecto: Roomy puede proponer despertar a un agente de una sala con confirmación explícita del dueño, topes propios, sin cadenas y con corte inmediato por organización y por usuario. **No hay efectos externos ni autorización general, y la bóveda y la administración siguen fuera del catálogo.**
 
 ## Contrato
 
@@ -32,10 +32,11 @@ Todas requieren sesión humana.
 | `GET /roomy/me/status` | dueño | Vista de estado: qué trabaja, qué falló o se detuvo, qué terminó y qué está trabado con dueño y acción. Exige `read`. |
 | `GET /roomy/me/creations` | dueño | Lista sus borradores de mensaje, documentos, eventos y recordatorios locales. Exige `read`. |
 | `GET /roomy/me/confirmations` | dueño | Lista sus confirmaciones, con estado, resumen, vencimiento y hash del contenido. |
-| `POST /roomy/me/confirmations/:id/confirm` | dueño | Confirma con `{ payloadHash }`. Exige `create` y que el hash coincida con el contenido propuesto. |
+| `POST /roomy/me/confirmations/:id/confirm` | dueño | Confirma con `{ payloadHash }`. Exige `create` (o `wake` si la confirmación es `agent.wake`) y que el hash coincida con el contenido propuesto. |
 | `POST /roomy/me/confirmations/:id/cancel` | dueño | Cancela una confirmación pendiente. |
-| `POST /roomy/me/confirmations/:id/execute` | dueño | Consume la confirmación con `{ payloadHash }` y ejecuta una sola vez. Exige `create` y, si publica o cambia la sala, `room_write`. |
-| `GET /roomy/me/usage` | dueño | Gasto, respuestas de la última hora y topes propios de Roomy. |
+| `POST /roomy/me/confirmations/:id/execute` | dueño | Consume la confirmación con `{ payloadHash }` y ejecuta una sola vez. Exige `create` (o `wake` para `agent.wake`) y, si publica o cambia la sala, `room_write`. |
+| `GET /roomy/me/usage` | dueño | Gasto, respuestas y despertares de la última hora y topes propios de Roomy. |
+| `GET /roomy/me/wakes` | dueño | Sus despertares con motivo, dueño, sala, agente, estado y costo estimado/real. |
 | `GET /roomy/me/actions` | dueño | Sus acciones auditadas. |
 | `GET /roomy/admin/config` | admin | Configuración y funciones de la organización. |
 | `PUT /roomy/admin/config` | admin | Nombre, tono, idioma, topes, habilitación e interruptores de organización. |
@@ -79,10 +80,12 @@ Todas requieren sesión humana.
 - `server/migrations/1600_roomy_base.sql`
 - `server/migrations/1610_roomy_create.sql`
 - `server/migrations/1620_roomy_handoff.sql`
+- `server/migrations/1630_roomy_wake.sql`
 - `server/src/modules/roomy/constants.ts`
 - `server/src/modules/roomy/service.ts`
 - `server/src/modules/roomy/read.ts`
 - `server/src/modules/roomy/create.ts`
+- `server/src/modules/roomy/wake.ts`
 - `server/src/modules/roomy/model.ts`
 - `server/src/modules/roomy/chat.ts`
 - `server/src/modules/roomy/module.ts`
@@ -94,6 +97,7 @@ Todas requieren sesión humana.
 - `server/test/roomy-read.test.ts`
 - `server/test/roomy-create.test.ts`
 - `server/test/roomy-handoff.test.ts`
+- `server/test/roomy-wake.test.ts`
 
 ## Etapa 4: mover trabajo sin despertar agentes
 
@@ -106,6 +110,15 @@ Todas requieren sesión humana.
 - **Migración:** `1620_roomy_handoff.sql` agrega dueño humano a `roomy_event` y la tabla `roomy_handoff`.
 - **Pruebas nuevas:** `server/test/roomy-handoff.test.ts` cubre handoff a una sala sin membresía, pérdida de membresía antes de ejecutar, resumen, seguimientos como tarea y evento con dueño, evento de sala con confirmación, handoff publicado con autoría visible y ausencia de trabajos o despertares de agentes. También cubre dueño no miembro, dueño agente y dueño removido antes de ejecutar.
 
-## Etapa 5
+## Etapa 5: despertar agentes con permiso aparte
 
-Despertar agentes con permiso aparte (`wake`), topes propios y sin cadenas: una intención de Roomy podrá crear un trabajo para un agente de una sala respetando la membresía y la autoría. Queda fuera de este corte, junto con la autorización general y cualquier efecto externo.
+- **Permiso `wake` separado:** apagado por defecto y separado de `read`, `create` y `room_write`. La herramienta `agents.wake` exige `wake` al proponer, al confirmar y al ejecutar; no exige `create` ni `room_write` como funciones, pero sí acceso de escritura a la sala. Sin `wake`, la propuesta se rechaza con `roomy_feature_disabled`.
+- **Propuesta y confirmación explícita:** `agents.wake` recibe `{ roomId, agentId, reason }` y sólo prepara una confirmación `agent.wake` con agente, sala, motivo y costo estimado. No crea `roomy_wake` ni `job` hasta que el dueño confirma y ejecuta. No hay autorización general ni ruta para despertar sin confirmación.
+- **Costo estimado:** 2000 tokens de entrada y 1000 de salida con el modelo configurado del agente, resuelto contra las conexiones y el catálogo de la organización y redondeado con `costUsd`. El costo real se calcula al terminar con las filas de `llm_usage` del trabajo.
+- **Topes propios:** 5 despertares por persona por hora (`hourlyWakeLimit`, configurable), más el tope de respuestas por hora y el gasto diario de Roomy. Se verifican al proponer y al ejecutar, con bloqueo de configuración y perfil; los errores son 429 `roomy_wake_hourly_limit`, `roomy_hourly_limit` y `roomy_daily_cost_limit`. `GET /roomy/me/usage` informa `lastHourWakes` y `remainingHourlyWakes`.
+- **Trabajo y autoría:** al ejecutar se inserta `roomy_wake` con dueño, sala, agente, motivo, costo estimado, `depth = 1`, `parent_wake_id` nulo y `confirmation_id`, y se encola un trabajo `roomy.wake` con `created_by` humano del dueño. El agente responde con su propia autoría en la sala. El despertar queda auditado en `roomy_action` con `on_behalf_of_user_id` del dueño.
+- **Sin cadenas:** un agente despertado no puede usar Roomy (sólo hay sesión humana), no puede despertar a otro agente ni a Roomy, y Roomy no puede despertarse a sí mismo (sólo acepta agentes miembros de la sala). `delegateMention` ignora las menciones de mensajes producidos por un trabajo `roomy.wake`, y `runAgent` corre con `disableFollowUps` para no armar temporizadores de seguimiento. La base mantiene `depth = 1` y `parent_wake_id IS NULL`.
+- **Membresía y corte al ejecutar:** el trabajo revalida al arrancar que el dueño conserve acceso de escritura a la sala, que el agente siga siendo miembro activo y que `wake` siga habilitado. Si falta algo, marca el despertar `cancelled` con `error_code` sin borrar filas. Los interruptores `enabled` de organización (`PUT /roomy/admin/config`) y de persona (`PUT /roomy/admin/users/:userId`) cortan de inmediato nuevos turnos, propuestas, confirmaciones y ejecuciones; un trabajo ya encolado se cancela al correr sin deshacer datos.
+- **Migración:** `1630_roomy_wake.sql` agrega `confirmation_id` y `error_code` a `roomy_wake` y los índices de dueño/fecha y trabajo.
+- **Pruebas nuevas:** `server/test/roomy-wake.test.ts` cubre permiso apagado y separado de `create`/`room_write`, propuesta con agente/sala/motivo/costo y confirmación obligatoria, tope de 5 por hora, topes de gasto y respuestas, bloqueo de cadenas y auto-despertar, corte inmediato por organización y por usuario con trabajo encolado, y membresía al ejecutar y al correr el trabajo.
+- **Prueba local:** habilitar `enabled: true` con `features: { "read": true, "wake": true }` en `PUT /api/v1/roomy/admin/config` y en `PUT /api/v1/roomy/admin/users/<id-de-seba>`; configurar un modelo para el agente de la sala; pedir "despertá a Clara para revisar el cartel"; revisar la confirmación con agente, sala, motivo y costo; confirmar y ejecutar; ver el despertar en `GET /api/v1/roomy/me/wakes` y la respuesta del agente en la sala. Para cortar, poner `enabled: false` en la organización o en la persona y comprobar que no hay turnos ni despertares nuevos.
