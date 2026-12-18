@@ -148,7 +148,7 @@ describe("Roomy etapa 3: crear sin efectos externos", () => {
     const docsBefore = Number((await t.db.query<{ count: string }>("SELECT count(*) AS count FROM org_document"))[0]!.count);
     pendingCalls = [
       { name: "messages.draft", args: { text: "[roomy-test] Mensaje para el equipo", roomId: formaId, title: "Aviso" } },
-      { name: "events.create", args: { title: "[roomy-test] Revisión semanal", startsAt: "2026-12-20T15:00:00-03:00", endsAt: "2026-12-20T16:00:00-03:00", location: "Sala de reuniones", roomId: formaId } },
+      { name: "events.create", args: { title: "[roomy-test] Revisión semanal", startsAt: "2026-12-20T15:00:00-03:00", endsAt: "2026-12-20T16:00:00-03:00", location: "Sala de reuniones" } },
       { name: "reminders.create", args: { text: "[roomy-test] Confirmar presupuesto", remindAt: "2026-12-22T10:00:00-03:00", roomId: formaId } },
       { name: "documents.create", args: { title: "[roomy-test] Propuesta de contenidos", body: "Contenido del documento de prueba.", roomId: formaId } }
     ];

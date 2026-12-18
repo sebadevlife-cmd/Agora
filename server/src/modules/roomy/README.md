@@ -1,8 +1,8 @@
-# Roomy · etapas 1, 2 y 3: contrato, lectura, creación y panel
+# Roomy · etapas 1 a 4: contrato, lectura, creación, handoff y panel
 
 Roomy es la asistente personal de cada persona humana en una organización. No es un agente, no es miembro de una sala y no tiene identidad propia en Rooms. Cada lectura o escritura se hace con la identidad de su dueño y con su membresía comprobada en ese momento. La auditoría guarda que la acción la hizo Roomy en nombre de esa persona.
 
-La etapa 1 dejó los datos, las guardas y las rutas de configuración y memoria, **sin capacidades activas**. La etapa 2 habilitó `read`: explicar Rooms, listar salas, agentes, tareas y chats, resumir conversaciones, mostrar estado y cuota, y atender el panel lateral. La etapa 3 suma `create` y `room_write` para borradores, eventos y recordatorios locales, documentos, mensajes y tareas: lo privado se guarda localmente y lo que publica o cambia la mesa pide confirmación previa del dueño. **No hay efectos externos, despertares ni autorización general, no se crean trabajos y la bóveda y la administración siguen fuera del catálogo.**
+La etapa 1 dejó los datos, las guardas y las rutas de configuración y memoria, **sin capacidades activas**. La etapa 2 habilitó `read`: explicar Rooms, listar salas, agentes, tareas y chats, resumir conversaciones, mostrar estado y cuota, y atender el panel lateral. La etapa 3 sumó `create` y `room_write` para borradores, eventos y recordatorios locales, documentos, mensajes y tareas: lo privado se guarda localmente y lo que publica o cambia la mesa pide confirmación previa del dueño. La etapa 4 suma resúmenes para la sala, seguimientos con dueño humano, handoffs entre salas y eventos de sala, siempre con confirmación y sin despertar agentes. **No hay efectos externos, despertares ni autorización general, no se crean trabajos para agentes y la bóveda y la administración siguen fuera del catálogo.**
 
 ## Contrato
 
@@ -78,6 +78,7 @@ Todas requieren sesión humana.
 
 - `server/migrations/1600_roomy_base.sql`
 - `server/migrations/1610_roomy_create.sql`
+- `server/migrations/1620_roomy_handoff.sql`
 - `server/src/modules/roomy/constants.ts`
 - `server/src/modules/roomy/service.ts`
 - `server/src/modules/roomy/read.ts`
@@ -92,7 +93,19 @@ Todas requieren sesión humana.
 - `server/test/roomy-base.test.ts`
 - `server/test/roomy-read.test.ts`
 - `server/test/roomy-create.test.ts`
+- `server/test/roomy-handoff.test.ts`
 
-## Etapa 4
+## Etapa 4: mover trabajo sin despertar agentes
 
-Despertar agentes con permiso aparte (`wake`), topes propios y sin cadenas: una intención de Roomy podrá crear un trabajo para un agente de una sala respetando la membresía y la autoría. Queda fuera de esta etapa, junto con la autorización general y cualquier efecto externo.
+- **Herramientas nuevas:** `rooms.summarize` (prepara un resumen para publicar en una sala), `followups.create` (prepara un seguimiento como tarea o evento con una persona dueña) y `handoffs.propose` (prepara un handoff a otra sala). `events.create` con `roomId` ahora también pide confirmación; sin `roomId` sigue siendo un evento privado local.
+- **Confirmación y membresía:** todas estas acciones pasan por el mismo flujo de confirmación con hash, vencimiento y un solo uso. Comprueban la membresía y el rol de escritura de la sala destino al proponer **y al ejecutar**. Si le sacan la membresía al dueño entre la propuesta y la ejecución, la ejecución devuelve 404 y no deja mensaje, tarea, evento ni handoff. Un handoff a una sala donde el dueño no es miembro ni siquiera se propone.
+- **Seguimientos:** la persona dueña tiene que ser humana, estar activa y ser miembro de la sala al proponer y al ejecutar. No se puede asignar un seguimiento a un agente. La tarea se crea en `desk_task` con `owner_type = 'human'` y el evento de sala en `roomy_event` con `room_id` y dueño humano.
+- **Handoff:** publica en la sala destino un mensaje con autoría visible `Roomy (en nombre de <dueño>) — Handoff desde <sala>` y guarda una fila en `roomy_handoff` con sala origen, sala destino y mensaje. No toca la mesa ni crea trabajos.
+- **Resumen para la sala:** `rooms.summarize` publica un mensaje `Roomy (en nombre de <dueño>) — Resumen para la sala`. No crea piezas ni archivos.
+- **Límites del corte:** ninguna acción de la etapa crea `job`, `roomy_wake` ni trabajos de agente. No hay asignaciones a agentes, no se toca la bóveda y no hay autorización general. Interruptores y topes siguen igual; todo arranca apagado.
+- **Migración:** `1620_roomy_handoff.sql` agrega dueño humano a `roomy_event` y la tabla `roomy_handoff`.
+- **Pruebas nuevas:** `server/test/roomy-handoff.test.ts` cubre handoff a una sala sin membresía, pérdida de membresía antes de ejecutar, resumen, seguimientos como tarea y evento con dueño, evento de sala con confirmación, handoff publicado con autoría visible y ausencia de trabajos o despertares de agentes. También cubre dueño no miembro, dueño agente y dueño removido antes de ejecutar.
+
+## Etapa 5
+
+Despertar agentes con permiso aparte (`wake`), topes propios y sin cadenas: una intención de Roomy podrá crear un trabajo para un agente de una sala respetando la membresía y la autoría. Queda fuera de este corte, junto con la autorización general y cualquier efecto externo.
