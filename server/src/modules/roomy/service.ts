@@ -295,6 +295,7 @@ function confirmationDto(row: ConfirmationRow) {
     actionType: row.action_type,
     targetRoomId: row.target_room_id,
     summary: row.summary,
+    payload: row.payload,
     payloadHash: row.payload_hash,
     status: expired ? "expired" : row.status,
     expiresAt: row.expires_at,
@@ -819,6 +820,16 @@ export async function consumeConfirmation(q: Queryable, actor: Actor, id: string
   return confirmationDto(updated!);
 }
 
+export async function listOwnConfirmations(q: Queryable, actor: Actor, options: { limit?: number } = {}) {
+  const owner = ownerOf(actor);
+  const limit = Math.min(Math.max(Math.trunc(options.limit ?? 100), 1), 200);
+  const rows = await q.query<ConfirmationRow>(
+    "SELECT * FROM roomy_confirmation WHERE org_id = $1 AND user_id = $2 ORDER BY created_at DESC, id DESC LIMIT $3",
+    [owner.orgId, owner.userId, limit]
+  );
+  return rows.map(confirmationDto);
+}
+
 export interface RecordActionInput {
   requestKey: string;
   actionType: string;
@@ -902,7 +913,7 @@ export async function finishRoomyAction(
   q: Queryable,
   actor: Actor,
   id: string,
-  input: { status: "executed" | "failed" | "cancelled" | "rejected"; resultSummary?: string; errorCode?: string | null; costUsd?: number }
+  input: { status: "executed" | "failed" | "cancelled" | "rejected"; resultSummary?: string; errorCode?: string | null; costUsd?: number; targetType?: string | null; targetId?: string | null }
 ) {
   const owner = ownerOf(actor);
   if (!ROOMY_TERMINAL_STATUSES.includes(input.status)) {
@@ -913,10 +924,12 @@ export async function finishRoomyAction(
   if (!Number.isFinite(costUsd) || costUsd < 0) throw badRequest("invalid_roomy_action", "El costo no puede ser negativo.");
   const [updated] = await q.query<ActionRow>(
     `UPDATE roomy_action
-        SET status = $4, result_summary = $5, error_code = $6, cost_usd = $7, finished_at = now()
+        SET status = $4, result_summary = $5, error_code = $6, cost_usd = $7,
+            target_type = coalesce($8, target_type), target_id = coalesce($9, target_id), finished_at = now()
       WHERE id = $1 AND org_id = $2 AND user_id = $3 AND status IN ('proposed', 'pending_confirmation', 'confirmed')
       RETURNING *`,
-    [id, owner.orgId, owner.userId, input.status, (input.resultSummary ?? "").trim(), input.errorCode ?? null, costUsd]
+    [id, owner.orgId, owner.userId, input.status, (input.resultSummary ?? "").trim(), input.errorCode ?? null, costUsd,
+      input.targetType ?? null, input.targetId ?? null]
   );
   if (updated) return actionDto(updated);
   const [existing] = await q.query("SELECT id FROM roomy_action WHERE id = $1 AND org_id = $2 AND user_id = $3", [id, owner.orgId, owner.userId]);
