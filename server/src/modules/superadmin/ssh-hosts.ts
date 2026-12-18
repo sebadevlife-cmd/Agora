@@ -73,6 +73,7 @@ const READ_ONLY_COMMANDS: readonly RegExp[] = [
   /^apache2ctl\s+-S$/,
   /^docker\s+(?:ps|images|logs|version|info|stats)\b/,
   /^docker(?:-compose|\s+compose)\s+(?:ps|logs|version)\b/,
+  /^docker(?:-compose|\s+compose)\s+-f\s+\/root\/odoo12\/docker-compose\.yml\s+(?:ps|logs)\b/,
   /^journalctl\s+-u\s+[\w.@-]+\s+-n\s+\d{1,5}(?:\s+--no-pager)?$/,
   /^journalctl\s+-n\s+\d{1,5}\s+-u\s+[\w.@-]+(?:\s+--no-pager)?$/
 ];
@@ -89,7 +90,7 @@ export function assertReadOnlyCommand(command: string): string {
   if (!READ_ONLY_COMMANDS.some((pattern) => pattern.test(clean))) {
     throw badRequest(
       "ssh_command_not_allowed",
-      `«${clean}» no es una lectura permitida. Se aceptan: df, free, uptime, whoami, date, hostname, uname, cat, head, tail, ls, grep, du, ps, systemctl status, pm2 list|status|describe|logs, docker ps|images|logs|stats, docker compose ps|logs, journalctl -u <unidad> -n <líneas>, wp … get|list|version, nginx -T y apache2ctl -S.`
+      `«${clean}» no es una lectura permitida. Se aceptan: df, free, uptime, whoami, date, hostname, uname, cat, head, tail, ls, grep, du, ps, systemctl status, pm2 list|status|describe|logs, docker ps|images|logs|stats, docker compose ps|logs, docker compose -f /root/odoo12/docker-compose.yml ps|logs, journalctl -u <unidad> -n <líneas>, wp … get|list|version, nginx -T y apache2ctl -S.`
     );
   }
   return clean;
@@ -257,7 +258,9 @@ export interface SshReadResult extends SshRunResult {}
 export async function readOnHost(ctx: SshRunContext, input: { host: string; command: string }): Promise<SshReadResult> {
   const command = assertReadOnlyCommand(input.command);
   const result = await sshRun(ctx, { host: input.host, command });
-  if (result.exitCode !== 0) {
+  // grep devuelve 1 cuando no hay coincidencias: eso no es un error de lectura.
+  const grepWithoutMatch = result.exitCode === 1 && /^grep\b/.test(command);
+  if (result.exitCode !== 0 && !grepWithoutMatch) {
     throw badRequest(
       "ssh_failed",
       `La lectura en ${result.host} falló con código ${result.exitCode}: ${result.output.slice(-300).trim() || "sin salida"}.`

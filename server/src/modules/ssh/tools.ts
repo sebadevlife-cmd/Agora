@@ -108,7 +108,7 @@ registerTool({
   id: "ssh.read",
   name: "Servidor: lectura por SSH",
   description:
-    "Lee por SSH un servidor registrado (ssh.host_list) con una lectura simple de la lista permitida: df, free, uptime, ls, cat, tail, head, grep, ps, du, systemctl status, pm2 list, docker ps|logs|images|stats, docker compose ps|logs, journalctl -u <unidad> -n <líneas>, nginx -T, apache2ctl -S y wp … get|list|version. No escribe, no encadena y no acepta comando libre. Usa el usuario, la clave de la bóveda y la huella del registro.",
+    "Lee por SSH un servidor registrado (ssh.host_list) con una lectura simple de la lista permitida: df, free, uptime, ls, cat, tail, head, grep, ps, du, systemctl status, pm2 list, docker ps|logs|images|stats, docker compose ps|logs, docker compose -f /root/odoo12/docker-compose.yml ps|logs, journalctl -u <unidad> -n <líneas>, nginx -T, apache2ctl -S y wp … get|list|version. No escribe, no encadena y no acepta comando libre. Usa el usuario, la clave de la bóveda y la huella del registro.",
   category: "ssh",
   risk: "read",
   secrets: "registry",
