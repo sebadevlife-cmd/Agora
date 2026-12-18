@@ -163,6 +163,19 @@ describe("Roomy etapa 5: despertar agentes con permiso aparte", () => {
     expect(await countJobs()).toBe(0);
   });
 
+  it("recupera un pedido directo omitido por el modelo sin confundir negaciones ni duplicar tarjetas", async () => {
+    await enable("seba", { read: true, wake: true });
+    const send = (text: string) => seba.post("/roomy/me/messages", { text, roomId: formaId });
+    await send("No despiertes a Clara");
+    await send("Despertá a Clara en otra sala para revisar el cartel");
+    expect(await listConfirmations(seba)).toHaveLength(0);
+    const request = "Desperta a @Clara en Lanzamiento Forma para revisar el cartel";
+    expect((await send(request)).json().message.body).toContain("Pendiente de tu confirmación");
+    await send(request);
+    expect(await listConfirmations(seba)).toHaveLength(1);
+    expect(await countJobs()).toBe(0);
+  });
+
   it("arranca con wake apagado, lo exige separado de create y room_write, y muestra agente, sala, motivo y costo antes de confirmar", async () => {
     await enable("seba", { read: true, create: true, room_write: true });
     const denied = await proposeWakeViaChat();

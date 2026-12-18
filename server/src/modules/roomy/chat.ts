@@ -37,6 +37,7 @@ import {
   finishRoomyAction,
   getMe,
   listMemory,
+  listOwnConfirmations,
   listThreadMessages,
   recordRoomyAction,
   requireRoomyFeature
@@ -441,6 +442,31 @@ async function runTool(runtime: Runtime, actor: Actor, ctx: ToolAuditContext, na
   }
 }
 
+function normalizeWakeText(text: string) {
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+}
+
+// Only recover direct commands in the active room. Other phrasing stays with the model.
+async function directWakeTarget(db: Runtime["db"], actor: Actor, room: { id: string; name: string }, text: string) {
+  const request = normalizeWakeText(text);
+  const target = request.match(/^(?:roomy[, ]+)?(?:por favor[, ]+)?(?:desperta|despierta|activa|wake up|wake)\s+(?:a\s+)?@?(.+)$/s)?.[1];
+  if (!target || text.length > 1000 || /\b(no|never|cancelar|cancela|excepto|unless|si)\b/.test(target)) return;
+  const agents = await listAgentsRead(db, actor, room.id);
+  const matches = agents.filter(agent => {
+    const name = normalizeWakeText(agent.name);
+    if (!name || !target.startsWith(name)) return false;
+    const tail = target.slice(name.length).trimEnd();
+    const here = " en " + normalizeWakeText(room.name);
+    const rest = tail.startsWith(here) ? tail.slice(here.length) : tail;
+    return /^(?:[.!?]?| (?:para |que |to ).+)$/s.test(rest);
+  });
+  if (matches.length !== 1) return;
+  const agent = matches[0]!;
+  const ids = request.match(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/g) ?? [];
+  if (ids.some(id => id !== agent.id && id !== room.id)) return;
+  return { roomId: room.id, agentId: agent.id, reason: text };
+}
+
 const ownerLocks = new Map<string, Promise<void>>();
 
 async function withOwnerLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -559,11 +585,14 @@ export async function sendRoomyMessage(runtime: Runtime, actor: Actor, input: Ro
       const [owner] = await db.query<{ name: string }>("SELECT name FROM app_user WHERE id = $1 AND org_id = $2", [actor.principal.id, actor.orgId]);
       const memories = (await listMemory(db, actor)).slice(0, 30).map((memory) => memory.content);
       const history = await listThreadMessages(db, actor, 18);
+      const pendingWakes = (await listOwnConfirmations(db, actor))
+        .filter(item => item.actionType === "agent.wake" && item.status === "pending")
+        .map(item => ({ roomId: item.targetRoomId, agentId: item.payload.agentId }));
       const messages: ChatMessage[] = [
         { role: "system", content: systemPrompt({
           name: me.settings.name, tone: me.settings.tone, locale: me.settings.locale,
           ownerName: owner?.name ?? "la persona dueña", memories, currentRoom
-        }) },
+        }) + "\nNo deduzcas confirmaciones del historial. Despertares pendientes al inicio del turno: " + JSON.stringify(pendingWakes) },
         ...history.messages
           .filter((message): message is typeof message & { role: "user" | "assistant" } => message.role === "user" || message.role === "assistant")
           .map((message) => ({ role: message.role, content: message.body }) as ChatMessage)
@@ -616,7 +645,7 @@ export async function sendRoomyMessage(runtime: Runtime, actor: Actor, input: Ro
           }
           // Directory lookups are safe to repeat. Never replay a mutation.
           if (!finalText && !retriedEmpty && round + 1 < maxRounds &&
-              calledTools.every(name => name === "rooms.list" || name === "rooms.agents") &&
+              calledTools.every((name): boolean => name === "rooms.list" || name === "rooms.agents") &&
               (await costOfTurn()) + usageBefore.todayCostUsd < usageBefore.limits.dailyCostLimitUsd) {
             retriedEmpty = true;
             messages.push({ role: "system", content: "La salida anterior quedó vacía. Respondé de forma breve o llamá directamente a la herramienta necesaria para el último pedido del usuario. Si falta información, preguntá." });
@@ -646,6 +675,21 @@ export async function sendRoomyMessage(runtime: Runtime, actor: Actor, input: Ro
         }
       }
 
+      if (currentRoom && me.features.wake && calledTools.every((name): boolean => name === "rooms.list" || name === "rooms.agents")) {
+        const target = await directWakeTarget(db, actor, currentRoom, text);
+        if (target) {
+          const pending = pendingWakes.some(item => item.roomId === target.roomId && item.agentId === target.agentId);
+          if (pending) {
+            finalText = "Ya hay una solicitud para ese agente en esta sala. Revisá el motivo en la tarjeta pendiente.";
+          } else {
+            const proposal = await proposeWake(runtime, actor, {
+              turnId, userMessageId: userMessage.id, callKey: "turn:" + turnId + ":direct-wake"
+            }, target);
+            calledTools.push("agents.wake");
+            finalText = "Pendiente de tu confirmación. " + proposal.summary;
+          }
+        }
+      }
       if (!finalText && wakeSummary) finalText = "Pendiente de tu confirmación. " + wakeSummary;
       if (!finalText) {
         if (calledTools.length && messages.at(-1)?.role === "tool") {
