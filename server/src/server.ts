@@ -4,10 +4,20 @@ import { startLogicalBackups } from "./lib/backup.ts";
 import { loadConfig, loadDotEnv, serverRoot } from "./lib/config.ts";
 import { createDb } from "./lib/db.ts";
 import { migrate } from "./lib/migrate.ts";
+import { setAwsTransport } from "./modules/aws/transport.ts";
 
 loadDotEnv();
 const config = loadConfig();
 const db = await createDb(config);
+
+// Desarrollo sin AWS: AWS_TRANSPORT=double instala el doble local y
+// AWS_TRANSPORT=none deja el conector sin transporte para ver el error limpio.
+let awsDouble = false;
+if (config.env !== "production" && process.env.AWS_TRANSPORT === "double") {
+  const { createAwsDouble } = await import("./modules/aws/double.ts");
+  setAwsTransport(createAwsDouble());
+  awsDouble = true;
+}
 
 // En desarrollo migramos al arrancar; en producción se corre npm run migrate antes del deploy.
 // Los ensure* son idempotentes: en prod también constituyen especialistas faltantes al levantar.
@@ -33,6 +43,7 @@ const backups = startLogicalBackups(db, {
 if (!config.databaseUrl) app.log.info(`Sin DATABASE_URL: usando PGlite en ${config.pgliteDir}`);
 if (factorySpecialists) app.log.info(`Especialistas de AI Factory listos: ${factorySpecialists}.`);
 if (marketingSpecialists) app.log.info(`Especialistas de Marketing listos: ${marketingSpecialists}.`);
+if (awsDouble) app.log.info("Conector AWS con doble local: no llama a AWS.");
 if (config.env !== "production") {
   const { ensureFactoryRepoAccess } = await import("./packs/ai-factory/repo.ts");
   const repoAccess = await ensureFactoryRepoAccess(db);
