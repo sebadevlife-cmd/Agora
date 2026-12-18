@@ -903,7 +903,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     if (!unfinished) finalText = serverStall
         ? `${finalText}\n\nDejé un despertar en un minuto para leer el servidor.`
         : talkedOnly
-        ? `${finalText}\n\nTodavía no quedó en la mesa. Sigo en un minuto para registrarlo y avanzar un paso.`
+        ? `${finalText}\n\nDejé un seguimiento en un minuto para retomar el pedido y hacer el primer avance.`
         : `${finalText}\n\nDejé un despertar en un minuto para seguir con esto.`;
   }
   if (pii.size > 0) {
