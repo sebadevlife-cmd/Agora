@@ -23,6 +23,7 @@ import type { ChatMessage } from "../llm/types.ts";
 import { status as whatsappLink } from "../whatsapp/link.ts";
 import type { RulesHints } from "./models/types.ts";
 import { Pseudonymizer } from "./pii.ts";
+import { logGovernance } from "../workflows/star-flows.ts";
 import {
   acceptOfflineReply, asksToProceed, chainCanSeeImages, claimsClose, claimsRegisteredWork, claimsSurveyDone, EVIDENCE_FALLBACK,
   followUpDepth, LANGUAGE_RULE, loadTurnFiles, namesMissingServerConfig, pybotBrief, SERVER_READ_STEER, serverTopic,
@@ -112,9 +113,7 @@ const listEs = (items: string[]): string => items.length <= 1 ? items[0] ?? "" :
 
 function pendingOf(instruction: string): string {
   const base = instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "").trim();
-  const lines = base.split("\n").map((item) => item.trim()).filter(Boolean);
-  const original = lines.find((item) => /^pedido original\s*:/i.test(item))?.replace(/^pedido original\s*:\s*/i, "");
-  const line = (original ?? lines[0] ?? "").replace(/^@[\w.-]+[,:]?\s*/, "").trim();
+  const line = (base.split("\n").find((item) => item.trim()) ?? "").replace(/^@[\w.-]+[,:]?\s*/, "").trim();
   return line.length > 180 ? `${line.slice(0, 177)}…` : line;
 }
 
@@ -151,26 +150,6 @@ export function turnReport(calls: ReadonlyArray<{ name: string; ok: boolean; cod
   }
   if (!desk && !writes.length) lines.push("No hice ningún cambio en el código ni en la pieza.");
   const pending = pendingOf(instruction);
-  if (pending) lines.push(`Queda pendiente: ${pending}.`);
-  return lines.join("\n");
-}
-
-/**
- * Respuesta de respaldo cuando el modelo no dejó texto con evidencia. Si hubo
- * herramientas, cuenta qué revisó y qué falló; si no, nombra el pedido pendiente.
- */
-export function fallbackReply(
-  calls: ReadonlyArray<{ name: string; ok: boolean; code?: string; detail?: string; data?: unknown }>,
-  instruction: string,
-  options: { askedClose: boolean; objective: boolean }
-): string {
-  if (calls.length) return turnReport(calls, instruction);
-  const pending = pendingOf(instruction);
-  const lines: string[] = [];
-  if (options.askedClose && !options.objective) lines.push(EVIDENCE_FALLBACK);
-  else if (options.askedClose) lines.push("No tengo evidencia para confirmar que quedó listo: en este turno no hubo un avance registrado en la mesa.");
-  else if (options.objective) lines.push("No llegué a armar una respuesta concreta: en este turno no hubo un avance registrado en la mesa.");
-  else lines.push("No llegué a armar una respuesta concreta en este turno.");
   if (pending) lines.push(`Queda pendiente: ${pending}.`);
   return lines.join("\n");
 }
@@ -509,6 +488,9 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     system += "\n\n## Mesa de trabajo\nManejá la mesa con herramientas: desk.find_tasks para ver tareas, estados y responsables; desk.add_task para crear una tarea y asignarla; desk.update_task para tomarla (owner «yo»), asignarla a otro agente o persona de la sala, o cambiar su estado. Marcá listo sólo con evidence (PR, commit, artefacto o salida de una herramienta); si no la hay, dejala en curso o en revision.";
   }
   if (tools.some(tool => tool.name === "desk.move_task")) system += "\nSi la persona pide mover una tarea existente, buscá los IDs con desk.find_tasks y ejecutá desk.move_task. Confirmá el movimiento sólo con el resultado de la herramienta. Cuando informes el resultado, usá texto normal, sin líneas Proyecto: o Tarea: que vuelvan a registrarla.";
+  if (tools.some(tool => tool.name.startsWith("star."))) {
+    system += "\n\n## Workflows Estrella (A2UI)\nSi la persona pide crear un reel («quiero crear un reel...»), ejecutá star.marketing_reel directo (si falta algún dato opcional, proponé defaults inteligentes para avanzar en vivo). Si pide cerrar o resumir una reunión / acta y reconfigurar proyectos, ejecutá star.meeting_reconfig. Si pide buscar o enriquecer leads/empresas con presupuesto tope, ejecutá star.lead_enrichment. Si pide auditar privacidad o Escudo Pre-LLM, ejecutá star.privacy_audit. No pegues JSON crudo en el texto: la tarjeta A2UI se adjunta automáticamente.";
+  }
   const hints: RulesHints = {
     agentName: agent.name,
     instruction: input.instruction,
@@ -521,6 +503,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const prior = await priorLines(db, input.orgId, room.id, input.sourceMessage?.seq);
   const spoken = userTurnText(input.instruction, prior);
   const calls: AgentRunResult["toolCalls"] = [];
+  const a2uiBlocks: string[] = [];
   let inventoryContext = "";
   let decision: SnapDecision | undefined;
   const snapMode = env.providerEnv.SUBQ_SNAP_MODE;
@@ -662,6 +645,11 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       if (result.ok && call.name === "artifact.propose_revision" && result.revisionId && (result.data as { changed?: boolean })?.changed) {
         revision = { id: result.revisionId, label: (result.data as { revision?: { label?: string } }).revision?.label ?? null };
       }
+      if (result.ok && result.revisionId && !revision) {
+        revision = { id: result.revisionId, label: "v1.0" };
+      }
+      const a2uiBlock = result.ok ? (result.data as { a2uiBlock?: unknown } | undefined)?.a2uiBlock : undefined;
+      if (typeof a2uiBlock === "string" && a2uiBlock.trim()) a2uiBlocks.push(a2uiBlock);
       history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(result) });
     }
   }
@@ -700,7 +688,6 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   }
 
   text = outcomeReply(text) ?? readableReply(text);
-  const objective = /objetivo|autónoma|autonoma/i.test(`${input.taskContext ?? ""}\n${input.instruction}`);
   const attached = Boolean(input.sourceMessage?.attachments?.length);
   const evidenceText = `${prior.at(-1) ?? ""}\n${input.instruction}`;
   const unsupportedClose = (draft: string) => Boolean(draft.trim())
@@ -741,13 +728,10 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       second = "";
     }
     if (second && !unsupportedClose(second)) text = second;
+    else if (askedClose) text = EVIDENCE_FALLBACK;
     else {
-      const heard = askedClose || env.providerEnv.SUBQ_ENABLED === "true"
-        ? null
-        : await askPybot(pybotBrief(`## Conversación reciente\n${prior.join("\n")}`, input.instruction)).catch(() => null);
-      text = heard && acceptOfflineReply(input.instruction, heard, attached)
-        ? heard
-        : fallbackReply(calls, input.instruction, { askedClose, objective });
+      const heard = env.providerEnv.SUBQ_ENABLED === "true" ? null : await askPybot(pybotBrief(`## Conversación reciente\n${prior.join("\n")}`, input.instruction)).catch(() => null);
+      text = heard && acceptOfflineReply(input.instruction, heard, attached) ? heard : EVIDENCE_FALLBACK;
     }
   }
   const readDone = () => calls.some((call) => call.ok && (call.name === "ops.server_read" || call.name === "ops.server_health"));
@@ -824,6 +808,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const armed = calls.some((call) => call.name === "timer.arm" && call.ok);
   const wrote = Boolean(revision) || calls.some((call) => call.ok && ["aifactory.save_artifact", "artifact.propose_revision", "github.create_branch", "github.commit_files", "github.open_pr"].includes(call.name));
   const depth = followUpDepth(input.instruction);
+  const objective = /objetivo|autónoma|autonoma/i.test(`${input.taskContext ?? ""}\n${input.instruction}`);
   const unfinished = !text.trim() && calls.length > 0 && !revision;
   const talkedOnly = objective && !wrote && Boolean(text.trim()) && depth < 4;
   let finalText = text.trim()
@@ -887,16 +872,30 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     if (!unfinished) finalText = serverStall
         ? `${finalText}\n\nDejé un despertar en un minuto para leer el servidor.`
         : talkedOnly
-        ? `${finalText}\n\nDejé un seguimiento en un minuto para retomar el pedido y hacer el primer avance.`
+        ? `${finalText}\n\nTodavía no quedó en la mesa. Sigo en un minuto para registrarlo y avanzar un paso.`
         : `${finalText}\n\nDejé un despertar en un minuto para seguir con esto.`;
   }
+  if (pii.size > 0) {
+    await logGovernance(db, {
+      orgId: input.orgId,
+      roomId: room.id,
+      kind: "pre_llm",
+      workflowKey: "chat_turn",
+      actor: actor.principal,
+      actorName: agent.name,
+      summary: `Escudo Pre-LLM opacó ${pii.size} entidad(es) sensibles antes de llamar al modelo.`,
+      maskedKinds: pii.kinds()
+    }).catch(() => {});
+  }
   let messageId: string | null = null;
-  if (input.postReply !== false && finalText.trim() && !repeated) {
+  if (input.postReply !== false && (finalText.trim() || a2uiBlocks.length) && !repeated) {
     const trace = decision ? `\n\n_Snap (${snapMode === "observe" ? "observación" : "lectura"}): ${decision.choice ?? "sin decisión"} · Herramienta: ${calls.filter(call => call.ok).map(call => call.name).join(", ") || "ninguna"} · Respuesta: ${last?.model ?? "local"}_` : "";
+    const extraA2ui = a2uiBlocks.filter((b) => !finalText.includes(b.trim().slice(0, 24))).join("");
+    const combined = `${finalText}${extraA2ui}`.slice(0, 12000 - trace.length) + trace;
     const posted = await job.commitStep("reply", async (txdb) => {
       const { message } = await messages.postMessage(txdb, actor, room.id, {
         idempotencyKey: `job:${job.job.id}:reply`,
-        text: finalText.slice(0, 12000 - trace.length) + trace,
+        text: combined,
         replyTo: input.sourceMessage?.id ?? null,
         artifactRevisionId: revision?.id ?? null
       });
