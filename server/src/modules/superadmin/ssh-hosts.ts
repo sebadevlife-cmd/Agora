@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Queryable } from "../../lib/db.ts";
 import { AppError, badRequest } from "../../lib/errors.ts";
 
 /**
@@ -69,7 +70,11 @@ const READ_ONLY_COMMANDS: readonly RegExp[] = [
   /^sudo\s+-n\s+\/opt\/plesk\/php\/[\d.]+\/bin\/php\s+\/usr\/local\/bin\/wp\s+(?:--\S+\s+)*(?:option|post|plugin|theme|core|user)\s+(?:get|list|version|info|status)\b/,
   /^sudo\s+-n\s+php\s+\/usr\/local\/bin\/wp\s+(?:--\S+\s+)*(?:option|post|plugin|theme|core|user)\s+(?:get|list|version|info|status)\b/,
   /^nginx\s+-T$/,
-  /^apache2ctl\s+-S$/
+  /^apache2ctl\s+-S$/,
+  /^docker\s+(?:ps|images|logs|version|info|stats)\b/,
+  /^docker(?:-compose|\s+compose)\s+(?:ps|logs|version)\b/,
+  /^journalctl\s+-u\s+[\w.@-]+\s+-n\s+\d{1,5}(?:\s+--no-pager)?$/,
+  /^journalctl\s+-n\s+\d{1,5}\s+-u\s+[\w.@-]+(?:\s+--no-pager)?$/
 ];
 
 /** Mismo criterio que admin.remote_read: lectura simple, sin encadenamiento. */
@@ -79,12 +84,12 @@ export function assertReadOnlyCommand(command: string): string {
     throw badRequest("ssh_command_not_allowed", "Indicá un comando de lectura.");
   }
   if (NO_CHAINING.test(clean)) {
-    throw badRequest("ssh_command_not_allowed", "El comando no puede encadenar, redirigir ni sustituir: ssh.ised_read sólo acepta una lectura simple.");
+    throw badRequest("ssh_command_not_allowed", "El comando no puede encadenar, redirigir ni sustituir: SSH sólo acepta una lectura simple.");
   }
   if (!READ_ONLY_COMMANDS.some((pattern) => pattern.test(clean))) {
     throw badRequest(
       "ssh_command_not_allowed",
-      `«${clean}» no es una lectura permitida. Se aceptan: df, free, uptime, whoami, date, hostname, uname, cat, head, tail, ls, grep, du, ps, systemctl status, pm2 list|status|describe|logs, wp … get|list|version, nginx -T y apache2ctl -S.`
+      `«${clean}» no es una lectura permitida. Se aceptan: df, free, uptime, whoami, date, hostname, uname, cat, head, tail, ls, grep, du, ps, systemctl status, pm2 list|status|describe|logs, docker ps|images|logs|stats, docker compose ps|logs, journalctl -u <unidad> -n <líneas>, wp … get|list|version, nginx -T y apache2ctl -S.`
     );
   }
   return clean;
@@ -103,7 +108,7 @@ export interface SshRunContext {
 }
 
 export interface SshRunResult {
-  host: SshHostId;
+  host: string;
   address: string;
   user: string;
   command: string;
@@ -111,8 +116,40 @@ export interface SshRunResult {
   output: string;
 }
 
+export const SSH_USER = /^[a-z_][a-z0-9_.-]{0,31}$/;
+export const SSH_ADDRESS = /^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/;
+export const SSH_HOST_SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export const SSH_SECRET = /^ssh\.[a-z0-9][a-z0-9_.-]{0,58}$/;
+
+/**
+ * La clave tiene que ser una privada OpenSSH/PEM sin passphrase. Los formatos que
+ * no sirven se detectan antes de escribir el archivo para dar un error accionable.
+ */
+export function normalizeSshPrivateKey(raw: string, secretName = "la clave SSH"): string {
+  const key = raw.replace(/\r\n?/g, "\n").trim();
+  if (/^PuTTY-User-Key-File-\d+:/m.test(key)) {
+    throw badRequest(
+      "ssh_key_ppk",
+      `La credencial «${secretName}» está en formato PuTTY (.ppk). En PuTTYgen usá Conversions → Export OpenSSH key, sin passphrase, y cargá ese texto en la bóveda.`
+    );
+  }
+  if (/ENCRYPTED/.test(key.split("\n").slice(0, 2).join("\n")) || /^Proc-Type:\s*4,ENCRYPTED/m.test(key)) {
+    throw badRequest(
+      "ssh_key_passphrase",
+      `La credencial «${secretName}» tiene passphrase y la lectura automática no puede pedirla. Exportá una copia sin passphrase sólo para leer.`
+    );
+  }
+  if (!/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(key) && /^(?:ssh-|ecdsa-|sk-)/m.test(key)) {
+    throw badRequest(
+      "ssh_key_public",
+      `La credencial «${secretName}» parece una clave pública. Cargá la clave privada (la que empieza con «-----BEGIN … PRIVATE KEY-----»).`
+    );
+  }
+  return key.endsWith("\n") ? key : `${key}\n`;
+}
+
 /** La clave es la del host elegido. Si falta, se dice cuál es; no se prueba otra. */
-async function keyFor(ctx: SshRunContext, host: SshHost): Promise<string> {
+async function keyFor(ctx: SshRunContext, host: { id: string; secret: string }): Promise<string> {
   let key: string | null | undefined;
   try {
     key = await ctx.secret(host.secret);
@@ -123,46 +160,49 @@ async function keyFor(ctx: SshRunContext, host: SshHost): Promise<string> {
   if (!key || !key.trim()) {
     throw badRequest(
       "ssh_unconfigured",
-      `Falta la credencial ${host.secret} en la bóveda para ${host.id}. Cargala en Administración → Bóveda y volvé a intentar; no se probó ninguna otra clave.`
+      `Falta la credencial ${host.secret} en la bóveda para ${host.id}. Cargala en Administración → Bóveda o pedila en el chat con vault.request_secret, y volvé a intentar; no se probó ninguna otra clave.`
     );
   }
-  return key.endsWith("\n") ? key : `${key}\n`;
+  return normalizeSshPrivateKey(key, host.secret);
 }
 
-/**
- * Ejecuta un comando en un host del registro. Devuelve la salida y el código:
- * sólo corta por su cuenta cuando la huella no coincide. Los comandos de las
- * tools de WordPress y PM2 los construye el código, no el modelo.
- */
-export async function sshRun(ctx: SshRunContext, input: { host: string; command: string }): Promise<SshRunResult> {
-  const host = sshHost(input.host);
-  const command = input.command.trim();
-  const key = await keyFor(ctx, host);
-  const knownHosts = knownHostsPath();
-  if (!existsSync(knownHosts)) {
-    throw badRequest(
-      "ssh_known_hosts_missing",
-      `No encuentro el registro known_hosts en ${knownHosts}. Cargá ahí la huella de ${host.address} después de revisarla, o definí SSH_KNOWN_HOSTS_FILE. No se acepta una huella nueva sin revisar.`
-    );
-  }
+interface SshTarget {
+  id: string;
+  address: string;
+  user: string;
+  port: number;
+}
 
+/** Lanza ssh con BatchMode, huella estricta y la clave en un archivo temporal. */
+async function executeSsh(input: {
+  key: string;
+  target: SshTarget;
+  command: string;
+  knownHostsFile?: string;
+  knownHosts?: string;
+}): Promise<{ exitCode: number; output: string }> {
   const dir = await mkdtemp(join(tmpdir(), "rooms-ssh-"));
   const keyFile = join(dir, "id");
   try {
-    await writeFile(keyFile, key, { mode: 0o600 });
+    await writeFile(keyFile, input.key, { mode: 0o600 });
+    let knownHostsFile = input.knownHostsFile ?? "";
+    if (input.knownHosts !== undefined) {
+      knownHostsFile = join(dir, "known_hosts");
+      await writeFile(knownHostsFile, input.knownHosts, { mode: 0o600 });
+    }
     const args = [
       "-o", "BatchMode=yes",
       "-o", "ConnectTimeout=10",
       "-o", "StrictHostKeyChecking=yes",
-      "-o", `UserKnownHostsFile=${knownHosts}`,
+      "-o", `UserKnownHostsFile=${knownHostsFile}`,
       "-o", "IdentitiesOnly=yes",
       "-o", "GlobalKnownHostsFile=/dev/null",
       "-i", keyFile,
-      "-p", String(host.port),
-      `${host.user}@${host.address}`,
-      command
+      "-p", String(input.target.port),
+      `${input.target.user}@${input.target.address}`,
+      input.command
     ];
-    const result = await new Promise<{ exitCode: number; output: string }>((resolveRun, reject) => {
+    return await new Promise<{ exitCode: number; output: string }>((resolveRun, reject) => {
       const child = spawn("ssh", args, { shell: false, windowsHide: true });
       let output = "";
       const take = (chunk: Buffer) => {
@@ -180,22 +220,40 @@ export async function sshRun(ctx: SshRunContext, input: { host: string; command:
         resolveRun({ exitCode: code ?? -1, output });
       });
     });
-
-    if (result.exitCode !== 0 && HOST_KEY_FAILURE.test(result.output)) {
-      throw badRequest(
-        "ssh_host_key_mismatch",
-        `La huella de ${host.address} no coincide con la del registro ${knownHosts}. No se ejecutó nada. Revisá la huella y actualizala a mano sólo si el cambio es legítimo.`
-      );
-    }
-    return { host: host.id, address: host.address, user: host.user, command, exitCode: result.exitCode, output: result.output };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
+/**
+ * Ejecuta un comando en un host del registro estático. Devuelve la salida y el código:
+ * sólo corta por su cuenta cuando la huella no coincide. Los comandos de las
+ * tools de WordPress y PM2 los construye el código, no el modelo.
+ */
+export async function sshRun(ctx: SshRunContext, input: { host: string; command: string }): Promise<SshRunResult> {
+  const host = sshHost(input.host);
+  const command = input.command.trim();
+  const key = await keyFor(ctx, host);
+  const knownHosts = knownHostsPath();
+  if (!existsSync(knownHosts)) {
+    throw badRequest(
+      "ssh_known_hosts_missing",
+      `No encuentro el registro known_hosts en ${knownHosts}. Cargá ahí la huella de ${host.address} después de revisarla, o definí SSH_KNOWN_HOSTS_FILE. No se acepta una huella nueva sin revisar.`
+    );
+  }
+  const result = await executeSsh({ key, target: host, command, knownHostsFile: knownHosts });
+  if (result.exitCode !== 0 && HOST_KEY_FAILURE.test(result.output)) {
+    throw badRequest(
+      "ssh_host_key_mismatch",
+      `La huella de ${host.address} no coincide con la del registro ${knownHosts}. No se ejecutó nada. Revisá la huella y actualizala a mano sólo si el cambio es legítimo.`
+    );
+  }
+  return { host: host.id, address: host.address, user: host.user, command, exitCode: result.exitCode, output: result.output };
+}
+
 export interface SshReadResult extends SshRunResult {}
 
-/** Lectura de sólo lectura en un host del registro. */
+/** Lectura de sólo lectura en un host del registro estático. */
 export async function readOnHost(ctx: SshRunContext, input: { host: string; command: string }): Promise<SshReadResult> {
   const command = assertReadOnlyCommand(input.command);
   const result = await sshRun(ctx, { host: input.host, command });
@@ -206,4 +264,123 @@ export async function readOnHost(ctx: SshRunContext, input: { host: string; comm
     );
   }
   return { ...result, output: result.output.slice(0, 20_000) };
+}
+
+// --- Registro por organización (tabla ssh_host) -----------------------------------------
+
+export interface RegisteredSshHost {
+  id: string;
+  label: string;
+  address: string;
+  port: number;
+  user: string;
+  /** Nombre del secreto de la bóveda con la clave privada (siempre empieza con ssh.). */
+  secret: string;
+  /** Renglones known_hosts revisados para este host. */
+  knownHosts: string;
+  enabled: boolean;
+}
+
+interface RegisteredHostRow {
+  id: string;
+  label: string;
+  address: string;
+  port: number;
+  username: string;
+  secret_name: string;
+  known_hosts: string;
+  enabled: boolean;
+}
+
+const SEL = "SELECT id, label, address, port, username, secret_name, known_hosts, enabled FROM ssh_host";
+
+const fromRow = (row: RegisteredHostRow): RegisteredSshHost => ({
+  id: row.id,
+  label: row.label,
+  address: row.address,
+  port: Number(row.port),
+  user: row.username,
+  secret: row.secret_name,
+  knownHosts: row.known_hosts,
+  enabled: Boolean(row.enabled)
+});
+
+export async function listRegisteredHosts(q: Queryable, orgId: string): Promise<RegisteredSshHost[]> {
+  const rows = await q.query<RegisteredHostRow>(`${SEL} WHERE org_id = $1 ORDER BY id`, [orgId]);
+  return rows.map(fromRow);
+}
+
+export async function getRegisteredHost(q: Queryable, orgId: string, id: string): Promise<RegisteredSshHost> {
+  const [row] = await q.query<RegisteredHostRow>(`${SEL} WHERE org_id = $1 AND id = $2`, [orgId, id]);
+  if (!row) {
+    throw badRequest(
+      "ssh_host_unknown",
+      `El servidor «${id}» no está registrado en la organización. Mirá ssh.host_list o registralo con ssh.host_register.`
+    );
+  }
+  return fromRow(row);
+}
+
+/** Deja sólo los renglones known_hosts que corresponden a la dirección y puerto del registro. */
+export function assertKnownHostsLines(address: string, port: number, raw: string): string {
+  const wanted = (port === 22 ? address : `[${address}]:${port}`).toLowerCase();
+  const valid = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).flatMap((line) => {
+    const [hostPart, type, key] = line.split(/\s+/);
+    if (!hostPart || !type || !key) return [];
+    const names = hostPart.toLowerCase().split(",");
+    if (!names.includes(wanted)) return [];
+    if (!/^(?:ssh-|ecdsa-|sk-)/.test(type)) return [];
+    return [`${hostPart} ${type} ${key}`];
+  });
+  if (!valid.length) {
+    throw badRequest(
+      "ssh_known_hosts_invalid",
+      `knownHosts debe tener un renglón de ${wanted} con su clave pública, por ejemplo «${wanted} ssh-ed25519 AAAA…».`
+    );
+  }
+  return `${valid.join("\n")}\n`;
+}
+
+/** Lee la clave pública del host con ssh-keyscan (no inicia sesión ni ejecuta comandos). */
+export function sshKeyscan(address: string, port = 22, timeoutMs = 8000): Promise<string> {
+  return new Promise((resolveScan, reject) => {
+    const child = spawn("ssh-keyscan", ["-T", "5", "-p", String(port), address], { shell: false, windowsHide: true });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (out.length < 20_000) out += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (err.length < 4_000) err += chunk.toString("utf8");
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(badRequest("ssh_keyscan_failed", `No pude ejecutar ssh-keyscan: ${error.message}`));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const lines = out.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+      if (lines.length) resolveScan(`${lines.join("\n")}\n`);
+      else reject(badRequest(
+        "ssh_keyscan_failed",
+        `ssh-keyscan no devolvió la huella de ${address}:${port} (${err.trim().slice(0, 200) || `código ${code}`}). Cargá knownHosts a mano con ssh-keyscan -p ${port} ${address}.`
+      ));
+    });
+  });
+}
+
+/** Ejecuta un comando en un servidor del registro de la organización con su huella propia. */
+export async function sshRunRegistered(ctx: SshRunContext, host: RegisteredSshHost, command: string): Promise<SshRunResult> {
+  if (!host.enabled) throw badRequest("ssh_host_disabled", `El servidor «${host.id}» está deshabilitado en el registro.`);
+  const key = await keyFor(ctx, host);
+  const knownHosts = host.knownHosts.endsWith("\n") ? host.knownHosts : `${host.knownHosts}\n`;
+  const result = await executeSsh({ key, target: host, command, knownHosts });
+  if (result.exitCode !== 0 && HOST_KEY_FAILURE.test(result.output)) {
+    throw badRequest(
+      "ssh_host_key_mismatch",
+      `La huella de ${host.address} no coincide con la registrada para ${host.id}. No se ejecutó nada. Volvé a registrar el servidor sólo si el cambio es legítimo.`
+    );
+  }
+  return { host: host.id, address: host.address, user: host.user, command, exitCode: result.exitCode, output: result.output };
 }

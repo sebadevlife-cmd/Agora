@@ -96,6 +96,7 @@ registerTool({
       return {
         id: tool.id, name: tool.name, risk: tool.risk, enabled: tool.enabled, requiresApproval: tool.requiresApproval,
         credentials: secrets === "room-config" ? "depends_on_room"
+          : secrets === "registry" ? "registered_hosts"
           : !secrets?.length ? "not_declared" : secrets.every(name => saved.has(name)) ? "stored" : "missing",
         ...roomSetup(tool.config),
         assignedTo: agents.filter(agent => configs.get(agent.id)?.config.toolIds.includes(tool.id))

@@ -26,7 +26,7 @@ export function surveyTaskTitle(title: string): boolean {
 }
 
 export function serverReadEvidence(text: string): boolean {
-  return /ops\.server_read\b/i.test(text) || /\bc[oó]digo\s+\d+\b/i.test(text);
+  return /ops\.server_read\b|ssh\.read\b/i.test(text) || /\bc[oó]digo\s+\d+\b/i.test(text);
 }
 
 export function taskStatus(text: string): "pendiente" | "en curso" | "en revision" | "listo" | "bloqueado" {

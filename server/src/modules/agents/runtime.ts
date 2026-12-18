@@ -25,7 +25,7 @@ import type { RulesHints } from "./models/types.ts";
 import { Pseudonymizer } from "./pii.ts";
 import {
   acceptOfflineReply, asksToProceed, chainCanSeeImages, claimsClose, claimsRegisteredWork, claimsSurveyDone, EVIDENCE_FALLBACK,
-  followUpDepth, LANGUAGE_RULE, loadTurnFiles, namesMissingServerConfig, pybotBrief, SERVER_READ_STEER, serverTopic,
+  followUpDepth, LANGUAGE_RULE, loadTurnFiles, namesMissingServerConfig, pybotBrief, serverReadRule, serverReadSteer, serverTopic,
   userBroughtEvidence, userMessageContent, userTurnText
 } from "./turn-input.ts";
 
@@ -175,8 +175,9 @@ export function fallbackReply(
 
 const FACTORY_GITHUB_READ = new Set(["github.read_tree", "github.read_file"]);
 
-export function composeSystemPrompt(config: AgentConfig, sections: ContextSection[], taskContext?: string): string {
+export function composeSystemPrompt(config: AgentConfig, sections: ContextSection[], taskContext?: string, readTools?: readonly string[]): string {
   const method = config.methodology;
+  const availableReadTools = readTools ?? config.toolIds.filter((id) => id === "ops.server_read" || id === "ssh.read");
   const parts = [
     config.systemPrompt,
     `## Metodología: ${method.name}\n${method.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}` +
@@ -212,7 +213,7 @@ export function composeSystemPrompt(config: AgentConfig, sections: ContextSectio
       "- Si coordinás el trabajo, no lo sueltes al delegar y no ejecutes las tareas de los especialistas. Leé el chat y actualizá cada tarea con «Tarea: … — pendiente», «en curso», «listo» o «bloqueado», más una línea «Avance: …». Si no hay reporte, mencioná al responsable y pedile el estado. Dejá un timer.arm para el próximo control.\n" +
       "- Si te toca hacer una parte, al terminar o al frenarte dejá «Avance: …» con qué quedó y qué falta. Si te mencionan, hacé ese paso y no redescribas el plan.\n" +
       "- Si la persona pidió que el equipo trabaje solo, no le consultes el siguiente paso: coordiná con los otros agentes de la sala.\n" +
-      "- Si te piden relevar un servidor, llamá a ops.server_read en esta respuesta. No digas que ya está operativo, no coordines especialistas y no marques el relevamiento como listo sin la salida y el código. Si la tool falla, decí en una frase qué falta: clave, host o known_hosts.",
+      serverReadRule(availableReadTools),
     ...(taskContext ? [`## Tarea\n${taskContext}`] : []),
     ...sections.map((section) => `## ${section.title}\n${section.content}`),
     "## Criterio\nSi el Soul o la metodología piden hipótesis, métrica o aprobación para cada acción, eso aplica a publicar, gastar, contactar clientes o leads, fusionar o desplegar. Una prueba, un saludo o un chequeo que la persona ya pidió se hace en esta respuesta, sin ese trámite. Si pidió un WhatsApp a un número y tenés whatsapp.send_text, el envío es tuyo ahora: es el WhatsApp vinculado de la sala, no hace falta otra integración ni pasárselo a otro."
@@ -276,7 +277,8 @@ export function stripToolEcho(text: string): string {
 const NOT_EVIDENCE = new Set([
   "session.deliver", "timer.arm", "memory.write", "room.post_message", "desk.add_task", "llm.ask_credential"
 ]);
-const EVIDENCE_READS = new Set(["ops.server_read", "ops.server_health", "sandbox.run", "github.read_checks"]);
+const EVIDENCE_READS = new Set(["ops.server_read", "ops.server_health", "ssh.read", "sandbox.run", "github.read_checks"]);
+const SERVER_READ_CALLS = new Set(["ops.server_read", "ops.server_health", "ssh.read"]);
 
 export function hasWorkEvidence(calls: ReadonlyArray<{ name: string; ok: boolean }>): boolean {
   return calls.some((call) => call.ok && !NOT_EVIDENCE.has(call.name)
@@ -472,12 +474,13 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const inventoryRequest = config.toolIds.includes(INVENTORY_TOOL)
     && /integracion|conector|inventario|aplicaciones|herramientas|tenemos acceso|podemos usar|conectad|configurad/i.test(fold(input.instruction));
   const discoveryRequest = /\b(?:que herramientas|lista\w* (?:las |tus )?herramientas|herramientas tiene|tools\.discover)\b/.test(fold(input.instruction));
-  const canReadServer = tools.some(tool => tool.name === "ops.server_read");
+  const readToolNames = tools.map((tool) => tool.name).filter((name) => name === "ops.server_read" || name === "ssh.read");
+  const canReadServer = readToolNames.length > 0;
   const proceedOnServer = canReadServer && !inventoryRequest && !discoveryRequest && asksToProceed(input.instruction) && serverTopic(`${input.instruction}\n${sections.find((section) => section.key === "messages")?.content ?? ""}`);
-  const serverSteer = factoryServerRead
+  const serverSteer = factoryServerRead && readToolNames.includes("ops.server_read")
     ? "Por SSH podés comprobar sólo el Hetzner de Ágora. Usá ops.server_read con host 116.203.134.115 y probe agora para consultar el servicio, o system para el sistema. Informá según la salida."
-    : SERVER_READ_STEER;
-  let system = composeSystemPrompt(config, sections, input.taskContext)
+    : serverReadSteer(readToolNames);
+  let system = composeSystemPrompt(config, sections, input.taskContext, readToolNames)
     + ((factoryServerRead && canReadServer) || proceedOnServer ? `\n\n## Relevamiento\n${serverSteer}` : "");
   const [roomAuto] = await db.query<{ autonomy_level: string }>("SELECT autonomy_level FROM room WHERE id = $1", [room.id]);
   const autonomy = roomAuto?.autonomy_level ?? "autonomous";
@@ -502,6 +505,9 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   }
   if (tools.some(tool => tool.name === "tools.discover")) {
     system += "\n\n## Credenciales y permisos\nAntes de decir que falta una credencial, un conector o un permiso, consultá tools.discover: muestra qué credenciales están guardadas en la bóveda (sin valores), qué herramientas las usan y qué agentes las tienen. Si la credencial está guardada y la herramienta está en tu turno, usala.";
+  }
+  if (tools.some(tool => tool.name === "ssh.read")) {
+    system += "\n\n## Servidores SSH\nPara leer un servidor usá ssh.host_list para ver los registrados y ssh.read con una lectura simple de la lista permitida. Si el servidor no está registrado, registralo con ssh.host_register; si falta la clave, pedila en el chat con vault.request_secret y probá ssh.read de nuevo cuando la persona la cargue. No pidas la clave en el chat ni digas que no tenés acceso antes de revisar ssh.host_list.";
   }
   if (tools.some(tool => tool.name === "desk.update_task")) {
     system += "\n\n## Mesa de trabajo\nManejá la mesa con herramientas: desk.find_tasks para ver tareas, estados y responsables; desk.add_task para crear una tarea y asignarla; desk.update_task para tomarla (owner «yo»), asignarla a otro agente o persona de la sala, o cambiar su estado. Marcá listo sólo con evidence (PR, commit, artefacto o salida de una herramienta); si no la hay, dejala en curso o en revision.";
@@ -631,8 +637,8 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     if (closing || !response.toolCalls.length) break;
 
     for (const [index, call] of response.toolCalls.entries()) {
-      if (call.name === "artifact.propose_revision" && !calls.some((item) => item.ok && (item.name === "ops.server_read" || item.name === "ops.server_health")) && marksSurveyDone(call.args)) {
-        const blocked: ToolResult = { ok: false, error: { code: "survey_without_read", message: "No se marca el relevamiento como listo sin la salida de ops.server_read." } };
+      if (call.name === "artifact.propose_revision" && !calls.some((item) => item.ok && SERVER_READ_CALLS.has(item.name)) && marksSurveyDone(call.args)) {
+        const blocked: ToolResult = { ok: false, error: { code: "survey_without_read", message: "No se marca el relevamiento como listo sin la salida de una lectura del servidor (ops.server_read o ssh.read)." } };
         calls.push({ name: call.name, ok: false, code: blocked.error.code });
         history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(blocked) });
         continue;
@@ -748,8 +754,8 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         : fallbackReply(calls, input.instruction, { askedClose, objective });
     }
   }
-  const readDone = () => calls.some((call) => call.ok && (call.name === "ops.server_read" || call.name === "ops.server_health"));
-  if (proceedOnServer && !readDone() && !namesMissingServerConfig(text) && tools.some((tool) => tool.name === "ops.server_read")) {
+  const readDone = () => calls.some((call) => call.ok && SERVER_READ_CALLS.has(call.name));
+  if (proceedOnServer && !readDone() && !namesMissingServerConfig(text) && canReadServer) {
     history.push({ role: "user", content: serverSteer });
     try {
       const retry = await job.memo<ModelStep>("model:server-read", async () => {
@@ -776,7 +782,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       if (response.text.trim()) text = outcomeReply(response.text) ?? readableReply(response.text);
       for (const [index, call] of response.toolCalls.entries()) {
         if (call.name === "artifact.propose_revision" && !readDone() && marksSurveyDone(call.args)) {
-          const blocked: ToolResult = { ok: false, error: { code: "survey_without_read", message: "No se marca el relevamiento como listo sin la salida de ops.server_read." } };
+          const blocked: ToolResult = { ok: false, error: { code: "survey_without_read", message: "No se marca el relevamiento como listo sin la salida de una lectura del servidor (ops.server_read o ssh.read)." } };
           calls.push({ name: call.name, ok: false, code: blocked.error.code });
           history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(blocked) });
           continue;
@@ -801,7 +807,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
             orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
             refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
             request: {
-              system: `${system}\n\nCitá la salida y el código. Si la tool falló, una frase con lo que falta: clave, host o known_hosts. No marques el relevamiento como listo.`,
+              system: `${system}\n\nCitá la salida y el código. Si la tool falló, una frase con lo que falta: clave, servidor registrado, host o known_hosts. No marques el relevamiento como listo.`,
               messages: history, tools: [],
               temperature: chain.profile?.temperature ?? config.temperature
             }
@@ -852,13 +858,13 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   // No se permite afirmar que algo quedó listo/lanzado/procesado sin evidencia de trabajo real.
   if (claimsDeskRemoval(finalText)) {
     finalText = "No lo saqué de la mesa. Un proyecto se borra cuando lo decís vos: «borremos este proyecto».";
-  } else if (!inventoryRequest && !discoveryRequest && claimsSurveyDone(finalText) && !calls.some((call) => call.ok && (call.name === "ops.server_read" || call.name === "ops.server_health")) && !namesMissingServerConfig(finalText)) {
+  } else if (!inventoryRequest && !discoveryRequest && claimsSurveyDone(finalText) && !calls.some((call) => call.ok && SERVER_READ_CALLS.has(call.name)) && !namesMissingServerConfig(finalText)) {
     finalText = "Sigue pendiente: no hay salida del servidor.";
   } else if (claimsRegisteredWork(finalText) && !wrote) {
     finalText = "No lo registré. Sigue pendiente.";
   }
   finalText = holdUnverifiedDone(stripToolEcho(finalText), calls, wrote);
-  const serverStall = proceedOnServer && !calls.some((call) => call.ok && (call.name === "ops.server_read" || call.name === "ops.server_health")) && !namesMissingServerConfig(finalText);
+  const serverStall = proceedOnServer && !calls.some((call) => call.ok && SERVER_READ_CALLS.has(call.name)) && !namesMissingServerConfig(finalText);
   // Repetido: no se publica lo que ya dijo este agente u otro desde el último mensaje humano.
   // La mesa se arma con los renglones «Proyecto/Tarea/Avance» de cada mensaje publicado,
   // así que callar la repetición también evita proyectos y tareas duplicados.

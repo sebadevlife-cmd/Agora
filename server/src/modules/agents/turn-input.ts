@@ -98,8 +98,44 @@ export function followUpDepth(instruction: string): number {
   return Number(/\[seguimiento (\d+)\]/.exec(instruction)?.[1] ?? 0);
 }
 
-export const SERVER_READ_STEER =
-  "La vuelta anterior no ejecutó nada. Llamá a ops.server_read con probe survey y el host de la conversación. Si falla, decí en una frase qué falta: clave, host o known_hosts. No marques el relevamiento como listo.";
+/** Regla del prompt base para relevar un servidor según las tools de lectura que tenga el agente. */
+export function serverReadRule(readTools: readonly string[]): string {
+  const hasOps = readTools.includes("ops.server_read");
+  const hasSsh = readTools.includes("ssh.read");
+  if (!hasOps && !hasSsh) {
+    return "- Si te piden relevar un servidor, en esta respuesta no tenés una herramienta de lectura de servidores: decí en una frase qué falta (servidor registrado, clave en la bóveda o permiso) y no marques el relevamiento como listo.";
+  }
+  const call = hasOps && hasSsh
+    ? "llamá en esta respuesta a la lectura que corresponda: ops.server_read (por ejemplo con probe survey) o ssh.read (lectura simple de un servidor registrado que ves con ssh.host_list)"
+    : hasOps
+      ? "llamá a ops.server_read en esta respuesta"
+      : "llamá a ssh.read en esta respuesta (mirá los servidores registrados con ssh.host_list)";
+  const missing = hasOps && hasSsh
+    ? "clave, servidor registrado, host o known_hosts"
+    : hasSsh
+      ? "clave en la bóveda, servidor registrado o permiso"
+      : "clave, host o known_hosts";
+  return `- Si te piden relevar un servidor, ${call}. No digas que ya está operativo, no coordines especialistas y no marques el relevamiento como listo sin la salida y el código. Si la tool falla, decí en una frase qué falta: ${missing}.`;
+}
+
+/** Corrección cuando la vuelta anterior no ejecutó ninguna lectura del servidor. */
+export function serverReadSteer(readTools: readonly string[]): string {
+  const hasOps = readTools.includes("ops.server_read");
+  const hasSsh = readTools.includes("ssh.read");
+  const call = hasOps && hasSsh
+    ? "Llamá a ops.server_read con probe survey o a ssh.read con una lectura simple del host de la conversación (primero ssh.host_list si no sabés el identificador)."
+    : hasSsh
+      ? "Llamá a ssh.host_list para ver los servidores registrados y a ssh.read con una lectura simple del servidor de la conversación."
+      : "Llamá a ops.server_read con probe survey y el host de la conversación.";
+  const missing = hasOps && hasSsh
+    ? "clave, servidor registrado, host o known_hosts"
+    : hasSsh
+      ? "clave en la bóveda, servidor registrado o permiso"
+      : "clave, host o known_hosts";
+  return `La vuelta anterior no ejecutó nada. ${call} Si falla, decí en una frase qué falta: ${missing}. No marques el relevamiento como listo.`;
+}
+
+export const SERVER_READ_STEER = serverReadSteer(["ops.server_read"]);
 
 export function serverTopic(text: string): boolean {
   return /\b(servidor|ssh|moodle|relevamiento|php)\b/.test(foldTurn(text));
@@ -108,7 +144,7 @@ export function serverTopic(text: string): boolean {
 /** «Hacelo» o «avanzá», o el despertar que ya trae la orden de leer el servidor. */
 export function asksToProceed(text: string): boolean {
   const folded = foldTurn(text);
-  if (/ops\.server_read\b/.test(folded)) return true;
+  if (/ops\.server_read\b|ssh\.read\b/.test(folded)) return true;
   return /\b(hacelo|avanza|procede)\b/.test(folded);
 }
 
