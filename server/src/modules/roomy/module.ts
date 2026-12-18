@@ -25,6 +25,7 @@ import {
   requireRoomyAdmin,
   updateOrgConfig,
   updateOwnSettings,
+  updateOwnFeatures,
   updateRoomyUser
 } from "./service.ts";
 
@@ -137,6 +138,11 @@ export default defineModule({
     api.put("/roomy/me", async (request) => {
       const body = ownSettingsBody.parse(request.body ?? {});
       return db.tx((q) => updateOwnSettings(q, actorOf(request), body));
+    });
+
+    api.put("/roomy/me/features", async (request) => {
+      const body = featurePatch.parse(request.body ?? {});
+      return db.tx((q) => updateOwnFeatures(q, actorOf(request), { features: body }));
     });
 
     api.get("/roomy/me/memory", async (request) => {

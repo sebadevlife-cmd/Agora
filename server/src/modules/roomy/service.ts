@@ -442,6 +442,30 @@ export async function getMe(q: Queryable, actor: Actor): Promise<MeDto> {
   };
 }
 
+export async function updateOwnFeatures(
+  q: Queryable,
+  actor: Actor,
+  input: { features?: Partial<Record<RoomyFeature, boolean>> }
+): Promise<MeDto> {
+  const owner = ownerOf(actor);
+  const config = await configRow(q, owner.orgId);
+  if (!config?.enabled) throw new AppError(403, "roomy_disabled", "Roomy no está habilitado en esta organización. Pedile al administrador que lo prenda.");
+  const profile = await ensureProfile(q, owner.orgId, owner.userId);
+  if (!profile.enabled) throw new AppError(403, "roomy_disabled", "Roomy no está habilitado para esta persona. Pedile al administrador que lo prenda.");
+  const orgFeatures = await getOrgFeatures(q, owner.orgId);
+  if (input.features) {
+    for (const feature of ROOMY_FEATURES) {
+      const value = input.features[feature];
+      if (value === undefined) continue;
+      if (value && !orgFeatures[feature]) {
+        throw new AppError(403, "roomy_feature_disabled", `La función "${feature}" no está habilitada en la organización. Pedile al administrador que la prenda.`);
+      }
+      await setFeature(q, owner.orgId, owner.userId, feature, value, owner.userId);
+    }
+  }
+  return getMe(q, actor);
+}
+
 export async function updateOwnSettings(
   q: Queryable,
   actor: Actor,
@@ -635,8 +659,13 @@ export async function requireRoomyFeature(q: Queryable, actor: Actor, feature: R
   if (!config?.enabled) throw new AppError(403, "roomy_disabled", "Roomy no está habilitado en esta organización.");
   const [profile] = await q.query<ProfileRow>("SELECT * FROM roomy_profile WHERE org_id = $1 AND user_id = $2", [owner.orgId, owner.userId]);
   if (!profile?.enabled) throw new AppError(403, "roomy_disabled", "Roomy no está habilitado para esta persona.");
-  const enabled = (await featureRow(q, owner.orgId, null, feature)) && (await featureRow(q, owner.orgId, owner.userId, feature));
-  if (!enabled) throw new AppError(403, "roomy_feature_disabled", "Roomy no tiene habilitada esa función.");
+  const orgOn = await featureRow(q, owner.orgId, null, feature);
+  const userOn = await featureRow(q, owner.orgId, owner.userId, feature);
+  const enabled = orgOn && userOn;
+  if (!enabled) {
+    if (!orgOn) throw new AppError(403, "roomy_feature_disabled", `Roomy no tiene habilitada la función "${feature}" en esta organización. Pedile al administrador que la prenda.`);
+    throw new AppError(403, "roomy_feature_disabled", `Roomy no tiene habilitada la función "${feature}" para vos. Podés prenderla en tus ajustes de Roomy.`);
+  }
 }
 
 export interface AppendMessageInput {
