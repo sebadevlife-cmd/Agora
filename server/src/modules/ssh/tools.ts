@@ -108,7 +108,7 @@ registerTool({
   id: "ssh.read",
   name: "Servidor: lectura por SSH",
   description:
-    "Lee por SSH un servidor registrado (ssh.host_list) con una lectura simple de la lista permitida: df, free, uptime, ls, cat, tail, head, grep, ps, du, systemctl status, pm2 list, docker ps|logs|images|stats, docker compose ps|logs, docker compose -f /root/odoo12/docker-compose.yml ps|logs, journalctl -u <unidad> -n <líneas>, nginx -T, apache2ctl -S y wp … get|list|version. No escribe, no encadena y no acepta comando libre. Usa el usuario, la clave de la bóveda y la huella del registro.",
+    "Lee por SSH un servidor registrado (ssh.host_list) con una lectura simple de la lista permitida: df, free, uptime, ls, cat, tail, head, grep, ps, du, systemctl status, pm2 list, docker ps|logs|images|stats --no-stream, docker compose ps|logs, docker compose -f /root/odoo12/docker-compose.yml ps|logs, journalctl -u <unidad> -n <líneas>, nginx -T, apache2ctl -S y wp … get|list|version. No escribe, no encadena, no acepta -f/--follow, no lee archivos sensibles (claves, .env, historiales) y no acepta comando libre. Usa el usuario, la clave de la bóveda y la huella del registro.",
   category: "ssh",
   risk: "read",
   secrets: "registry",
@@ -120,7 +120,10 @@ registerTool({
     const host = await getRegisteredHost(ctx.db, ctx.actor.orgId, input.host);
     const command = assertReadOnlyCommand(input.command);
     const result = await sshRunRegistered(ctx, host, command);
-    const output = result.output.length > 20_000 ? result.output.slice(0, 20_000) : result.output;
+    const truncated = result.output.length > 20_000;
+    const output = truncated
+      ? `${result.output.slice(0, 20_000)}\n[Salida recortada a 20 000 caracteres; acotá con tail -n o head -n.]`
+      : result.output;
     return {
       data: { ...result, output },
       summary: `${host.id} (${host.user}@${host.address}): código ${result.exitCode}. ${output.slice(0, 300).trim() || "sin salida"}`

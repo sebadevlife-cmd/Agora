@@ -232,4 +232,77 @@ describe("registro de servidores SSH por organización", () => {
     expect(result).toMatchObject({ ok: false, error: { code: "ssh_host_unknown" } });
     expect(SSH_HOSTS["agora-prod"].address).toBe("116.203.134.115");
   });
+
+  it("bloquea la lectura de archivos sensibles", async () => {
+    const blocked = [
+      "cat /root/.ssh/id_rsa",
+      "cat /etc/shadow",
+      "tail -n 20 /root/odoo12/.env",
+      "grep -r password /root/.ssh",
+      "ls -la /root/.ssh",
+      "cat /proc/self/environ",
+      "head -n 5 /etc/sudoers",
+      "cat /etc/ssl/private/odoo.key"
+    ];
+    for (const command of blocked) {
+      const result = await readViaTool({ host: "odoo-ised", command });
+      expect(result).toMatchObject({ ok: false, error: { code: "ssh_path_not_allowed" } });
+    }
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("bloquea comandos que se quedan colgados y acepta las variantes acotadas", async () => {
+    const blocked = [
+      "tail -f /var/log/sec-monitor.log",
+      "docker logs -f odoo12ised",
+      "docker compose -f /root/odoo12/docker-compose.yml logs --follow",
+      "docker stats",
+      "pm2 logs"
+    ];
+    for (const command of blocked) {
+      const result = await readViaTool({ host: "odoo-ised", command });
+      expect(result).toMatchObject({ ok: false, error: { code: "ssh_command_not_allowed" } });
+    }
+    expect(spawnMock).not.toHaveBeenCalled();
+
+    spawnMock.mockImplementation(() => fakeChild({ stdout: "ok\n" }));
+    for (const command of [
+      "docker stats --no-stream",
+      "pm2 logs --nostream",
+      "tail -n 100 /var/log/sec-monitor.log",
+      "docker compose -f /root/odoo12/docker-compose.yml ps",
+      "docker compose -f /root/odoo12/docker-compose.yml logs --tail 50"
+    ]) {
+      expect(await readViaTool({ host: "odoo-ised", command })).toMatchObject({ ok: true });
+    }
+    expect(spawnMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("rechaza un docker compose con otro archivo que no sea el de Odoo 12", async () => {
+    const result = await readViaTool({ host: "odoo-ised", command: "docker compose -f /tmp/otro.yml ps" });
+    expect(result).toMatchObject({ ok: false, error: { code: "ssh_command_not_allowed" } });
+  });
+
+  it("tacha claves y contraseñas en la salida antes de devolverla", async () => {
+    spawnMock.mockImplementation(() => fakeChild({
+      stdout: [
+        "POSTGRES_PASSWORD=supersecreto123",
+        "url=postgres://odoo:claveSecreta@db:5432/odoo",
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "contenido-privado-de-prueba",
+        "-----END OPENSSH PRIVATE KEY-----",
+        "odoo12ised   Up 2 hours"
+      ].join("\n")
+    }));
+    const result = await readViaTool({ host: "odoo-ised", command: "cat /root/odoo12/docker-compose.yml" });
+    expect(result).toMatchObject({ ok: true });
+    expect(okSummary(result)).not.toContain("supersecreto123");
+    const output = (result as { data: { output: string } }).data.output;
+    expect(output).toContain("[oculto]");
+    expect(output).toContain("[clave privada oculta]");
+    expect(output).not.toContain("supersecreto123");
+    expect(output).not.toContain("claveSecreta");
+    expect(output).not.toContain("contenido-privado-de-prueba");
+    expect(output).toContain("odoo12ised");
+  });
 });

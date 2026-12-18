@@ -78,6 +78,60 @@ const READ_ONLY_COMMANDS: readonly RegExp[] = [
   /^journalctl\s+-n\s+\d{1,5}\s+-u\s+[\w.@-]+(?:\s+--no-pager)?$/
 ];
 
+/** Archivos y rutas que no se leen por SSH aunque el comando esté en la lista. */
+const SENSITIVE_PATHS: readonly RegExp[] = [
+  /(^|[^a-z0-9-])\.ssh([/\s'"]|$)/i,
+  /(^|[\s/'"=])(?:id_rsa|id_dsa|id_ecdsa|id_ed25519)(?:\.pub)?($|[\s'";/])/i,
+  /(^|[\s/'"=])(?:etc\/(?:shadow|gshadow|sudoers(?:\.d)?)|etc\/ssl\/private|root\/\.(?:my\.cnf|pgpass|bash_history|mysql_history|psql_history)|proc\/[^\s'"]+\/environ)(?=$|[\s'";/])/i,
+  /(^|[\s/'"=])\.env(?:$|[\s.'"]|\.)/i,
+  /(^|[\s/'"=])(?:\.pgpass|\.netrc|\.my\.cnf|\.bash_history|\.mysql_history|\.psql_history|htpasswd|credentials(?:\.(?:json|ini|ya?ml|txt))?)($|[\s'";/])/i,
+  /\.(?:pem|key|ppk|p12|pfx|jks|keystore)($|[\s'";])/i
+];
+
+/** `-f` o `--follow` dejan la sesión esperando para siempre. En docker compose, `-f` antes de `logs` es el archivo. */
+function hasFollowFlag(clean: string): boolean {
+  const tokens = clean.split(" ");
+  const from = tokens[0] === "tail" ? 0 : tokens.indexOf("logs") + 1;
+  return tokens.slice(from > 0 ? from : 0).some((token) =>
+    /^-(?:[a-zA-Z]*[fF][a-zA-Z]*)$/.test(token) || /^--follow(?:=\S+)?$/.test(token));
+}
+
+/** Comandos que pueden quedar colgados aunque sean de lectura. */
+function assertNoHang(clean: string): void {
+  const isLogs = /^(?:docker\s+logs|docker-compose\s+logs|pm2\s+logs|tail)\b/.test(clean)
+    || /^docker\s+compose\b.*\blogs\b/.test(clean);
+  if (isLogs && hasFollowFlag(clean)) {
+    throw badRequest(
+      "ssh_command_not_allowed",
+      "El comando con -f o --follow queda esperando para siempre. Sacá esa opción y usá --tail 100 o -n 100."
+    );
+  }
+  if (/^docker\s+stats\b/.test(clean) && !/\s--no-stream\b/.test(clean)) {
+    throw badRequest(
+      "ssh_command_not_allowed",
+      "docker stats sin --no-stream queda actualizando para siempre. Agregá --no-stream."
+    );
+  }
+  if (/^pm2\s+logs\b/.test(clean) && !/\s--nostream\b/.test(clean)) {
+    throw badRequest(
+      "ssh_command_not_allowed",
+      "pm2 logs sin --nostream queda esperando para siempre. Agregá --nostream."
+    );
+  }
+}
+
+/** Oculta claves privadas, contraseñas y tokens en la salida antes de devolverla. */
+export function redactSshSecrets(output: string): string {
+  return output
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[clave privada oculta]")
+    .replace(
+      /((?:[A-Za-z0-9]+[_-])*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?token|passphrase)["']?\s*[:=]\s*)(["']?)([^\s"',;]{3,})\2/gi,
+      "$1$2[oculto]$2"
+    )
+    .replace(/\b(Authorization\s*:\s*Bearer\s+)\S+/gi, "$1[oculto]")
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s@]+)(@)/gi, "$1[oculto]$3");
+}
+
 /** Mismo criterio que admin.remote_read: lectura simple, sin encadenamiento. */
 export function assertReadOnlyCommand(command: string): string {
   const clean = command.trim().replace(/\s+/g, " ");
@@ -90,9 +144,16 @@ export function assertReadOnlyCommand(command: string): string {
   if (!READ_ONLY_COMMANDS.some((pattern) => pattern.test(clean))) {
     throw badRequest(
       "ssh_command_not_allowed",
-      `«${clean}» no es una lectura permitida. Se aceptan: df, free, uptime, whoami, date, hostname, uname, cat, head, tail, ls, grep, du, ps, systemctl status, pm2 list|status|describe|logs, docker ps|images|logs|stats, docker compose ps|logs, docker compose -f /root/odoo12/docker-compose.yml ps|logs, journalctl -u <unidad> -n <líneas>, wp … get|list|version, nginx -T y apache2ctl -S.`
+      `«${clean}» no es una lectura permitida. Se aceptan: df, free, uptime, whoami, date, hostname, uname, cat, head, tail, ls, grep, du, ps, systemctl status, pm2 list|status|describe|logs --nostream, docker ps|images|logs|stats --no-stream, docker compose ps|logs, docker compose -f /root/odoo12/docker-compose.yml ps|logs, journalctl -u <unidad> -n <líneas>, wp … get|list|version, nginx -T y apache2ctl -S.`
     );
   }
+  if (SENSITIVE_PATHS.some((pattern) => pattern.test(clean))) {
+    throw badRequest(
+      "ssh_path_not_allowed",
+      "El comando toca un archivo o ruta sensible (claves, .env, contraseñas o historiales). No se puede leer por SSH."
+    );
+  }
+  assertNoHang(clean);
   return clean;
 }
 
@@ -218,7 +279,7 @@ async function executeSsh(input: {
       });
       child.on("close", (code) => {
         clearTimeout(timer);
-        resolveRun({ exitCode: code ?? -1, output });
+        resolveRun({ exitCode: code ?? -1, output: redactSshSecrets(output) });
       });
     });
   } finally {
