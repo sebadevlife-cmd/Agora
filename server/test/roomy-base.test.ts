@@ -302,16 +302,16 @@ describe("Roomy etapa 1: identidad, interruptores y datos base", () => {
     await recordUsage(t.db, { ...base, costUsd: 0.3, roomyPurpose: "status" });
 
     const usage = (await seba.get("/roomy/me/usage")).json().usage;
-    expect(usage).toMatchObject({ calls: 2, errors: 0, todayCalls: 2, lastHourCalls: 2 });
+    expect(usage).toMatchObject({ calls: 2, errors: 0, todayCalls: 2, lastHourCalls: 2, lastHourReplies: 0 });
     expect(usage.costUsd).toBeCloseTo(0.55, 6);
     expect(usage.todayCostUsd).toBeCloseTo(0.55, 6);
-    expect(usage.limits).toMatchObject({ hourlyReplyLimit: 40, dailyCostLimitUsd: 1, hourlyWakeLimit: 5, remainingHourlyReplies: 38 });
+    expect(usage.limits).toMatchObject({ hourlyReplyLimit: 40, dailyCostLimitUsd: 1, hourlyWakeLimit: 5, remainingHourlyReplies: 40 });
     expect(usage.limits.remainingDailyUsd).toBeCloseTo(0.45, 6);
     expect((await julia.get("/roomy/me/usage")).json().usage).toMatchObject({ calls: 0, costUsd: 0, todayCostUsd: 0 });
 
     await putAs(sebaCookie, "/roomy/admin/config", { hourlyReplyLimit: 2, dailyCostLimitUsd: 0.5, hourlyWakeLimit: 0 });
     const tight = (await seba.get("/roomy/me/usage")).json().usage;
-    expect(tight.limits).toMatchObject({ remainingHourlyReplies: 0, remainingDailyUsd: 0, hourlyWakeLimit: 0 });
+    expect(tight.limits).toMatchObject({ remainingHourlyReplies: 2, remainingDailyUsd: 0, hourlyWakeLimit: 0 });
 
     const stored = await t.db.query<{ count: string }>("SELECT count(*) AS count FROM llm_usage WHERE org_id = $1 AND roomy_owner_user_id = $2", [t.seed.orgId, owner]);
     expect(Number(stored[0]!.count)).toBe(2);

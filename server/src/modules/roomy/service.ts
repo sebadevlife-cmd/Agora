@@ -1013,6 +1013,7 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
     today_calls: string;
     today_cost_usd: string;
     last_hour_calls: string;
+    last_hour_replies: string;
   }>(
     `SELECT count(*) AS calls,
             count(*) FILTER (WHERE status = 'error') AS errors,
@@ -1021,7 +1022,10 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
             coalesce(sum(cost_usd), 0) AS cost_usd,
             count(*) FILTER (WHERE created_at >= date_trunc('day', now())) AS today_calls,
             coalesce(sum(cost_usd) FILTER (WHERE created_at >= date_trunc('day', now())), 0) AS today_cost_usd,
-            count(*) FILTER (WHERE created_at >= now() - interval '1 hour') AS last_hour_calls
+            count(*) FILTER (WHERE created_at >= now() - interval '1 hour') AS last_hour_calls,
+            (SELECT count(*) FROM roomy_message msg JOIN roomy_thread t ON t.id = msg.thread_id
+              WHERE t.org_id = $1 AND t.user_id = $2 AND msg.org_id = $1 AND msg.user_id = $2
+                AND msg.role = 'assistant' AND msg.created_at >= now() - interval '1 hour') AS last_hour_replies
        FROM llm_usage
       WHERE org_id = $1 AND roomy_owner_user_id = $2`,
     [owner.orgId, owner.userId]
@@ -1031,6 +1035,7 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
   const calls = Number(usage?.calls ?? 0);
   const todayCostUsd = Number(usage?.today_cost_usd ?? 0);
   const lastHourCalls = Number(usage?.last_hour_calls ?? 0);
+  const lastHourReplies = Number(usage?.last_hour_replies ?? 0);
   return {
     calls,
     errors: Number(usage?.errors ?? 0),
@@ -1040,11 +1045,12 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
     todayCalls: Number(usage?.today_calls ?? 0),
     todayCostUsd,
     lastHourCalls,
+    lastHourReplies,
     limits: {
       hourlyReplyLimit: settings.hourlyReplyLimit,
       dailyCostLimitUsd: settings.dailyCostLimitUsd,
       hourlyWakeLimit: settings.hourlyWakeLimit,
-      remainingHourlyReplies: Math.max(0, settings.hourlyReplyLimit - lastHourCalls),
+      remainingHourlyReplies: Math.max(0, settings.hourlyReplyLimit - lastHourReplies),
       remainingDailyUsd: Math.max(0, Number((settings.dailyCostLimitUsd - todayCostUsd).toFixed(6)))
     }
   };
