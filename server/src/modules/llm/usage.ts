@@ -32,17 +32,24 @@ export interface UsageRecord {
   costUsd: number;
   fallbackIndex: number;
   pseudonymized: boolean;
+  /** Atribución opcional de Roomy: la llamada sigue siendo una sola fila. */
+  roomyOwnerUserId?: string | null;
+  roomyTurnId?: string | null;
+  roomyActionId?: string | null;
+  roomyPurpose?: string | null;
 }
 
 export async function recordUsage(q: Queryable, record: UsageRecord): Promise<void> {
   await q.query(
     `INSERT INTO llm_usage (id, org_id, room_id, agent_id, job_id, provider_id, provider_kind, provider_name, locality, model, task_type,
-       operation, status, error_kind, input_tokens, output_tokens, latency_ms, cost_usd, fallback_index, pseudonymized)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+       operation, status, error_kind, input_tokens, output_tokens, latency_ms, cost_usd, fallback_index, pseudonymized,
+       roomy_owner_user_id, roomy_turn_id, roomy_action_id, roomy_purpose)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)`,
     [newId(), record.orgId, record.roomId ?? null, record.agentId ?? null, record.jobId ?? null, record.providerId, record.providerKind,
       record.providerName, record.locality, record.model, record.taskType ?? null, record.operation ?? "chat", record.status,
       record.errorKind ?? null, Math.max(0, Math.round(record.inputTokens)), Math.max(0, Math.round(record.outputTokens)),
-      Math.max(0, Math.round(record.latencyMs)), record.costUsd, record.fallbackIndex, record.pseudonymized]
+      Math.max(0, Math.round(record.latencyMs)), record.costUsd, record.fallbackIndex, record.pseudonymized,
+      record.roomyOwnerUserId ?? null, record.roomyTurnId ?? null, record.roomyActionId ?? null, record.roomyPurpose ?? null]
   );
 }
 

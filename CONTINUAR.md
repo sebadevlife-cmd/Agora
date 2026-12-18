@@ -10,6 +10,17 @@ Handoff del 2026-12-10, actualizado el 2026-12-11. `main` y `origin/main` están
 
 Esta copia de trabajo es un clon superficial (`git log` muestra sólo `b4b5553`). Para ver la historia completa, mirá el repo del equipo.
 
+## Cierre del 2026-12-18: Roomy etapa 1, contrato y datos base (rama `feat/roomy-base`)
+
+Primera etapa del asistente personal de Rooms, **sin capacidades activas**. No hay herramientas de Roomy, no se llama a modelos, no se leen salas y no se crean trabajos ni despertares. **No se mergeó, no se desplegó y no se tocó producción ni `main`.** La rama sale de `origin/feat/aws-multicloud-connector` (`6c8bb52`). Los cambios previos sin commitear de `desk-plan` y AWS que había en el árbol de trabajo no forman parte de este PR.
+
+- Migración `1600_roomy_base.sql`: configuración por organización; perfil por persona con nombre y tono propios; interruptores por organización, persona y función (`read`, `create`, `room_write`, `wake`) apagados por defecto; un hilo por persona; mensajes; memoria; confirmaciones atadas al hash del contenido; auditoría propia `roomy_action` en nombre del dueño; intenciones de despertar `roomy_wake` sin trabajo asociado y sin cadenas; columnas `roomy_*` en `llm_usage` para atribuir dueño, turno, acción y propósito sin duplicar filas.
+- Módulo `server/src/modules/roomy/`: `service.ts` concentra aislamiento, guardas, memoria, confirmaciones, auditoría, uso propio y la guarda común `requireRoomyFeature`. `module.ts` expone ajustes y memoria personal, y configuración, personas y auditoría para administración. No importa bóveda ni el ejecutor general de herramientas. Contrato y rutas en `server/src/modules/roomy/README.md`.
+- `llm/usage.ts`: `recordUsage` acepta la atribución opcional de Roomy. Una llamada sigue siendo una fila; el gasto por persona y por sala son vistas del mismo registro.
+- Pruebas nuevas en `server/test/roomy-base.test.ts` (8): arranque apagado y ausencia de herramientas; interruptores en los dos niveles; nombre y tono aislados; memoria por dueño, rechazo de credenciales y olvido; hilos separados y salas ajenas; confirmación alterada, vencida, ajena y de un solo uso; acciones y despertares idempotentes, sin trabajos y sin cadenas; atribución y topes visibles.
+- Verificación: `npm run typecheck` limpio. `npm test`: **442/442 en 54 archivos** sobre el árbol de trabajo; incluye las 10 pruebas de `desk-plan-proposal` que ya estaban sin commitear y no pertenecen a este PR. `test/roomy-base.test.ts` sola: 8/8.
+- Queda para la etapa 2: leer y entender (explicar Rooms, listar y resumir con permisos del dueño, vista de estado y panel lateral), consumir estas tablas y guardas, y mostrar cuota y costo. La ejecución de acciones, los despertares reales y su permiso aparte siguen en las etapas 3 a 5.
+
 ## Cierre del 2026-12-14: conector AWS (rama `feat/aws-multicloud-connector`)
 
 Iteración A de un pedido mayor. **No se aprovisionó nada en AWS, no se usaron credenciales reales y no se desplegó nada.** Sin merge: lo decide el usuario.
