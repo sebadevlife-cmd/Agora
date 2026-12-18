@@ -216,3 +216,17 @@ En server/, npm run typecheck pasa y npm test deja 7 fallos conocidos (acl, llm-
 
 No commitees secretos, server/node_modules, server/dist ni server/.data. Un solo PGlite: matá el proceso de 4300 antes de seed, migrate o db:reset. npm run seed deja salas vacías; la demo se carga con --demo. La UI va en castellano rioplatense. Yogurt y PPT-Master siguen en el roadmap. Si pido Kimi, usá kimi-k2.7-code.
 ```
+
+## Cierre 2026-12-18: SSH Odoo ISED (Odoo 16, 104.248.131.119)
+
+- Rama: `feat/ssh-odoo-ised` (basada en `origin/fix/respuesta-contextual`). Commit con 16 archivos SSH + migración 1310.
+- PR abierto: https://github.com/sebadevlife-cmd/Agora/pull/67 (base `fix/respuesta-contextual`). NO mergeado; esperando OK del usuario tras revisar el diff.
+- Validación local: `npm run typecheck` OK, `vitest run test/ssh-hosts.test.ts` 11/11 OK.
+- NO se tocó producción ni se desplegó. El deploy (push/PR/merge + `./deploy.sh` en `/data/agora`) queda pendiente de OK del usuario.
+- Pendiente de producción (requiere acceso que este workspace no tiene):
+  1. Asignar a los agentes de la sala ISED las tools `ssh.host_list`, `ssh.host_register`, `ssh.read`.
+  2. Registrar el host `odoo-ised` (`odoo.ised.es` / `104.248.131.119`, puerto 22, usuario `root`) con `ssh.host_register` (aprobación humana).
+  3. Cargar la clave privada en la bóveda como secreto `ssh.odoo_ised`. La clave está en Windows como `C:\Users\Sebastian\Downloads\ssh-cazorla-odoo-ised.ppk` (formato PuTTY). Hay que exportarla a OpenSSH sin passphrase (PuTTYgen → Conversions → Export OpenSSH key, o `puttygen ... -O private-openssh`) y cargarla vía campo `⟦secret⟧` del chat o Administración → Bóveda. No pegarla en el chat.
+  4. Probar con `ssh.read` los comandos de solo lectura: `docker ps`, `uptime`, `tail -n 100 /var/log/sec-monitor.log`.
+- La conexión real NO se probó desde este workspace (no hay acceso al servidor ni a Rooms en producción). La tool `ssh.read` usa spawn mockeado en tests.
+- Archivos tocados (16): `server/migrations/1310_ssh_hosts.sql`, `server/src/modules/ssh/{module,tools}.ts`, `server/test/ssh-hosts.test.ts`, y modificaciones en `server/src/modules/agents/{activity,config,runtime,templates,tools,turn-input}.ts`, `server/src/modules/desk/ownership.ts`, `server/src/modules/superadmin/{module,ssh-hosts}.ts`, `server/src/modules/tools/{registry,service}.ts`, `server/src/packs/ai-factory/agents.ts`.
