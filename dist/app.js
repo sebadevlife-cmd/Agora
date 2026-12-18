@@ -334,7 +334,7 @@
     return -1;
   }
   function messageBlocks(raw) {
-    const re = /⟦(credencial|card|suggestions|secret)⟧/g;
+    const re = /⟦(credencial|card|suggestions|secret|a2ui)⟧/g;
     const spans = [];
     let m;
     while ((m = re.exec(raw)) !== null) {
@@ -394,7 +394,23 @@
     if (block.type === "card") return cardHtml(block.json || {});
     if (block.type === "suggestions") return suggestionsHtml(block.json || {});
     if (block.type === "secret") return secretHtml(block.json || {});
+    if (block.type === "a2ui") return a2uiHtml(block.json || {});
     return "";
+  }
+  function a2uiHtml(d) {
+    const steps = Array.isArray(d.steps) ? d.steps : [];
+    const rows = Array.isArray(d.rows) ? d.rows : [];
+    const scenes = Array.isArray(d.scenes) ? d.scenes : [];
+    const actions = Array.isArray(d.actions) ? d.actions : [];
+    const budget = d.budget || null;
+    const shield = d.shield || null;
+    const stepsHtml = steps.length ? `<div class="a2ui-steps">${steps.map((s) => `<span class="a2ui-step ${s.done ? "is-done" : "is-wait"}">${s.done ? "✓" : "•"} ${escapeHtml(s.label || "")}</span>`).join("")}</div>` : "";
+    const shieldHtml = shield ? `<div class="a2ui-shield">🛡️ Escudo Pre-LLM: <b>${Number(shield.maskedCount || 0)}</b> entidades protegidas${shield.kinds && shield.kinds.length ? ` (${escapeHtml(shield.kinds.join(", "))})` : ""}</div>` : "";
+    const budgetHtml = budget ? `<div class="a2ui-budget"><span>💶 Presupuesto: <b>€${Number(budget.spentEur || 0).toFixed(2)}</b> / €${Number(budget.maxCostEur || 0).toFixed(2)}</span><div class="a2ui-bar"><i style="width:${Math.min(100, Math.round(((budget.spentEur || 0) / Math.max(0.01, budget.maxCostEur || 1)) * 100))}%"></i></div></div>` : "";
+    const scenesHtml = scenes.length ? `<div class="a2ui-scenes">${scenes.map((sc) => `<div class="a2ui-scene"><b>${escapeHtml(sc.time || "")} · ${escapeHtml(sc.title || "")}</b><span>${escapeHtml(sc.visual || "")}</span></div>`).join("")}</div>` : "";
+    const rowsHtml = rows.length ? `<div class="a2ui-rows">${rows.slice(0, 6).map((r) => `<div class="a2ui-row"><span>${escapeHtml(r.label || r.name || r.title || "")}</span><em>${escapeHtml(r.meta || r.status || r.owner || "")}</em></div>`).join("")}</div>` : "";
+    const btnsHtml = actions.length ? `<div class="a2ui-actions">${actions.map((a) => `<button class="btn ${a.primary ? "primary" : "ghost"} small" type="button" data-act="a2ui-btn" data-endpoint="${escapeHtml(a.endpoint || "")}" data-method="${escapeHtml(a.method || "POST")}" data-local="${escapeHtml(a.localAction || "")}" data-payload="${escapeHtml(JSON.stringify(a.payload || {}))}">${escapeHtml(a.label || "Aplicar")}</button>`).join("")}</div>` : "";
+    return `<div class="a2ui-card"><div class="a2ui-head"><span class="a2ui-badge">${escapeHtml(d.badge || "A2UI")}</span><strong>${escapeHtml(d.title || "Acción propuesta")}</strong></div>${d.summary ? `<p class="a2ui-summary">${escapeHtml(d.summary)}</p>` : ""}${stepsHtml}${shieldHtml}${budgetHtml}${scenesHtml}${rowsHtml}${btnsHtml}</div>`;
   }
   function renderChat(scroll=false) {
     const r=current(), board=$("messages"), previous=board.scrollTop;
@@ -1382,6 +1398,7 @@
       }
       case "ui-link":window.open(button.dataset.url,"_blank","noopener");break;
       case "ui-action":{const bid=button.dataset.id||"";if(bid.startsWith("approve:")){const aid=bid.slice(8);Api.api.post(`/rooms/${roomId}/approvals/${aid}/approve`,{}).then(()=>renderChat(true)).catch((e)=>toast(e.message||"No se pudo aprobar."));}else if(bid.startsWith("reject:")){const aid=bid.slice(7);Api.api.post(`/rooms/${roomId}/approvals/${aid}/reject`,{}).then(()=>renderChat(true)).catch((e)=>toast(e.message||"No se pudo rechazar."));}else{toast("Acción no disponible.");}break;}
+case "a2ui-btn":{const ep=button.dataset.endpoint||"";const local=button.dataset.local||"";let payload={};try{payload=JSON.parse(button.dataset.payload||"{}");}catch{}if(local==="focus-desk"){const desk=document.querySelector(".desk-panel,[data-panel='desk']");if(desk)desk.scrollIntoView({behavior:"smooth"});toast("Revisá la Mesa de trabajo para editar o reasignar.");break;}if(!ep){toast("Acción registrada.");break;}button.disabled=true;const method=(button.dataset.method||"POST").toUpperCase();const req=method==="GET"?Api.api.get(ep):Api.api.post(ep,payload);req.then((res)=>{toast((res&&res.message)||"Acción A2UI aplicada.");renderChat(true);}).catch((e)=>{toast((e&&e.message)||"No se pudo ejecutar la acción A2UI.");}).finally(()=>{button.disabled=false;});break;}
       case "ui-suggestion":{const input=$("input");input.value=button.dataset.text;input.focus();break;}
       case "secret-save":{const form=button.closest("form");const name=button.dataset.name;const value=form?form.querySelector("input")?.value.trim():"";if(!value){toast("El valor está vacío.");break;}Promise.resolve().then(async()=>{await Api.api.put("/secrets/"+encodeURIComponent(name),{value});toast("Secreto guardado.");}).catch((e)=>toast(e.message||"No se pudo guardar."));break;}
       case "dictate":dictate();break;

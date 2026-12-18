@@ -566,6 +566,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   let fallbackFrom: string | null = null;
   let pseudonymized = false;
   const usage = { inputTokens: 0, outputTokens: 0 };
+  const onFallback = () => job.progress("Modelo de respaldo");
 
   // AI Factory lee y cambia código: con 4 vueltas se le iban todas en leer.
   const maxTurns = room.slug === "ai-factory" ? Math.max(env.maxTurns, AI_FACTORY_MIN_TURNS) : env.maxTurns;
@@ -578,6 +579,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         activity: activityPhrase({ jobId: job.job.id, phase: "thinking" })
       });
       const result = await complete(runtime, {
+        onFallback,
         orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
         refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
         request: {
@@ -664,6 +666,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       const retry = await job.memo<ModelStep>("model:close-retry", async () => {
         await job.progress("Cerrando", { model: CLOSE_RETRY_REF, activity: activityPhrase({ jobId: job.job.id, phase: "closing" }) });
         const result = await complete(runtime, {
+          onFallback,
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: CLOSE_RETRY_REF, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
           request: {
@@ -710,6 +713,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           activity: activityPhrase({ jobId: job.job.id, phase: "thinking" })
         });
         const result = await complete(runtime, {
+          onFallback,
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
           request: {
@@ -744,6 +748,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           activity: activityPhrase({ jobId: job.job.id, phase: "server" })
         });
         const result = await complete(runtime, {
+          onFallback,
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
           request: {
@@ -784,6 +789,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       if (response.toolCalls.length) {
         const said = await job.memo<ModelStep>("model:server-read-say", async () => {
           const result = await complete(runtime, {
+            onFallback,
             orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
             refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
             request: {
@@ -895,6 +901,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     const posted = await job.commitStep("reply", async (txdb) => {
       const { message } = await messages.postMessage(txdb, actor, room.id, {
         idempotencyKey: `job:${job.job.id}:reply`,
+        replyJobId: job.job.id,
         text: combined,
         replyTo: input.sourceMessage?.id ?? null,
         artifactRevisionId: revision?.id ?? null
