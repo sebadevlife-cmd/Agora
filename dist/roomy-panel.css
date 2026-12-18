@@ -102,6 +102,9 @@ body.roomy-open .main {
 .roomy-confirm-head strong { font-size: 11.5px; color: var(--ink, #202327); }
 .roomy-confirm-head small { font-size: 10px; color: var(--quiet, #727985); }
 .roomy-confirm-summary { margin: 0; font-size: 12px; line-height: 1.4; color: var(--ink, #202327); overflow-wrap: anywhere; }
+.roomy-confirm-details { display: grid; grid-template-columns: auto 1fr; gap: 3px 8px; margin: 0; font-size: 11.5px; line-height: 1.35; }
+.roomy-confirm-details dt { color: var(--quiet, #727985); font-weight: 600; }
+.roomy-confirm-details dd { margin: 0; color: var(--ink, #202327); overflow-wrap: anywhere; }
 .roomy-confirm-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .roomy-confirm-ok, .roomy-confirm-cancel {
   border: 1px solid var(--line, #e4e0da);
@@ -159,6 +162,34 @@ body.roomy-open .main {
 .roomy-msg.is-user .roomy-msg-body { background: var(--blue, #3b5bdb); color: var(--white, #fff); border-bottom-right-radius: 4px; }
 .roomy-msg.is-assistant .roomy-msg-body { background: var(--white, #fff); border: 1px solid var(--line, #e4e0da); border-bottom-left-radius: 4px; }
 .roomy-msg.is-event .roomy-msg-body { font-size: 12px; color: var(--quiet, #727985); }
+
+.roomy-wakes {
+  flex: none;
+  max-height: 28%;
+  overflow-y: auto;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line, #e4e0da);
+  background: var(--soft, #f7f6f3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.roomy-wakes[hidden] { display: none; }
+.roomy-wakes-title { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--quiet, #727985); }
+.roomy-wake {
+  border: 1px solid var(--line, #e4e0da);
+  border-radius: 9px;
+  background: var(--panel, #fff);
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.roomy-wake-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; font-size: 11.5px; }
+.roomy-wake-top strong { color: var(--ink, #202327); overflow-wrap: anywhere; }
+.roomy-wake-status { color: var(--quiet, #727985); font-size: 10.5px; white-space: nowrap; }
+.roomy-wake-reason { margin: 0; color: var(--ink, #202327); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
+.roomy-wake-meta { color: var(--quiet, #727985); font-size: 10.5px; }
 
 .roomy-error {
   margin: 0 14px 8px;

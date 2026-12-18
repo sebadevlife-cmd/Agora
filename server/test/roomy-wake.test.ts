@@ -79,7 +79,7 @@ async function enable(who: string, features: Record<string, boolean> = { read: t
   expect(user.statusCode).toBe(200);
 }
 
-async function listConfirmations(client: ApiClient): Promise<Array<{ id: string; actionType: string; status: string; payloadHash: string; summary: string; payload: Record<string, unknown> }>> {
+async function listConfirmations(client: ApiClient): Promise<Array<{ id: string; actionType: string; status: string; payloadHash: string; summary: string; payload: Record<string, unknown>; wake?: { roomId: string; roomName: string; agentId: string; agentName: string; reason: string; estimatedCostUsd: number } }>> {
   return (await client.get("/roomy/me/confirmations")).json().confirmations;
 }
 
@@ -383,5 +383,35 @@ describe("Roomy etapa 5: despertar agentes con permiso aparte", () => {
     expect(cancelled).toMatchObject({ status: "cancelled", error_code: "not_found" });
     expect(await t.db.query("SELECT 1 FROM message WHERE room_id = $1 AND author_type = 'agent'", [roomId])).toHaveLength(0);
     expect(await t.db.query("SELECT 1 FROM roomy_action WHERE id = $1 AND on_behalf_of_user_id = $2 AND actor_kind = 'roomy'", [executed.json().result.wake.actionId, t.seed.users.seba])).toHaveLength(1);
+  });
+
+  it("el panel muestra la confirmación de agent.wake y la lista de despertares con estado y costo", async () => {
+    await enable("seba");
+    const proposed = await proposeWakeViaChat("[roomy-test] Revisar el panel de despertares.");
+    expect(proposed.json().message.body).toContain("requiresConfirmation");
+    const confirmation = await pendingConfirmation(seba, "agent.wake");
+    expect(confirmation).toMatchObject({
+      wake: {
+        roomId: formaId, roomName: "Lanzamiento Forma", agentId: claraId, agentName: "Clara",
+        reason: "[roomy-test] Revisar el panel de despertares."
+      }
+    });
+    expect(Number(confirmation.wake?.estimatedCostUsd)).toBeGreaterThan(0);
+    const executed = await confirmAndExecute(seba, confirmation.id, confirmation.payloadHash);
+    expect(executed.statusCode).toBe(200);
+    await runtimeOf(t.app.agora).queue.drain();
+    const wakes = (await seba.get("/roomy/me/wakes")).json().wakes;
+    expect(wakes[0]).toMatchObject({ status: "succeeded", agentName: "Clara", roomName: "Lanzamiento Forma" });
+    expect(Number(wakes[0].actualCostUsd)).toBeGreaterThanOrEqual(0);
+    const html = await import("node:fs").then((fs) => fs.readFileSync(new URL("../../dist/workspace.html", import.meta.url), "utf8"));
+    const script = await import("node:fs").then((fs) => fs.readFileSync(new URL("../../dist/roomy-panel.js", import.meta.url), "utf8"));
+    const css = await import("node:fs").then((fs) => fs.readFileSync(new URL("../../dist/roomy-panel.css", import.meta.url), "utf8"));
+    expect(html).toContain('id="roomy-wakes"');
+    expect(script).toContain('/roomy/me/wakes');
+    expect(script).toContain('agent.wake');
+    expect(script).toContain('Costo estimado');
+    expect(script).toContain('Despertares');
+    expect(css).toContain('.roomy-wakes');
+    expect(css).toContain('.roomy-confirm-details');
   });
 });

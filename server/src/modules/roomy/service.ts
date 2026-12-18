@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { requireRoomAccess } from "../../lib/access.ts";
-import type { Queryable } from "../../lib/db.ts";
+import { isUuid, type Queryable } from "../../lib/db.ts";
 import { AppError, badRequest, conflict, forbidden, notFound } from "../../lib/errors.ts";
 import { newId } from "../../lib/ids.ts";
 import type { Actor } from "../../lib/principal.ts";
@@ -287,7 +287,16 @@ function memoryDto(row: MemoryRow) {
   };
 }
 
-function confirmationDto(row: ConfirmationRow) {
+export interface ConfirmationWakeDetails {
+  roomId: string;
+  roomName: string;
+  agentId: string;
+  agentName: string;
+  reason: string;
+  estimatedCostUsd: number;
+}
+
+function confirmationDto(row: ConfirmationRow, wake?: ConfirmationWakeDetails | null) {
   const expired = row.status === "pending" && row.expires_at.getTime() <= Date.now();
   return {
     id: row.id,
@@ -301,7 +310,8 @@ function confirmationDto(row: ConfirmationRow) {
     expiresAt: row.expires_at,
     decidedAt: row.decided_at,
     consumedAt: row.consumed_at,
-    createdAt: row.created_at
+    createdAt: row.created_at,
+    ...(wake ? { wake } : {})
   };
 }
 
@@ -827,7 +837,35 @@ export async function listOwnConfirmations(q: Queryable, actor: Actor, options: 
     "SELECT * FROM roomy_confirmation WHERE org_id = $1 AND user_id = $2 ORDER BY created_at DESC, id DESC LIMIT $3",
     [owner.orgId, owner.userId, limit]
   );
-  return rows.map(confirmationDto);
+  const wakeDetails = new Map<string, ConfirmationWakeDetails>();
+  const wakeRows = rows.filter((row) => row.action_type === "agent.wake" && row.payload && typeof row.payload === "object" && !Array.isArray(row.payload));
+  if (wakeRows.length) {
+    const roomIds = [...new Set(wakeRows.map((row) => String(row.payload.roomId ?? "")).filter((id) => isUuid(id)))];
+    const agentIds = [...new Set(wakeRows.map((row) => String(row.payload.agentId ?? "")).filter((id) => isUuid(id)))];
+    const rooms = roomIds.length
+      ? await q.query<{ id: string; name: string }>("SELECT id, name FROM room WHERE org_id = $1 AND id = ANY($2::uuid[])", [owner.orgId, roomIds])
+      : [];
+    const agents = agentIds.length
+      ? await q.query<{ id: string; name: string }>("SELECT id, name FROM agent WHERE org_id = $1 AND id = ANY($2::uuid[])", [owner.orgId, agentIds])
+      : [];
+    const roomNames = new Map(rooms.map((room) => [room.id, room.name]));
+    const agentNames = new Map(agents.map((agent) => [agent.id, agent.name]));
+    for (const row of wakeRows) {
+      const roomId = String(row.payload.roomId ?? "");
+      const agentId = String(row.payload.agentId ?? "");
+      if (!roomNames.has(roomId) || !agentNames.has(agentId)) continue;
+      const estimated = Number(row.payload.estimatedCostUsd ?? 0);
+      wakeDetails.set(row.id, {
+        roomId,
+        roomName: roomNames.get(roomId)!,
+        agentId,
+        agentName: agentNames.get(agentId)!,
+        reason: String(row.payload.reason ?? ""),
+        estimatedCostUsd: Number.isFinite(estimated) && estimated >= 0 ? estimated : 0
+      });
+    }
+  }
+  return rows.map((row) => confirmationDto(row, wakeDetails.get(row.id)));
 }
 
 export interface RecordActionInput {
