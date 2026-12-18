@@ -10,6 +10,7 @@
   let usage = null;
   let messages = [];
   let confirmations = [];
+  let wakes = [];
   let busy = false;
   let errorText = "";
   let open = false;
@@ -33,6 +34,10 @@
 
   function canCreate() {
     return Boolean(canRead() && roomy.features?.create);
+  }
+
+  function canWake() {
+    return Boolean(canRead() && roomy.features?.wake);
   }
 
   function currentRoom() {
@@ -64,16 +69,18 @@
   }
 
   async function refresh() {
-    const [meRes, threadRes, usageRes, confirmRes] = await Promise.all([
+    const [meRes, threadRes, usageRes, confirmRes, wakesRes] = await Promise.all([
       api.get("/roomy/me"),
       api.get("/roomy/me/thread?limit=50"),
       api.get("/roomy/me/usage"),
-      api.get("/roomy/me/confirmations")
+      api.get("/roomy/me/confirmations"),
+      api.get("/roomy/me/wakes")
     ]);
     roomy = meRes;
     messages = Array.isArray(threadRes.messages) ? threadRes.messages : [];
     usage = usageRes.usage || null;
     confirmations = Array.isArray(confirmRes.confirmations) ? confirmRes.confirmations : [];
+    wakes = Array.isArray(wakesRes.wakes) ? wakesRes.wakes : [];
   }
 
   function statusText() {
@@ -81,6 +88,7 @@
     if (!roomy.orgEnabled) return "Roomy está apagado en esta organización.";
     if (!roomy.profile?.enabled) return "Roomy está apagado para tu cuenta.";
     if (!roomy.features?.read) return "Falta habilitar la lectura para tu cuenta.";
+    if (roomy.features?.wake) return "Leo, redacto y preparo acciones. Publicar, aplicar o despertar agentes pide tu confirmación.";
     if (roomy.features?.create) return "Leo, redacto y preparo acciones. Publicar o aplicar pide tu confirmación. No despierto agentes.";
     return "Leo y resumo. Todavía no escribo en salas ni despierto agentes.";
   }
@@ -95,6 +103,26 @@
     return confirmations.filter((item) => item && item.status === "pending");
   }
 
+  function confirmationDetails(item) {
+    if (!item || item.actionType !== "agent.wake") return null;
+    const wake = item.wake;
+    if (wake) {
+      return [
+        ["Agente", wake.agentName || "—"],
+        ["Sala", wake.roomName || "—"],
+        ["Motivo", wake.reason || "—"],
+        ["Costo estimado", money(wake.estimatedCostUsd)]
+      ];
+    }
+    const payload = item.payload || {};
+    return [
+      ["Agente", payload.agentId || "—"],
+      ["Sala", payload.roomId || "—"],
+      ["Motivo", payload.reason || item.summary || "—"],
+      ["Costo estimado", money(payload.estimatedCostUsd)]
+    ];
+  }
+
   function drawConfirmations() {
     const host = $("roomy-confirmations");
     if (!host) return;
@@ -104,15 +132,26 @@
     for (const item of pending) {
       const card = node("section", "roomy-confirm");
       card.dataset.id = item.id;
+      card.dataset.action = item.actionType || "";
       const head = node("div", "roomy-confirm-head");
-      head.append(node("strong", "", "Confirmación pendiente"));
+      head.append(node("strong", "", item.actionType === "agent.wake" ? "Confirmar despertar" : "Confirmación pendiente"));
       head.append(node("small", "", "Vence " + when(item.expiresAt)));
       card.append(head);
-      card.append(node("p", "roomy-confirm-summary", item.summary || "Acción de Roomy"));
+      const details = confirmationDetails(item);
+      if (details) {
+        const list = node("dl", "roomy-confirm-details");
+        for (const [label, value] of details) {
+          list.append(node("dt", "", label));
+          list.append(node("dd", "", value));
+        }
+        card.append(list);
+      } else {
+        card.append(node("p", "roomy-confirm-summary", item.summary || "Acción de Roomy"));
+      }
       const actions = node("div", "roomy-confirm-actions");
       const ok = node("button", "roomy-confirm-ok", busy ? "Procesando…" : "Confirmar y ejecutar");
       ok.type = "button";
-      ok.disabled = busy || !canCreate();
+      ok.disabled = busy || (item.actionType === "agent.wake" ? !canWake() : !canCreate());
       ok.addEventListener("click", () => decideConfirmation(item, "confirm"));
       const cancel = node("button", "roomy-confirm-cancel", "Cancelar");
       cancel.type = "button";
@@ -121,6 +160,45 @@
       actions.append(ok, cancel);
       card.append(actions);
       host.append(card);
+    }
+  }
+
+  function wakeStatus(status) {
+    switch (status) {
+      case "queued": return "En cola";
+      case "running": return "En curso";
+      case "succeeded": return "Listo";
+      case "failed": return "Falló";
+      case "cancelled": return "Cancelado";
+      case "proposed": return "Propuesto";
+      case "pending_confirmation": return "Pendiente";
+      default: return status || "—";
+    }
+  }
+
+  function drawWakes() {
+    const host = $("roomy-wakes");
+    if (!host) return;
+    host.replaceChildren();
+    const recent = wakes.slice(0, 6);
+    host.hidden = recent.length === 0;
+    if (!recent.length) return;
+    host.append(node("div", "roomy-wakes-title", "Despertares"));
+    for (const wake of recent) {
+      const row = node("div", "roomy-wake");
+      row.dataset.status = wake.status || "";
+      const top = node("div", "roomy-wake-top");
+      top.append(node("strong", "", (wake.agentName || "Agente") + " · " + (wake.roomName || "Sala")));
+      top.append(node("span", "roomy-wake-status", wakeStatus(wake.status)));
+      row.append(top);
+      if (wake.reason) row.append(node("p", "roomy-wake-reason", wake.reason));
+      const cost = wake.status === "succeeded" || wake.status === "failed"
+        ? "Costo " + money(wake.actualCostUsd)
+        : "Costo estimado " + money(wake.estimatedCostUsd);
+      const meta = [cost];
+      if (wake.errorCode) meta.push(wake.errorCode);
+      row.append(node("small", "roomy-wake-meta", meta.join(" · ")));
+      host.append(row);
     }
   }
 
@@ -214,6 +292,7 @@
       : "Roomy no está habilitado para tu cuenta";
     drawConfirmations();
     drawMessages();
+    drawWakes();
     drawUsage();
     paintContext();
     const board = $("roomy-messages");

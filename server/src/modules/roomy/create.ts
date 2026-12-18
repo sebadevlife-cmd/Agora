@@ -18,6 +18,7 @@ import {
   recordRoomyAction,
   requireRoomyFeature
 } from "./service.ts";
+import { checkWakeLimits, estimateWakeCost, requireWakeAgent, runWake } from "./wake.ts";
 
 export interface ToolAuditContext {
   turnId: string;
@@ -650,6 +651,29 @@ export async function proposeHandoff(
   });
 }
 
+export async function proposeWake(
+  runtime: Runtime,
+  actor: Actor,
+  ctx: ToolAuditContext,
+  input: { roomId: string; agentId: string; reason: string }
+) {
+  return runtime.db.tx(async (q) => {
+    await requireRoomyFeature(q, actor, "wake");
+    const { room } = await requireRoomAccess(q, actor, input.roomId, "write");
+    const agent = await requireWakeAgent(q, actor.orgId, room.id, input.agentId);
+    const reason = cleanBody(input.reason, 1000, "El motivo");
+    const estimatedCostUsd = await estimateWakeCost(runtime, q, actor.orgId, room.id, agent.id);
+    await checkWakeLimits(q, actor, estimatedCostUsd);
+    return proposeAction(q, actor, ctx, {
+      actionType: "agent.wake",
+      targetType: "roomy_wake",
+      targetRoomId: room.id,
+      summary: `Despertar a ${agent.name} en ${room.name}. Motivo: ${reason.slice(0, 300)}. Costo estimado: US$ ${estimatedCostUsd.toFixed(4)}`,
+      payload: { roomId: room.id, agentId: agent.id, reason, estimatedCostUsd }
+    });
+  });
+}
+
 async function runMessagePublish(q: Queryable, actor: Actor, confirmationId: string, payload: Record<string, unknown>) {
   const roomId = stringField(payload, "roomId");
   const text = stringField(payload, "text");
@@ -924,13 +948,13 @@ async function runTaskUpdate(q: Queryable, actor: Actor, payload: Record<string,
  */
 export async function executeConfirmation(runtime: Runtime, actor: Actor, id: string, payloadHash: string) {
   if (actor.principal.type !== "human") throw forbidden("Roomy sólo trabaja para una persona de la organización.");
-  return runtime.db.tx(async (q) => {
-    await requireRoomyFeature(q, actor, "create");
+  const result = await runtime.db.tx(async (q) => {
     const [conf] = await q.query<ConfirmationRow>(
       "SELECT * FROM roomy_confirmation WHERE id = $1 AND org_id = $2 AND user_id = $3 FOR UPDATE",
       [id, actor.orgId, actor.principal.id]
     );
     if (!conf) throw notFound("No encontramos esa confirmación.");
+    await requireRoomyFeature(q, actor, conf.action_type === "agent.wake" ? "wake" : "create");
     if (conf.expires_at.getTime() <= Date.now()) throw conflict("confirmation_expired", "La confirmación venció. Pedí una nueva.");
     if (!conf.payload || typeof conf.payload !== "object" || Array.isArray(conf.payload) || confirmationHash(conf.payload) !== conf.payload_hash) {
       throw conflict("confirmation_changed", "Cambió algo de lo que ibas a confirmar. Revisalo de nuevo.");
@@ -938,6 +962,11 @@ export async function executeConfirmation(runtime: Runtime, actor: Actor, id: st
     if (payloadHash !== conf.payload_hash) throw conflict("confirmation_changed", "Cambió algo de lo que ibas a confirmar. Revisalo de nuevo.");
     if (SHARED_ACTIONS.has(conf.action_type)) await requireRoomyFeature(q, actor, "room_write");
     await consumeConfirmation(q, actor, id, payloadHash);
+
+    const [action] = await q.query<{ id: string }>(
+      "SELECT id FROM roomy_action WHERE confirmation_id = $1 AND org_id = $2 AND user_id = $3 ORDER BY created_at DESC LIMIT 1",
+      [conf.id, actor.orgId, actor.principal.id]
+    );
 
     let outcome: { result: unknown; targetType: string; targetId: string; resultSummary: string };
     switch (conf.action_type) {
@@ -949,13 +978,10 @@ export async function executeConfirmation(runtime: Runtime, actor: Actor, id: st
       case "followup.create": outcome = await runFollowupCreate(q, actor, conf.payload); break;
       case "handoff.propose": outcome = await runHandoff(q, actor, conf.id, conf.payload); break;
       case "event.create": outcome = await runEventCreate(q, actor, conf.payload); break;
+      case "agent.wake": outcome = await runWake(q, runtime, actor, conf.id, conf.thread_id, conf.payload, action?.id ?? null); break;
       default: throw conflict("confirmation_unsupported", "Esa confirmación no corresponde a una acción que Roomy pueda ejecutar.");
     }
 
-    const [action] = await q.query<{ id: string }>(
-      "SELECT id FROM roomy_action WHERE confirmation_id = $1 AND org_id = $2 AND user_id = $3 ORDER BY created_at DESC LIMIT 1",
-      [conf.id, actor.orgId, actor.principal.id]
-    );
     const finished = action
       ? await finishRoomyAction(q, actor, action.id, {
           status: "executed",
@@ -976,4 +1002,6 @@ export async function executeConfirmation(runtime: Runtime, actor: Actor, id: st
       result: outcome.result
     };
   });
+  if (result.action?.actionType === "agent.wake") runtime.queue.wake();
+  return result;
 }

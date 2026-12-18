@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { requireRoomAccess } from "../../lib/access.ts";
-import type { Queryable } from "../../lib/db.ts";
+import { isUuid, type Queryable } from "../../lib/db.ts";
 import { AppError, badRequest, conflict, forbidden, notFound } from "../../lib/errors.ts";
 import { newId } from "../../lib/ids.ts";
 import type { Actor } from "../../lib/principal.ts";
@@ -287,7 +287,16 @@ function memoryDto(row: MemoryRow) {
   };
 }
 
-function confirmationDto(row: ConfirmationRow) {
+export interface ConfirmationWakeDetails {
+  roomId: string;
+  roomName: string;
+  agentId: string;
+  agentName: string;
+  reason: string;
+  estimatedCostUsd: number;
+}
+
+function confirmationDto(row: ConfirmationRow, wake?: ConfirmationWakeDetails | null) {
   const expired = row.status === "pending" && row.expires_at.getTime() <= Date.now();
   return {
     id: row.id,
@@ -301,7 +310,8 @@ function confirmationDto(row: ConfirmationRow) {
     expiresAt: row.expires_at,
     decidedAt: row.decided_at,
     consumedAt: row.consumed_at,
-    createdAt: row.created_at
+    createdAt: row.created_at,
+    ...(wake ? { wake } : {})
   };
 }
 
@@ -827,7 +837,35 @@ export async function listOwnConfirmations(q: Queryable, actor: Actor, options: 
     "SELECT * FROM roomy_confirmation WHERE org_id = $1 AND user_id = $2 ORDER BY created_at DESC, id DESC LIMIT $3",
     [owner.orgId, owner.userId, limit]
   );
-  return rows.map(confirmationDto);
+  const wakeDetails = new Map<string, ConfirmationWakeDetails>();
+  const wakeRows = rows.filter((row) => row.action_type === "agent.wake" && row.payload && typeof row.payload === "object" && !Array.isArray(row.payload));
+  if (wakeRows.length) {
+    const roomIds = [...new Set(wakeRows.map((row) => String(row.payload.roomId ?? "")).filter((id) => isUuid(id)))];
+    const agentIds = [...new Set(wakeRows.map((row) => String(row.payload.agentId ?? "")).filter((id) => isUuid(id)))];
+    const rooms = roomIds.length
+      ? await q.query<{ id: string; name: string }>("SELECT id, name FROM room WHERE org_id = $1 AND id = ANY($2::uuid[])", [owner.orgId, roomIds])
+      : [];
+    const agents = agentIds.length
+      ? await q.query<{ id: string; name: string }>("SELECT id, name FROM agent WHERE org_id = $1 AND id = ANY($2::uuid[])", [owner.orgId, agentIds])
+      : [];
+    const roomNames = new Map(rooms.map((room) => [room.id, room.name]));
+    const agentNames = new Map(agents.map((agent) => [agent.id, agent.name]));
+    for (const row of wakeRows) {
+      const roomId = String(row.payload.roomId ?? "");
+      const agentId = String(row.payload.agentId ?? "");
+      if (!roomNames.has(roomId) || !agentNames.has(agentId)) continue;
+      const estimated = Number(row.payload.estimatedCostUsd ?? 0);
+      wakeDetails.set(row.id, {
+        roomId,
+        roomName: roomNames.get(roomId)!,
+        agentId,
+        agentName: agentNames.get(agentId)!,
+        reason: String(row.payload.reason ?? ""),
+        estimatedCostUsd: Number.isFinite(estimated) && estimated >= 0 ? estimated : 0
+      });
+    }
+  }
+  return rows.map((row) => confirmationDto(row, wakeDetails.get(row.id)));
 }
 
 export interface RecordActionInput {
@@ -1027,6 +1065,7 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
     today_cost_usd: string;
     last_hour_calls: string;
     last_hour_replies: string;
+    last_hour_wakes: string;
   }>(
     `SELECT count(*) AS calls,
             count(*) FILTER (WHERE status = 'error') AS errors,
@@ -1038,7 +1077,10 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
             count(*) FILTER (WHERE created_at >= now() - interval '1 hour') AS last_hour_calls,
             (SELECT count(*) FROM roomy_message msg JOIN roomy_thread t ON t.id = msg.thread_id
               WHERE t.org_id = $1 AND t.user_id = $2 AND msg.org_id = $1 AND msg.user_id = $2
-                AND msg.role = 'assistant' AND msg.created_at >= now() - interval '1 hour') AS last_hour_replies
+                AND msg.role = 'assistant' AND msg.created_at >= now() - interval '1 hour') AS last_hour_replies,
+            (SELECT count(*) FROM roomy_wake w
+              WHERE w.org_id = $1 AND w.owner_user_id = $2 AND w.created_at >= now() - interval '1 hour'
+                AND w.status IN ('queued', 'running', 'succeeded', 'failed')) AS last_hour_wakes
        FROM llm_usage
       WHERE org_id = $1 AND roomy_owner_user_id = $2`,
     [owner.orgId, owner.userId]
@@ -1049,6 +1091,7 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
   const todayCostUsd = Number(usage?.today_cost_usd ?? 0);
   const lastHourCalls = Number(usage?.last_hour_calls ?? 0);
   const lastHourReplies = Number(usage?.last_hour_replies ?? 0);
+  const lastHourWakes = Number(usage?.last_hour_wakes ?? 0);
   return {
     calls,
     errors: Number(usage?.errors ?? 0),
@@ -1059,11 +1102,13 @@ export async function getOwnUsage(q: Queryable, actor: Actor) {
     todayCostUsd,
     lastHourCalls,
     lastHourReplies,
+    lastHourWakes,
     limits: {
       hourlyReplyLimit: settings.hourlyReplyLimit,
       dailyCostLimitUsd: settings.dailyCostLimitUsd,
       hourlyWakeLimit: settings.hourlyWakeLimit,
       remainingHourlyReplies: Math.max(0, settings.hourlyReplyLimit - lastHourReplies),
+      remainingHourlyWakes: Math.max(0, settings.hourlyWakeLimit - lastHourWakes),
       remainingDailyUsd: Math.max(0, Number((settings.dailyCostLimitUsd - todayCostUsd).toFixed(6)))
     }
   };
