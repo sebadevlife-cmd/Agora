@@ -380,7 +380,7 @@ registerTool({
     return {
       artifactId: created.id,
       revisionId: created.currentRevisionId,
-      data: { artifactId: created.artifactId ?? created.id, scenes: scenes.length, a2uiBlock: `\n\n⟦a2ui⟧${JSON.stringify(a2ui)}` },
+      data: { artifactId: created.id, scenes: scenes.length, a2uiBlock: `\n\n⟦a2ui⟧${JSON.stringify(a2ui)}` },
       summary: `Storyboard de «${title}» guardado en Mesa de Trabajo (${scenes.length} escenas). Esperando aprobación en A2UI.`
     };
   }
@@ -663,7 +663,7 @@ export function registerStarRoutes(api: FastifyInstance, runtime: Runtime): void
     const actor = actorOf(request);
     await requireRoomAccess(db, actor, roomId, "write");
     const artifact = await artifacts.getArtifact(db, actor, roomId, body.artifactId);
-    const content = (artifact.content ?? {}) as Record<string, any>;
+    const content = (artifact.currentRevision?.content ?? {}) as Record<string, any>;
     const flow = (content.starFlow ?? {}) as {
       projectTitle?: string;
       commitments?: Array<{ task: string; ownerType: "human" | "agent"; ownerId: string; ownerName: string; action: "create" | "update"; existingTaskId?: string | null }>;
@@ -766,7 +766,7 @@ export function registerStarRoutes(api: FastifyInstance, runtime: Runtime): void
     const actor = actorOf(request);
     await requireRoomAccess(db, actor, roomId, "write");
     const artifact = await artifacts.getArtifact(db, actor, roomId, body.artifactId);
-    const content = (artifact.content ?? {}) as Record<string, any>;
+    const content = (artifact.currentRevision?.content ?? {}) as Record<string, any>;
     const actorName = await resolvePersonName(db, actor.principal);
     const approved = body.action === "approve";
     const costEur = Number(content.starFlow?.spentEur ?? 0);
@@ -803,7 +803,7 @@ export function registerStarRoutes(api: FastifyInstance, runtime: Runtime): void
     const actor = actorOf(request);
     await requireRoomAccess(db, actor, roomId, "write");
     const artifact = await artifacts.getArtifact(db, actor, roomId, body.artifactId);
-    const content = (artifact.content ?? {}) as Record<string, any>;
+    const content = (artifact.currentRevision?.content ?? {}) as Record<string, any>;
     const actorName = await resolvePersonName(db, actor.principal);
     const approved = body.action === "approve";
     await artifacts.createRevision(db, actor, roomId, artifact.id, {

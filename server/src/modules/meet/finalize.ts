@@ -112,10 +112,10 @@ export async function runFinalize(ctx: JobContext) {
       notes: transcript.txt,
       summary: summary.summary,
       decisions: summary.decisions,
-      actionItems: summary.actionItems
+      actionItems: summary.actionItems.map(({ task, owner, due }) => ({ task, owner: owner ?? undefined, due: due ?? undefined }))
     });
     reconfigBlock = reconfig.a2uiBlock;
-    reconfigArtifact = { id: reconfig.artifactId, revisionId: reconfig.revisionId };
+    if (reconfig.revisionId) reconfigArtifact = { id: reconfig.artifactId, revisionId: reconfig.revisionId };
   } catch {
     // Si falla el patch automático, se mantiene el acta estándar.
   }

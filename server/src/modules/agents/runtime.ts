@@ -113,7 +113,9 @@ const listEs = (items: string[]): string => items.length <= 1 ? items[0] ?? "" :
 
 function pendingOf(instruction: string): string {
   const base = instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "").trim();
-  const line = (base.split("\n").find((item) => item.trim()) ?? "").replace(/^@[\w.-]+[,:]?\s*/, "").trim();
+  const lines = base.split("\n").map((item) => item.trim()).filter(Boolean);
+  const original = lines.find((item) => /^pedido original\s*:/i.test(item))?.replace(/^pedido original\s*:\s*/i, "");
+  const line = (original ?? lines[0] ?? "").replace(/^@[\w.-]+[,:]?\s*/, "").trim();
   return line.length > 180 ? `${line.slice(0, 177)}…` : line;
 }
 
@@ -150,6 +152,26 @@ export function turnReport(calls: ReadonlyArray<{ name: string; ok: boolean; cod
   }
   if (!desk && !writes.length) lines.push("No hice ningún cambio en el código ni en la pieza.");
   const pending = pendingOf(instruction);
+  if (pending) lines.push(`Queda pendiente: ${pending}.`);
+  return lines.join("\n");
+}
+
+/**
+ * Respuesta de respaldo cuando el modelo no dejó texto con evidencia. Si hubo
+ * herramientas, cuenta qué revisó y qué falló; si no, nombra el pedido pendiente.
+ */
+export function fallbackReply(
+  calls: ReadonlyArray<{ name: string; ok: boolean; code?: string; detail?: string; data?: unknown }>,
+  instruction: string,
+  options: { askedClose: boolean; objective: boolean }
+): string {
+  if (calls.length) return turnReport(calls, instruction);
+  const pending = pendingOf(instruction);
+  const lines: string[] = [];
+  if (options.askedClose && !options.objective) lines.push(EVIDENCE_FALLBACK);
+  else if (options.askedClose) lines.push("No tengo evidencia para confirmar que quedó listo: en este turno no hubo un avance registrado en la mesa.");
+  else if (options.objective) lines.push("No llegué a armar una respuesta concreta: en este turno no hubo un avance registrado en la mesa.");
+  else lines.push("No llegué a armar una respuesta concreta en este turno.");
   if (pending) lines.push(`Queda pendiente: ${pending}.`);
   return lines.join("\n");
 }
@@ -691,6 +713,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   }
 
   text = outcomeReply(text) ?? readableReply(text);
+  const objective = /objetivo|autónoma|autonoma/i.test(`${input.taskContext ?? ""}\n${input.instruction}`);
   const attached = Boolean(input.sourceMessage?.attachments?.length);
   const evidenceText = `${prior.at(-1) ?? ""}\n${input.instruction}`;
   const unsupportedClose = (draft: string) => Boolean(draft.trim())
@@ -732,10 +755,13 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       second = "";
     }
     if (second && !unsupportedClose(second)) text = second;
-    else if (askedClose) text = EVIDENCE_FALLBACK;
     else {
-      const heard = env.providerEnv.SUBQ_ENABLED === "true" ? null : await askPybot(pybotBrief(`## Conversación reciente\n${prior.join("\n")}`, input.instruction)).catch(() => null);
-      text = heard && acceptOfflineReply(input.instruction, heard, attached) ? heard : EVIDENCE_FALLBACK;
+      const heard = askedClose || env.providerEnv.SUBQ_ENABLED === "true"
+        ? null
+        : await askPybot(pybotBrief(`## Conversación reciente\n${prior.join("\n")}`, input.instruction)).catch(() => null);
+      text = heard && acceptOfflineReply(input.instruction, heard, attached)
+        ? heard
+        : fallbackReply(calls, input.instruction, { askedClose, objective });
     }
   }
   const readDone = () => calls.some((call) => call.ok && (call.name === "ops.server_read" || call.name === "ops.server_health"));
@@ -814,7 +840,6 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const armed = calls.some((call) => call.name === "timer.arm" && call.ok);
   const wrote = Boolean(revision) || calls.some((call) => call.ok && ["aifactory.save_artifact", "artifact.propose_revision", "github.create_branch", "github.commit_files", "github.open_pr"].includes(call.name));
   const depth = followUpDepth(input.instruction);
-  const objective = /objetivo|autónoma|autonoma/i.test(`${input.taskContext ?? ""}\n${input.instruction}`);
   const unfinished = !text.trim() && calls.length > 0 && !revision;
   const talkedOnly = objective && !wrote && Boolean(text.trim()) && depth < 4;
   let finalText = text.trim()
