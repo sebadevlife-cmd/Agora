@@ -1,6 +1,6 @@
 import { requireRoomAccess } from "../../lib/access.ts";
 import type { Queryable } from "../../lib/db.ts";
-import { badRequest, conflict, forbidden, notFound } from "../../lib/errors.ts";
+import { AppError, badRequest, conflict, forbidden, notFound } from "../../lib/errors.ts";
 import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
@@ -13,11 +13,15 @@ import {
   appendMessage,
   confirmationHash,
   consumeConfirmation,
+  ensureProfile,
   finishRoomyAction,
+  getOrgFeatures,
   proposeConfirmation,
   recordRoomyAction,
-  requireRoomyFeature
+  requireRoomyFeature,
+  updateOwnFeatures
 } from "./service.ts";
+import { ROOMY_FEATURES, type RoomyFeature } from "./constants.ts";
 import { checkWakeLimits, estimateWakeCost, requireWakeAgent, runWake } from "./wake.ts";
 
 export interface ToolAuditContext {
@@ -674,6 +678,41 @@ export async function proposeWake(
   });
 }
 
+export async function proposeEnableFeature(
+  runtime: Runtime,
+  actor: Actor,
+  ctx: ToolAuditContext,
+  input: { feature: RoomyFeature }
+) {
+  if (!ROOMY_FEATURES.includes(input.feature)) throw badRequest("invalid_roomy_feature", "Esa función de Roomy no existe.");
+  const { db } = runtime;
+  return db.tx(async (q) => {
+    const owner = ownerOf(actor);
+    const [config] = await q.query<{ enabled: boolean }>("SELECT enabled FROM roomy_config WHERE org_id = $1", [owner.orgId]);
+    if (!config?.enabled) throw new AppError(403, "roomy_disabled", "Roomy no está habilitado en esta organización. Pedile al administrador que lo prenda.");
+    const profile = await ensureProfile(q, owner.orgId, owner.userId);
+    if (!profile.enabled) throw new AppError(403, "roomy_disabled", "Roomy no está habilitado para esta persona. Pedile al administrador que lo prenda.");
+    const orgFeatures = await getOrgFeatures(q, owner.orgId);
+    if (!orgFeatures[input.feature]) {
+      throw new AppError(403, "roomy_feature_disabled", `La función "${input.feature}" no está habilitada en la organización. Pedile al administrador que la prenda.`);
+    }
+    const [row] = await q.query<{ enabled: boolean }>(
+      "SELECT enabled FROM roomy_feature_switch WHERE org_id = $1 AND user_id IS NOT DISTINCT FROM $2 AND feature = $3",
+      [owner.orgId, owner.userId, input.feature]
+    );
+    if (row?.enabled) {
+      return { feature: input.feature, alreadyEnabled: true };
+    }
+    return proposeAction(q, actor, ctx, {
+      actionType: "feature.enable",
+      targetType: "roomy_feature",
+      targetRoomId: null,
+      summary: `Prender la función "${input.feature}" para ${owner.userId}`,
+      payload: { feature: input.feature }
+    });
+  });
+}
+
 async function runMessagePublish(q: Queryable, actor: Actor, confirmationId: string, payload: Record<string, unknown>) {
   const roomId = stringField(payload, "roomId");
   const text = stringField(payload, "text");
@@ -941,6 +980,18 @@ async function runTaskUpdate(q: Queryable, actor: Actor, payload: Record<string,
   };
 }
 
+async function runFeatureEnable(q: Queryable, actor: Actor, payload: Record<string, unknown>) {
+  const feature = stringField(payload, "feature");
+  if (!ROOMY_FEATURES.includes(feature as RoomyFeature)) throw conflict("confirmation_changed", "La función confirmada no es válida. Pedí una confirmación nueva.");
+  await updateOwnFeatures(q, actor, { features: { [feature]: true } as Partial<Record<RoomyFeature, boolean>> });
+  return {
+    result: { feature, enabled: true },
+    targetType: "roomy_feature",
+    targetId: feature,
+    resultSummary: `Función "${feature}" prendida para la persona.`
+  };
+}
+
 /**
  * Consume una confirmación y ejecuta el contenido exacto que el dueño aprobó.
  * Todo corre en una transacción: si el contenido cambió, venció o la acción falla,
@@ -954,7 +1005,8 @@ export async function executeConfirmation(runtime: Runtime, actor: Actor, id: st
       [id, actor.orgId, actor.principal.id]
     );
     if (!conf) throw notFound("No encontramos esa confirmación.");
-    await requireRoomyFeature(q, actor, conf.action_type === "agent.wake" ? "wake" : "create");
+    if (conf.action_type === "agent.wake") await requireRoomyFeature(q, actor, "wake");
+    else if (conf.action_type !== "feature.enable") await requireRoomyFeature(q, actor, "create");
     if (conf.expires_at.getTime() <= Date.now()) throw conflict("confirmation_expired", "La confirmación venció. Pedí una nueva.");
     if (!conf.payload || typeof conf.payload !== "object" || Array.isArray(conf.payload) || confirmationHash(conf.payload) !== conf.payload_hash) {
       throw conflict("confirmation_changed", "Cambió algo de lo que ibas a confirmar. Revisalo de nuevo.");
@@ -979,6 +1031,7 @@ export async function executeConfirmation(runtime: Runtime, actor: Actor, id: st
       case "handoff.propose": outcome = await runHandoff(q, actor, conf.id, conf.payload); break;
       case "event.create": outcome = await runEventCreate(q, actor, conf.payload); break;
       case "agent.wake": outcome = await runWake(q, runtime, actor, conf.id, conf.thread_id, conf.payload, action?.id ?? null); break;
+      case "feature.enable": outcome = await runFeatureEnable(q, actor, conf.payload); break;
       default: throw conflict("confirmation_unsupported", "Esa confirmación no corresponde a una acción que Roomy pueda ejecutar.");
     }
 

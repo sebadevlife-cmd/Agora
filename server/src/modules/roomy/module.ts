@@ -114,7 +114,8 @@ export default defineModule({
         "SELECT action_type FROM roomy_confirmation WHERE id = $1 AND org_id = $2 AND user_id = $3",
         [id, actor.orgId, actor.principal.id]
       );
-      await requireRoomyFeature(db, actor, confirmation?.action_type === "agent.wake" ? "wake" : "create");
+      if (confirmation?.action_type === "agent.wake") await requireRoomyFeature(db, actor, "wake");
+      else if (confirmation?.action_type !== "feature.enable") await requireRoomyFeature(db, actor, "create");
       return { confirmation: await db.tx((q) => decideConfirmation(q, actor, id, "confirm", body.payloadHash)) };
     });
 
