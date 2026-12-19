@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="meet.css">
   <link rel="stylesheet" href="chat-background.css">
   <link rel="stylesheet" href="home.css">
+  <link rel="stylesheet" href="roomy-panel.css">
   <script src="model.js" defer></script>
   <script src="api.js" defer></script>
   <script src="media.js" defer></script>
@@ -27,6 +28,7 @@
   <script src="i18n.js" defer></script>
   <script src="app.js" defer></script>
   <script src="pane-split.js" defer></script>
+  <script src="roomy-panel.js" defer></script>
   <link rel="stylesheet" href="pane-split.css">
   <script>
     try {
@@ -53,7 +55,7 @@
     </aside>
     <button class="scrim" data-act="menu" aria-label="Cerrar navegación"></button>
     <main class="main">
-      <header class="topbar compact-room"><button class="ib menu-toggle" data-act="menu" data-i18n-aria="nav.open" aria-label="Abrir navegación" data-icon="panel-left"></button><h1 id="room-title">Lanzamiento Forma</h1><nav id="room-menu" class="room-menu" aria-label="Herramientas de la sala"></nav><button class="demo" id="mode-pill" data-act="about"><span class="demo-dot"></span>Demo local</button><div class="team-tools"><button class="avatar-stack" data-act="members" id="team-stack" aria-label="Ver participantes"></button><button class="invite" data-act="members"><span data-icon="user-round-plus"></span><span data-i18n="nav.invite">Invitar</span></button></div></header>
+      <header class="topbar compact-room"><button class="ib menu-toggle" data-act="menu" data-i18n-aria="nav.open" aria-label="Abrir navegación" data-icon="panel-left"></button><h1 id="room-title">Lanzamiento Forma</h1><nav id="room-menu" class="room-menu" aria-label="Herramientas de la sala"></nav><button class="demo" id="mode-pill" data-act="about"><span class="demo-dot"></span>Demo local</button><div class="team-tools"><button type="button" id="roomy-toggle" class="roomy-toggle" aria-controls="roomy-panel" aria-expanded="false" hidden><span aria-hidden="true">✦</span><span>Roomy</span></button><button class="avatar-stack" data-act="members" id="team-stack" aria-label="Ver participantes"></button><button class="invite" data-act="members"><span data-icon="user-round-plus"></span><span data-i18n="nav.invite">Invitar</span></button></div></header>
       <section id="office-home" class="office-home" hidden>
         <div class="home-scroll">
           <header class="home-hero">
@@ -249,6 +251,17 @@
         </aside>
       </div>
     </main>
+    <aside id="roomy-panel" class="roomy-panel" aria-label="Roomy" hidden>
+      <header class="roomy-head"><div class="roomy-head-id"><strong id="roomy-name">Roomy</strong><small id="roomy-context">Sin sala abierta</small></div><button type="button" id="roomy-close" class="roomy-close" aria-label="Cerrar Roomy">×</button></header>
+      <div id="roomy-status" class="roomy-status">Cargando…</div>
+      <div id="roomy-confirmations" class="roomy-confirmations" hidden></div>
+      <div id="roomy-messages" class="roomy-messages" role="log" aria-live="polite" aria-label="Conversación con Roomy"></div>
+      <div id="roomy-wakes" class="roomy-wakes" hidden></div>
+      <div id="roomy-error" class="roomy-error" role="alert" hidden></div>
+      <div id="roomy-activity" class="roomy-activity" hidden></div>
+      <form id="roomy-form" class="roomy-compose"><textarea id="roomy-input" rows="2" maxlength="4000" aria-label="Mensaje para Roomy" placeholder="Escribile a Roomy…"></textarea><button type="submit" id="roomy-send" class="roomy-send">Enviar</button></form>
+      <footer id="roomy-quota" class="roomy-quota"></footer>
+    </aside>
     <dialog id="setup" class="ag-dialog">
       <div class="ag-shell">
         <header class="ag-head"><div><h2 data-i18n="setup.title">Puesta en marcha</h2><p data-i18n="setup.lead">Lo mínimo para que la oficina responda con tu empresa y un proveedor de IA.</p></div><button type="button" class="ag-close" data-act="setup-close" aria-label="Cerrar">×</button></header>

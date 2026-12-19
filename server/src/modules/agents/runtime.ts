@@ -23,6 +23,7 @@ import type { ChatMessage } from "../llm/types.ts";
 import { status as whatsappLink } from "../whatsapp/link.ts";
 import type { RulesHints } from "./models/types.ts";
 import { Pseudonymizer } from "./pii.ts";
+import { logGovernance } from "../workflows/star-flows.ts";
 import {
   acceptOfflineReply, asksToProceed, chainCanSeeImages, claimsClose, claimsRegisteredWork, claimsSurveyDone, EVIDENCE_FALLBACK,
   followUpDepth, LANGUAGE_RULE, loadTurnFiles, namesMissingServerConfig, pybotBrief, serverReadRule, serverReadSteer, serverTopic,
@@ -44,6 +45,8 @@ export interface AgentRunInput {
   taskContext?: string;
   /** Tipo de tarea para el ruteo de modelos; si no, se deduce de la plantilla del agente. */
   taskType?: TaskType | null;
+  /** Despertar de Roomy: no arma temporizadores de seguimiento ni cadenas. */
+  disableFollowUps?: boolean;
 }
 
 export interface AgentRunResult {
@@ -513,6 +516,9 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     system += "\n\n## Mesa de trabajo\nManejá la mesa con herramientas: desk.find_tasks para ver tareas, estados y responsables; desk.add_task para crear una tarea y asignarla; desk.update_task para tomarla (owner «yo»), asignarla a otro agente o persona de la sala, o cambiar su estado. Marcá listo sólo con evidence (PR, commit, artefacto o salida de una herramienta); si no la hay, dejala en curso o en revision.";
   }
   if (tools.some(tool => tool.name === "desk.move_task")) system += "\nSi la persona pide mover una tarea existente, buscá los IDs con desk.find_tasks y ejecutá desk.move_task. Confirmá el movimiento sólo con el resultado de la herramienta. Cuando informes el resultado, usá texto normal, sin líneas Proyecto: o Tarea: que vuelvan a registrarla.";
+  if (tools.some(tool => tool.name.startsWith("star."))) {
+    system += "\n\n## Workflows Estrella (A2UI)\nSi la persona pide crear un reel («quiero crear un reel...»), ejecutá star.marketing_reel directo (si falta algún dato opcional, proponé defaults inteligentes para avanzar en vivo). Si pide cerrar o resumir una reunión / acta y reconfigurar proyectos, ejecutá star.meeting_reconfig. Si pide buscar o enriquecer leads/empresas con presupuesto tope, ejecutá star.lead_enrichment. Si pide auditar privacidad o Escudo Pre-LLM, ejecutá star.privacy_audit. No pegues JSON crudo en el texto: la tarjeta A2UI se adjunta automáticamente.";
+  }
   const hints: RulesHints = {
     agentName: agent.name,
     instruction: input.instruction,
@@ -525,6 +531,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const prior = await priorLines(db, input.orgId, room.id, input.sourceMessage?.seq);
   const spoken = userTurnText(input.instruction, prior);
   const calls: AgentRunResult["toolCalls"] = [];
+  const a2uiBlocks: string[] = [];
   let inventoryContext = "";
   let decision: SnapDecision | undefined;
   const snapMode = env.providerEnv.SUBQ_SNAP_MODE;
@@ -587,6 +594,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   let fallbackFrom: string | null = null;
   let pseudonymized = false;
   const usage = { inputTokens: 0, outputTokens: 0 };
+  const onFallback = () => job.progress("Modelo de respaldo");
 
   // AI Factory lee y cambia código: con 4 vueltas se le iban todas en leer.
   const maxTurns = room.slug === "ai-factory" ? Math.max(env.maxTurns, AI_FACTORY_MIN_TURNS) : env.maxTurns;
@@ -599,6 +607,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         activity: activityPhrase({ jobId: job.job.id, phase: "thinking" })
       });
       const result = await complete(runtime, {
+        onFallback,
         orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
         refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
         request: {
@@ -666,6 +675,11 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       if (result.ok && call.name === "artifact.propose_revision" && result.revisionId && (result.data as { changed?: boolean })?.changed) {
         revision = { id: result.revisionId, label: (result.data as { revision?: { label?: string } }).revision?.label ?? null };
       }
+      if (result.ok && result.revisionId && !revision) {
+        revision = { id: result.revisionId, label: "v1.0" };
+      }
+      const a2uiBlock = result.ok ? (result.data as { a2uiBlock?: unknown } | undefined)?.a2uiBlock : undefined;
+      if (typeof a2uiBlock === "string" && a2uiBlock.trim()) a2uiBlocks.push(a2uiBlock);
       history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(result) });
     }
   }
@@ -680,6 +694,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       const retry = await job.memo<ModelStep>("model:close-retry", async () => {
         await job.progress("Cerrando", { model: CLOSE_RETRY_REF, activity: activityPhrase({ jobId: job.job.id, phase: "closing" }) });
         const result = await complete(runtime, {
+          onFallback,
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: CLOSE_RETRY_REF, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
           request: {
@@ -727,6 +742,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           activity: activityPhrase({ jobId: job.job.id, phase: "thinking" })
         });
         const result = await complete(runtime, {
+          onFallback,
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
           request: {
@@ -764,6 +780,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           activity: activityPhrase({ jobId: job.job.id, phase: "server" })
         });
         const result = await complete(runtime, {
+          onFallback,
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
           request: {
@@ -804,6 +821,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       if (response.toolCalls.length) {
         const said = await job.memo<ModelStep>("model:server-read-say", async () => {
           const result = await complete(runtime, {
+            onFallback,
             orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
             refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
             request: {
@@ -834,7 +852,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     || (revision ? `Dejé la versión ${revision.label} en la mesa de trabajo.` : "");
   // La continuación se encola antes de publicar: sólo se anuncia lo que ya quedó armado.
   let followUpQueued = false;
-  if (unfinished && !wake && depth < 1 && !armed && input.instruction.trim()) {
+  if (unfinished && !wake && !input.disableFollowUps && depth < 1 && !armed && input.instruction.trim()) {
     const base = input.instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "");
     await armTimer(db, actor, room.id, agent.id, {
       name: "Seguir el pedido",
@@ -874,7 +892,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     || repeatsRecentMessages(finalText, await recentAgentTexts(db, room.id, humanSeq)));
   // Un solo seguimiento automático por pedido, y ninguno detrás de una respuesta repetida.
   // En un despertar de la mesa no se arma otro timer: el ciclo de la tarea decide si sigue.
-  const again = !unfinished && depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
+  const again = !unfinished && !input.disableFollowUps && depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
   if (!armed && input.instruction.trim() && again) {
     const base = input.instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "");
     const next = serverStall
@@ -894,13 +912,28 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         ? `${finalText}\n\nDejé un seguimiento en un minuto para retomar el pedido y hacer el primer avance.`
         : `${finalText}\n\nDejé un despertar en un minuto para seguir con esto.`;
   }
+  if (pii.size > 0) {
+    await logGovernance(db, {
+      orgId: input.orgId,
+      roomId: room.id,
+      kind: "pre_llm",
+      workflowKey: "chat_turn",
+      actor: actor.principal,
+      actorName: agent.name,
+      summary: `Escudo Pre-LLM opacó ${pii.size} entidad(es) sensibles antes de llamar al modelo.`,
+      maskedKinds: pii.kinds()
+    }).catch(() => {});
+  }
   let messageId: string | null = null;
-  if (input.postReply !== false && finalText.trim() && !repeated) {
+  if (input.postReply !== false && (finalText.trim() || a2uiBlocks.length) && !repeated) {
     const trace = decision ? `\n\n_Snap (${snapMode === "observe" ? "observación" : "lectura"}): ${decision.choice ?? "sin decisión"} · Herramienta: ${calls.filter(call => call.ok).map(call => call.name).join(", ") || "ninguna"} · Respuesta: ${last?.model ?? "local"}_` : "";
+    const extraA2ui = a2uiBlocks.filter((b) => !finalText.includes(b.trim().slice(0, 24))).join("");
+    const combined = `${finalText}${extraA2ui}`.slice(0, 12000 - trace.length) + trace;
     const posted = await job.commitStep("reply", async (txdb) => {
       const { message } = await messages.postMessage(txdb, actor, room.id, {
         idempotencyKey: `job:${job.job.id}:reply`,
-        text: finalText.slice(0, 12000 - trace.length) + trace,
+        replyJobId: job.job.id,
+        text: combined,
         replyTo: input.sourceMessage?.id ?? null,
         artifactRevisionId: revision?.id ?? null
       });

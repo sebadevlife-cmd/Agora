@@ -36,6 +36,7 @@ export const toMessageDto = (row: repo.MessageRow): MessageDto => ({
 
 export interface PostMessageInput {
   idempotencyKey: string;
+  replyJobId?: string;
   text?: string;
   replyTo?: string | null;
   attachments?: unknown[];
@@ -90,7 +91,8 @@ export async function postMessage(db: Db, actor: Actor, roomId: string, input: P
     await linkFilesToMessage(q, drive.fileIds, row.id);
     const message = toMessageDto(row);
     const desk = await syncDeskMessage(q, { orgId: actor.orgId, roomId: room.id, author: actor.principal, text });
-    await emit(q, { orgId: actor.orgId, roomId: room.id, type: MessageEvents.created, payload: { message, ...(desk ? { desk } : {}) }, actor: actor.principal });
+    const reply = actor.principal.type === "agent" && input.replyJobId ? { replyJobId: input.replyJobId } : {};
+    await emit(q, { orgId: actor.orgId, roomId: room.id, type: MessageEvents.created, payload: { message, ...reply, ...(desk ? { desk } : {}) }, actor: actor.principal });
     return { message, created: true };
   });
 }

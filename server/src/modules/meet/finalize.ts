@@ -10,6 +10,7 @@ import * as messages from "../messages/service.ts";
 import { MeetEvents } from "./events.ts";
 import { scribeFor } from "./scribe.ts";
 import { summarizeMeeting, summaryMessage, type MeetingSummary } from "./summary.ts";
+import { buildMeetingReconfig } from "../workflows/star-flows.ts";
 import { assembleTranscript, loadSegments, saveSessionResult, toSessionDto, type SessionRow } from "./transcript.ts";
 
 export const MEET_FINALIZE_JOB = "meet.finalize";
@@ -100,11 +101,30 @@ export async function runFinalize(ctx: JobContext) {
     return { id: created.id, revisionId: created.currentRevisionId, type: "document" };
   });
 
+  let reconfigBlock = "";
+  let reconfigArtifact: { id: string; revisionId: string } | null = null;
+  try {
+    const reconfig = await buildMeetingReconfig({
+      db,
+      actor,
+      roomId: session.room_id,
+      title: `Reunión ${stamp}`,
+      notes: transcript.txt,
+      summary: summary.summary,
+      decisions: summary.decisions,
+      actionItems: summary.actionItems.map(({ task, owner, due }) => ({ task, owner: owner ?? undefined, due: due ?? undefined }))
+    });
+    reconfigBlock = reconfig.a2uiBlock;
+    if (reconfig.revisionId) reconfigArtifact = { id: reconfig.artifactId, revisionId: reconfig.revisionId };
+  } catch {
+    // Si falla el patch automático, se mantiene el acta estándar.
+  }
+
   const message = await ctx.commitStep("message", async (txdb) => {
     const { message: posted } = await messages.postMessage(txdb, actor, session.room_id, {
       idempotencyKey: `meet:${session.id}:summary`,
-      text: summaryMessage(summary),
-      artifactRevisionId: artifact.revisionId,
+      text: `${summaryMessage(summary)}${reconfigBlock}`.slice(0, 12_000),
+      artifactRevisionId: reconfigArtifact?.revisionId ?? artifact.revisionId,
       attachments: files.map((file) => ({ kind: "drive_file", fileId: file.id }))
     });
     return { id: posted.id };

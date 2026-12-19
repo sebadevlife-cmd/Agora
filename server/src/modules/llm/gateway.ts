@@ -66,6 +66,11 @@ export interface CallScope {
   agentId?: string | null;
   jobId?: string | null;
   taskType?: TaskType | null;
+  /** Atribución opcional de Roomy. Cada llamada sigue siendo una sola fila de uso. */
+  roomyOwnerUserId?: string | null;
+  roomyTurnId?: string | null;
+  roomyActionId?: string | null;
+  roomyPurpose?: string | null;
 }
 
 export interface CompleteInput extends CallScope {
@@ -84,6 +89,7 @@ export interface CompleteInput extends CallScope {
   onDelta?: (update: { text: string; delta: string }) => void | Promise<void>;
   /** Respuesta provisional (p. ej. Pybot) si el primer modelo tarda más de 10 s sin emitir tokens. */
   onProvisional?: (update: { text: string; provider: string }) => void | Promise<void>;
+  onFallback?: () => Promise<void>;
   streamThrottleMs?: number;
   routing?: RoutingConfig;
 }
@@ -500,6 +506,7 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
         skipped.push({ ref: candidate.ref, reason: "unavailable" });
         continue;
       }
+      if (lastError && attempts.at(-1)?.ref !== candidate.ref) await input.onFallback?.();
       const usePii = needsPseudonymization(candidate, res.routing, Boolean(input.forcePseudonymization), runtime.env);
       const pii = usePii ? pseudonymizer : null;
       const request: ChatRequest = { ...input.request, model: candidate.model };
@@ -590,7 +597,9 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
 }
 
 const scopeOf = (scope: CallScope) => ({
-  orgId: scope.orgId, roomId: scope.roomId ?? null, agentId: scope.agentId ?? null, jobId: scope.jobId ?? null, taskType: scope.taskType ?? null
+  orgId: scope.orgId, roomId: scope.roomId ?? null, agentId: scope.agentId ?? null, jobId: scope.jobId ?? null, taskType: scope.taskType ?? null,
+  roomyOwnerUserId: scope.roomyOwnerUserId ?? null, roomyTurnId: scope.roomyTurnId ?? null,
+  roomyActionId: scope.roomyActionId ?? null, roomyPurpose: scope.roomyPurpose ?? null
 });
 
 // --- Embeddings --------------------------------------------------------------------

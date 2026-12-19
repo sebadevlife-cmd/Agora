@@ -1,4 +1,4 @@
-import type { Db, Queryable } from "../../lib/db.ts";
+import { isUuid, type Db, type Queryable } from "../../lib/db.ts";
 import { OUTBOX_CHANNEL } from "../../lib/outbox.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
 import type { Actor } from "../../lib/principal.ts";
@@ -110,6 +110,14 @@ async function recordDroppedHandoff(db: Db, input: {
 
 /** Una mención @agente en un mensaje de otro agente lo despierta una sola vez. */
 export async function delegateMention(db: Db, queue: JobQueue, orgId: string, roomId: string, message: MessageDto): Promise<number> {
+  // Un agente despertado por Roomy no encadena otro agente ni vuelve a despertar a Roomy.
+  if (isUuid(message.id)) {
+    const [origin] = await db.query<{ kind: string }>(
+      `SELECT j.kind FROM message m JOIN job j ON m.idempotency_key = 'job:' || j.id::text || ':reply' WHERE m.id = $1`,
+      [message.id]
+    );
+    if (origin?.kind === "roomy.wake") return 0;
+  }
   const agents = await writableAgents(db, orgId, roomId);
   const mentioned = mentionedAgents(message.text, agents).filter((agent) => agent.id !== message.author.id);
   if (!mentioned.length) return 0;
