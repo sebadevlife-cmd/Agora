@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeTool } from "../src/modules/tools/service.ts";
-import { agreesToWork, drainInbox, inferOutcome, isStall, parsePauseDecision, pauseDelta, planNeedsWatch, planUpdates, rescueStalls, splitBuildTasks, watchAgreement, watchPause } from "../src/modules/always-on/service.ts";
+import { agreesToWork, drainInbox, inferOutcome, isStall, parsePauseDecision, pauseDelta, planNeedsWatch, planUpdates, rescueStalls, splitBuildTasks, watchAgreement, watchPause, watchProjects, watchTasks } from "../src/modules/always-on/service.ts";
 import { newId } from "../src/lib/ids.ts";
 import { runtimeOf } from "../src/modules/jobs/runtime.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
@@ -323,5 +323,64 @@ describe("always-on", () => {
     expect(stopped.statusCode).toBe(200);
     const [row] = await t.db.query<{ status: string }>("SELECT status FROM agent_timer WHERE idempotency_key = 'timer-stop-check'");
     expect(row?.status).toBe("cancelled");
+  });
+
+  it("el tope de vigilancia no deja la tarea bloqueada sin aviso", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.producto!;
+    const agentId = t.seed.agents.teo!;
+    const projectId = newId();
+    const taskId = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id, status)
+       VALUES ($1, $2, $3, 'Proyecto trabado', 'agent', $4, 'activo')`,
+      [projectId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, owner_type, owner_id, block_kind, block_reason)
+       VALUES ($1, $2, $3, 'Tarea trabada', 'tarea trabada', 'bloqueado', 'agent', $4, 'stuck', 'Sin salida')`,
+      [taskId, projectId, roomId, agentId]
+    );
+    for (let i = 0; i < 3; i += 1) {
+      await t.db.query(
+        `INSERT INTO agent_inbox (id, org_id, room_id, agent_id, source, summary, detail, idempotency_key, status, created_by_type, created_by_id)
+         VALUES ($1, $2, $3, $4, 'schedule', 'Próximo paso', 'Pedido previo', $5, 'done', 'agent', $4)`,
+        [newId(), t.seed.orgId, roomId, agentId, `prev-next-step-${i}-${taskId}`]
+      );
+    }
+    await watchTasks(runtime, new Date());
+    const alerts = await t.db.query<{ dedupe_key: string }>(
+      "SELECT dedupe_key FROM alert WHERE project_id = $1 AND status = 'open'", [projectId]
+    );
+    expect(alerts.some((row) => row.dedupe_key.startsWith("blocked:"))).toBe(true);
+  });
+
+  it("el tope de control de proyecto avisa a una persona", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.producto!;
+    const agentId = t.seed.agents.teo!;
+    const projectId = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id, status)
+       VALUES ($1, $2, $3, 'Proyecto sin control', 'agent', $4, 'activo')`,
+      [projectId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, owner_type, owner_id)
+       VALUES ($1, $2, $3, 'Tarea sin control', 'tarea sin control', 'pendiente', 'agent', $4)`,
+      [newId(), projectId, roomId, agentId]
+    );
+    for (let i = 0; i < 3; i += 1) {
+      await t.db.query(
+        `INSERT INTO agent_inbox (id, org_id, room_id, agent_id, source, summary, detail, idempotency_key, status, created_by_type, created_by_id)
+         VALUES ($1, $2, $3, $4, 'schedule', 'Control de proyecto', 'Pedido previo', $5, 'done', 'agent', $4)`,
+        [newId(), t.seed.orgId, roomId, agentId, `prev-project-watch-${i}-${projectId}`]
+      );
+    }
+    await watchProjects(runtime, new Date(Date.now() + 3_600_000));
+    const alerts = await t.db.query<{ dedupe_key: string }>(
+      "SELECT dedupe_key FROM alert WHERE project_id = $1 AND status = 'open'", [projectId]
+    );
+    expect(alerts.some((row) => row.dedupe_key === `watch_cap:project:${projectId}`)).toBe(true);
   });
 });

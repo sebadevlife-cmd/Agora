@@ -284,7 +284,7 @@ async function removeByIntent(q: Queryable, roomId: string, removal: "active" | 
   return true;
 }
 
-async function promoteIfEmpty(q: Queryable, roomId: string): Promise<void> {
+export async function promoteIfEmpty(q: Queryable, roomId: string): Promise<void> {
   const [active] = await q.query<{ id: string }>(
     "SELECT id FROM desk_project WHERE room_id = $1 AND status = 'activo' LIMIT 1",
     [roomId]
@@ -665,6 +665,8 @@ export async function completeDeskProject(q: Queryable, actor: Actor, roomId: st
   );
   if (open.length) throw badRequest("status", "El proyecto todavía tiene tareas que no están listas.");
   await q.query("UPDATE desk_project SET status = 'listo' WHERE id = $1 AND room_id = $2", [projectId, room.id]);
+  // Si había otro proyecto en espera, sube a activo para que el trabajo no quede parado.
+  await promoteIfEmpty(q, room.id);
   return publishDesk(q, actor, room.id);
 }
 

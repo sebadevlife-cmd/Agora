@@ -1091,8 +1091,12 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
     if (task.status === "bloqueado") {
       const note = blockNote(task.details, task.title);
       if (!note && owner?.type === "agent") {
-        if (await wakeNextStep(runtime, task, owner as { type: "agent"; id: string }, bucket, now)) touched += 1;
-        continue;
+        // Si el responsable agotó los pedidos de «Próximo paso», la tarea pasa al aviso de una persona.
+        const step = await wakeNextStep(runtime, task, owner as { type: "agent"; id: string }, bucket, now);
+        if (step !== "capped") {
+          if (step === "sent") touched += 1;
+          continue;
+        }
       }
       const group = grouped.get(task.project_id) ?? {
         projectTitle: task.project_title,
@@ -1215,13 +1219,13 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
 }
 
 /** El detalle no dice el bloqueo ni el próximo paso: lo escribe el responsable. */
-async function wakeNextStep(runtime: Runtime, task: WatchTaskRow, owner: { type: "agent"; id: string }, bucket: number, now: Date): Promise<boolean> {
+async function wakeNextStep(runtime: Runtime, task: WatchTaskRow, owner: { type: "agent"; id: string }, bucket: number, now: Date): Promise<"sent" | "duplicate" | "capped"> {
   const [prior] = await runtime.db.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM agent_inbox
       WHERE room_id = $1 AND agent_id = $2 AND summary = 'Próximo paso' AND created_at >= $3::timestamptz - interval '2 hours'`,
     [task.room_id, owner.id, now]
   );
-  if ((prior?.n ?? 0) >= SENTINEL_CAP) return false;
+  if ((prior?.n ?? 0) >= SENTINEL_CAP) return "capped";
   const saved = await enqueueInbox(runtime.db, { orgId: task.org_id, principal: owner }, task.room_id, owner.id, {
     source: "schedule",
     summary: "Próximo paso",
@@ -1232,7 +1236,7 @@ async function wakeNextStep(runtime: Runtime, task: WatchTaskRow, owner: { type:
     ].join("\n").slice(0, 4000),
     idempotencyKey: `next-step:${task.id}:${bucket}`
   });
-  return saved.created;
+  return saved.created ? "sent" : "duplicate";
 }
 
 interface ProjectWatchRow {

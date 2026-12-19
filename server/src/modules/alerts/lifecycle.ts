@@ -2,7 +2,7 @@ import type { Db } from "../../lib/db.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { loadAgentConfigs } from "../agents/config.ts";
 import { enqueueInbox } from "../always-on/service.ts";
-import { type ActiveTask, activeTaskOf, publishDesk } from "../desk/ownership.ts";
+import { type ActiveTask, activeTaskOf, promoteIfEmpty, publishDesk } from "../desk/ownership.ts";
 import { getTool } from "../tools/registry.ts";
 import { blockAndAlert, raiseAlert, remindAlerts, resolveStale } from "./service.ts";
 
@@ -244,7 +244,11 @@ export async function closeFinishedProjects(db: Db): Promise<number> {
     const tasks = await db.query<{ title: string }>("SELECT title FROM desk_task WHERE project_id = $1 ORDER BY sequence, created_at", [project.id]);
     const changed = await db.tx(async (q) => {
       const rows = await q.query("UPDATE desk_project SET status = 'listo' WHERE id = $1 AND status = 'activo' RETURNING id", [project.id]);
-      if (rows.length) await publishDesk(q, actor, project.room_id);
+      if (rows.length) {
+        // El siguiente proyecto en espera sube a activo: el trabajo de la sala no queda parado.
+        await promoteIfEmpty(q, project.room_id);
+        await publishDesk(q, actor, project.room_id);
+      }
       return rows.length > 0;
     });
     if (!changed) continue;

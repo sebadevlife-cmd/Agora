@@ -85,6 +85,46 @@ describe("cierre de proyecto por ruta", () => {
     expect(row[0]!.status).toBe("listo");
   });
 
+  it("al cerrar el proyecto activo sube el siguiente en espera", async () => {
+    const seba = t.actor("seba");
+    await t.db.query(
+      `INSERT INTO room_membership (room_id, principal_type, principal_id, role)
+       VALUES ($1, 'human', $2, 'owner') ON CONFLICT DO NOTHING`,
+      [roomId, seba.principal.id]
+    );
+    await t.db.query("UPDATE desk_project SET status = 'archivado' WHERE room_id = $1 AND status IN ('activo', 'espera')", [roomId]);
+    const client = t.as(await t.login("seba"));
+    const activeId = newId();
+    const waitingId = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id)
+       VALUES ($1, $2, $3, 'Activo ahora', 'human', $4)`,
+      [activeId, orgId, roomId, newId()]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status)
+       VALUES ($1, $2, $3, 'Tarea del activo', 'tarea del activo', 'listo')`,
+      [newId(), activeId, roomId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id, status)
+       VALUES ($1, $2, $3, 'En espera', 'human', $4, 'espera')`,
+      [waitingId, orgId, roomId, newId()]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status)
+       VALUES ($1, $2, $3, 'Tarea en espera', 'tarea en espera', 'pendiente')`,
+      [newId(), waitingId, roomId]
+    );
+    const res = await client.post(`/rooms/${roomId}/desk/projects/${activeId}/complete`);
+    expect(res.statusCode).toBe(200);
+    const rows = await t.db.query<{ id: string; status: string }>(
+      "SELECT id, status FROM desk_project WHERE id = ANY($1::uuid[])", [[activeId, waitingId]]
+    );
+    expect(rows.find((row) => row.id === activeId)?.status).toBe("listo");
+    expect(rows.find((row) => row.id === waitingId)?.status).toBe("activo");
+  });
+
   it("rechaza cerrar un proyecto con tareas abiertas", async () => {
     const seba = t.actor("seba");
     await t.db.query(
