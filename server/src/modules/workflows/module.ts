@@ -5,6 +5,7 @@ import { defineModule } from "../../lib/module.ts";
 import { runtimeOf } from "../jobs/runtime.ts";
 import "./engine.ts";
 import * as service from "./service.ts";
+import { registerStarRoutes } from "./star-flows.ts";
 import "./templates.ts";
 
 const workflowKey = z.string().regex(/^[a-z0-9][a-z0-9_.-]{1,62}$/);
@@ -37,6 +38,7 @@ export default defineModule({
   routes(api, ctx) {
     const runtime = runtimeOf(ctx);
     const { db } = ctx;
+    registerStarRoutes(api, runtime);
     api.get("/workflow-decisions", async request => ({
       decisions: await service.pendingDecisions(db, actorOf(request))
     }));

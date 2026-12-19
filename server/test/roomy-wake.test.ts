@@ -21,6 +21,9 @@ let agentReplyText = "Revisé el pedido y dejé el avance.";
 const putAs = (cookie: string, url: string, payload: unknown) =>
   t.app.inject({ method: "PUT", url: `/api/v1${url}`, payload: payload as object, headers: { cookie } });
 
+let emptyFirst = false;
+let emptyAfterTool = false;
+
 function handler(req: MockRequest, res: ServerResponse) {
   if (req.path.endsWith("/models")) return json(res, 200, { object: "list", data: [{ id: "modelo-barato", owned_by: "mock" }] });
   if (!req.path.endsWith("/chat/completions")) return json(res, 404, { error: "ruta desconocida" });
@@ -30,6 +33,10 @@ function handler(req: MockRequest, res: ServerResponse) {
     return json(res, 200, completion({ role: "assistant", content: agentReplyText }));
   }
   const last = messages.at(-1);
+  if (emptyFirst || (emptyAfterTool && last?.role === "tool")) {
+    emptyFirst = false;
+    return json(res, 200, completion({ role: "assistant", content: "" }));
+  }
   if (last?.role === "tool") {
     const content = typeof last.content === "string" ? last.content : JSON.stringify(last.content);
     return json(res, 200, completion({ role: "assistant", content: "Resultado de Roomy: " + content.slice(0, 12000) }));
@@ -136,6 +143,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  emptyFirst = emptyAfterTool = false;
   pendingCalls = [];
   agentReplyText = "Revisé el pedido y dejé el avance.";
   mock.requests.length = 0;
@@ -143,6 +151,31 @@ beforeEach(async () => {
 });
 
 describe("Roomy etapa 5: despertar agentes con permiso aparte", () => {
+  it("recupera un turno vacío y conserva una sola propuesta aunque falte el cierre", async () => {
+    await enable("seba", { read: true, wake: true });
+    emptyFirst = emptyAfterTool = true;
+    const args = { roomId: formaId, agentId: claraId, reason: "Revisar el cartel" };
+    pendingCalls = [{ name: "agents.wake", args }, { name: "agents.wake", args }];
+    const response = await seba.post("/roomy/me/messages", { text: "¿Podés activar a Clara para que revise el cartel?", roomId: formaId });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().message.body).toContain("Pendiente de tu confirmación");
+    expect(await listConfirmations(seba)).toHaveLength(1);
+    expect(await countJobs()).toBe(0);
+  });
+
+  it("recupera un pedido directo omitido por el modelo sin confundir negaciones ni duplicar tarjetas", async () => {
+    await enable("seba", { read: true, wake: true });
+    const send = (text: string) => seba.post("/roomy/me/messages", { text, roomId: formaId });
+    await send("No despiertes a Clara");
+    await send("Despertá a Clara en otra sala para revisar el cartel");
+    expect(await listConfirmations(seba)).toHaveLength(0);
+    const request = "Desperta a @Clara en Lanzamiento Forma para revisar el cartel";
+    expect((await send(request)).json().message.body).toContain("Pendiente de tu confirmación");
+    await send(request);
+    expect(await listConfirmations(seba)).toHaveLength(1);
+    expect(await countJobs()).toBe(0);
+  });
+
   it("arranca con wake apagado, lo exige separado de create y room_write, y muestra agente, sala, motivo y costo antes de confirmar", async () => {
     await enable("seba", { read: true, create: true, room_write: true });
     const denied = await proposeWakeViaChat();

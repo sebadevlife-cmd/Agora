@@ -203,9 +203,17 @@
       if (JSON.stringify(items) !== JSON.stringify(next)) {
         items = next;
         render();
+        document.dispatchEvent(new Event('agora-approvals-updated'));
       }
     }).catch(() => {}).finally(() => { currentRefresh = undefined; });
     return currentRefresh;
+  }
+  function pending(roomId) {
+    return items.filter(item => item.roomId === roomId && ['decision', 'approval'].includes(item.type));
+  }
+  function reviewPending(id) {
+    const item = items.find(item => key(item) === id);
+    if (item) review(item);
   }
   function init(roomApi, showToast) {
     api = roomApi;
@@ -244,5 +252,5 @@
     banner?.setAttribute('aria-label', tx('approval.banner'));
     render();
   }
-  window.AgoraApprovals = { init, refresh, paint };
+  window.AgoraApprovals = { init, refresh, paint, pending, reviewPending };
 })();

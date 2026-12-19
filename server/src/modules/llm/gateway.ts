@@ -89,6 +89,7 @@ export interface CompleteInput extends CallScope {
   onDelta?: (update: { text: string; delta: string }) => void | Promise<void>;
   /** Respuesta provisional (p. ej. Pybot) si el primer modelo tarda más de 10 s sin emitir tokens. */
   onProvisional?: (update: { text: string; provider: string }) => void | Promise<void>;
+  onFallback?: () => Promise<void>;
   streamThrottleMs?: number;
   routing?: RoutingConfig;
 }
@@ -505,6 +506,7 @@ export async function complete(runtime: Runtime, input: CompleteInput): Promise<
         skipped.push({ ref: candidate.ref, reason: "unavailable" });
         continue;
       }
+      if (lastError && attempts.at(-1)?.ref !== candidate.ref) await input.onFallback?.();
       const usePii = needsPseudonymization(candidate, res.routing, Boolean(input.forcePseudonymization), runtime.env);
       const pii = usePii ? pseudonymizer : null;
       const request: ChatRequest = { ...input.request, model: candidate.model };
