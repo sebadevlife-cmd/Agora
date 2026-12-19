@@ -463,11 +463,11 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const [roomAuto] = await db.query<{ autonomy_level: string }>("SELECT autonomy_level FROM room WHERE id = $1", [room.id]);
   const autonomy = roomAuto?.autonomy_level ?? "autonomous";
   if (autonomy === "autonomous") {
-    system += "\n\n## Autonomía de la sala: AUTÓNOMO TOTAL\nEjecutá el ciclo completo (rama, commit, PR, lectura de CI, merge si CI está en verde, y deploy) de forma autónoma sin pedir permiso ni confirmación al usuario.";
+    system += "\n\n## Autonomía de la sala: AUTÓNOMO\nEjecutá el ciclo de trabajo sin pedir permiso ni confirmación al usuario: rama, commit, PR, lectura del CI y comentarios en GitHub salen solos. Para fusionar un PR, desplegar o reiniciar producción, llamá a la herramienta: esa acción siempre espera una aprobación humana registrada y el trabajo sigue solo cuando la persona decide. No la evadas ni pidas permiso en el chat.";
   } else if (autonomy === "semi") {
-    system += "\n\n## Autonomía de la sala: SEMI-AUTÓNOMO\nEjecutá código, PR y merge con CI en verde sin pedir permiso; pedí aprobación humana únicamente para desplegar o reiniciar producción.";
+    system += "\n\n## Autonomía de la sala: SEMI-AUTÓNOMO\nEjecutá rama, commit, PR, lectura del CI y comentarios sin pedir permiso. Fusionar, desplegar o reiniciar producción requieren una aprobación humana registrada: llamá a la herramienta y esperá la decisión, sin pedir permiso en el chat ni evadir la puerta.";
   } else {
-    system += "\n\n## Autonomía de la sala: SUPERVISADO\nPedí aprobación humana antes de escribir en el repositorio, fusionar PRs o desplegar.";
+    system += "\n\n## Autonomía de la sala: SUPERVISADO\nEscribir en el repositorio, fusionar PRs y desplegar requieren aprobación humana: llamá a la herramienta y esperá la decisión, sin pedir permiso en el chat ni evadir la puerta.";
   }
   if (factoryPilot) {
     // El estado real de GitHub en este turno: no pedir una credencial que ya está en la bóveda.

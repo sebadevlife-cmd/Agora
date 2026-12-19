@@ -256,7 +256,10 @@ export async function resolveStale(db: Db): Promise<number> {
           (a.task_id IS NOT NULL
             AND (t.id IS NULL
               OR (a.kind = 'review' AND t.status <> 'en revision')
-              OR (a.kind IN ('missing_means', 'stuck', 'denied') AND t.status <> 'bloqueado')))
+              OR (a.dedupe_key LIKE 'watch_cap:%' AND t.status = 'listo')
+              OR (a.kind IN ('missing_means', 'stuck', 'denied') AND a.dedupe_key NOT LIKE 'watch_cap:%' AND t.status <> 'bloqueado')))
+          OR (a.kind = 'stuck' AND a.dedupe_key LIKE 'watch_cap:project:%'
+            AND NOT EXISTS (SELECT 1 FROM desk_task t WHERE t.project_id = a.project_id AND t.status <> 'listo'))
           OR (a.kind = 'stuck' AND a.dedupe_key LIKE 'handoff_busy:%'
             AND NOT EXISTS (
               SELECT 1 FROM job j

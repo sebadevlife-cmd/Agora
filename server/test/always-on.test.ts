@@ -247,4 +247,81 @@ describe("always-on", () => {
     expect(parsePauseDecision("no es json").decision).toBe("sleep");
     expect(parsePauseDecision('{"decision":"wake","reason":"falta el ajuste","wakes":[{"name":"Quique","instruction":"Corré la prueba."}]}').wakes[0]?.name).toBe("Quique");
   });
+
+  it("el despertar de la mesa continúa la tarea del agente", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.producto!;
+    const agentId = t.seed.agents.teo!;
+    await t.db.query("UPDATE job SET status = 'cancelled' WHERE room_id = $1 AND agent_id = $2 AND status IN ('queued', 'running', 'waiting')", [roomId, agentId]);
+    await t.db.query("UPDATE agent_inbox SET status = 'done' WHERE room_id = $1 AND agent_id = $2 AND status IN ('pending', 'claimed')", [roomId, agentId]);
+    await t.db.query("UPDATE agent_timer SET status = 'cancelled' WHERE room_id = $1 AND agent_id = $2 AND status = 'armed'", [roomId, agentId]);
+    const projectId = newId();
+    const taskId = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id)
+       VALUES ($1, $2, $3, 'Proyecto del ciclo', 'agent', $4)`,
+      [projectId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, owner_type, owner_id)
+       VALUES ($1, $2, $3, 'Terminar la tarea del ciclo', 'terminar la tarea del ciclo', 'en curso', 'agent', $4)`,
+      [taskId, projectId, roomId, agentId]
+    );
+    const seba = t.as(await t.login("seba"));
+    const sent = await seba.post(`/rooms/${roomId}/agents/${agentId}/inbox`, {
+      summary: "Tu tarea", detail: "Seguí con la tarea.", idempotencyKey: `tu-tarea-${taskId}`
+    });
+    expect(sent.statusCode).toBe(201);
+    let idle = 0;
+    for (let i = 0; i < 3 && idle === 0; i += 1) {
+      await drainInbox(runtime);
+      await runtime.queue.drain();
+      const [task] = await t.db.query<{ idle_turns: number }>("SELECT idle_turns FROM desk_task WHERE id = $1", [taskId]);
+      idle = task?.idle_turns ?? 0;
+    }
+    expect(idle).toBeGreaterThan(0);
+  });
+
+  it("cambiar el modo de la sala ajusta las herramientas sin apagar las puertas duras", async () => {
+    const seba = t.as(await t.login("seba"));
+    const roomId = t.seed.rooms.web!;
+    const tools = ["github.commit_files", "github.merge_pr", "deploy.trigger"];
+    const settings = async () => new Map((await t.db.query<{ tool_id: string; requires_approval: boolean }>(
+      "SELECT tool_id, requires_approval FROM room_tool_setting WHERE room_id = $1 AND tool_id = ANY($2::text[])",
+      [roomId, tools]
+    )).map((row) => [row.tool_id, row.requires_approval]));
+
+    expect((await seba.post(`/rooms/${roomId}/pulse/autonomy`, { level: "supervised" })).statusCode).toBe(200);
+    let rows = await settings();
+    expect(rows.get("github.commit_files")).toBe(true);
+    expect(rows.get("github.merge_pr")).toBe(true);
+    expect(rows.get("deploy.trigger")).toBe(true);
+
+    await seba.post(`/rooms/${roomId}/pulse/autonomy`, { level: "semi" });
+    rows = await settings();
+    expect(rows.get("github.commit_files")).toBe(false);
+    expect(rows.get("github.merge_pr")).toBe(true);
+    expect(rows.get("deploy.trigger")).toBe(true);
+
+    await seba.post(`/rooms/${roomId}/pulse/autonomy`, { level: "autonomous" });
+    rows = await settings();
+    expect(rows.get("github.commit_files")).toBe(false);
+    expect(rows.get("github.merge_pr")).toBe(true);
+    expect(rows.get("deploy.trigger")).toBe(true);
+  });
+
+  it("detener los procesos cancela también los temporizadores armados", async () => {
+    const seba = t.as(await t.login("seba"));
+    const roomId = t.seed.rooms.tecnologia!;
+    const agentId = t.seed.agents.teo!;
+    const timer = await seba.post(`/rooms/${roomId}/agents/${agentId}/timers`, {
+      name: "Control", instruction: "Revisar la tarea.",
+      fireAt: new Date(Date.now() + 3600_000).toISOString(), idempotencyKey: "timer-stop-check"
+    });
+    expect(timer.statusCode).toBe(201);
+    const stopped = await seba.post(`/rooms/${roomId}/pulse/stop`, {});
+    expect(stopped.statusCode).toBe(200);
+    const [row] = await t.db.query<{ status: string }>("SELECT status FROM agent_timer WHERE idempotency_key = 'timer-stop-check'");
+    expect(row?.status).toBe("cancelled");
+  });
 });

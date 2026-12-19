@@ -6,9 +6,9 @@ import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
-import { agentWakes, editDeskTask } from "../desk/ownership.ts";
+import { activeTaskOf, agentWakes, editDeskTask } from "../desk/ownership.ts";
 import { raiseAlert, resolveUnblocked } from "../alerts/service.ts";
-import { sweepAlerts } from "../alerts/lifecycle.ts";
+import { afterTaskTurn, sweepAlerts, TASK_WAKES } from "../alerts/lifecycle.ts";
 import { expireOverdueApprovals } from "../tools/service.ts";
 import { releaseStaleDeployRuns } from "../../packs/ai-factory/deploy-runs.ts";
 import { blockedAlertText, blockNote, type BlockedItem } from "./blocked-alerts.ts";
@@ -1151,7 +1151,19 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
           WHERE room_id = $1 AND agent_id = $2 AND summary = 'Vigilancia de tarea' AND created_at >= $3::timestamptz - interval '2 hours'`,
         [task.room_id, owner.id, now]
       );
-      if ((prior?.n ?? 0) >= SENTINEL_CAP) continue;
+      if ((prior?.n ?? 0) >= SENTINEL_CAP) {
+        // El tope de despertares no deja la tarea muda: avisa a una persona para que la destrabe.
+        await raiseAlert(runtime.db, {
+          orgId: task.org_id, roomId: task.room_id, kind: "stuck",
+          taskId: task.id, projectId: task.project_id, agentId: owner.id,
+          title: `Tarea sin avance: ${task.title}`.slice(0, 220),
+          reason: `«${task.title}» (${task.project_title}) llevaba ${minutes} minutos sin actividad y ya la desperté ${SENTINEL_CAP} veces en 2 horas.`,
+          needed: `${ownerName ?? "El responsable"} no está avanzando. Revisá la tarea: Reintentar para que la retome, reasignala o partila en pasos más chicos.`,
+          dedupeKey: `watch_cap:${task.id}`
+        });
+        touched += 1;
+        continue;
+      }
       const saved = await enqueueInbox(runtime.db, { orgId: task.org_id, principal: owner }, task.room_id, owner.id, {
         source: "schedule",
         summary: "Vigilancia de tarea",
@@ -1278,7 +1290,19 @@ export async function watchProjects(runtime: Runtime, now = new Date()): Promise
           WHERE room_id = $1 AND agent_id = $2 AND summary = 'Control de proyecto' AND created_at >= $3::timestamptz - interval '2 hours'`,
         [project.room_id, project.coordinator_id, now]
       );
-      if ((prior?.n ?? 0) >= SENTINEL_CAP) continue;
+      if ((prior?.n ?? 0) >= SENTINEL_CAP) {
+        // Si el coordinador agotó sus despertares, el proyecto pasa a una persona.
+        await raiseAlert(runtime.db, {
+          orgId: project.org_id, roomId: project.room_id, kind: "stuck", projectId: project.id,
+          agentId: project.coordinator_id,
+          title: `Proyecto sin avance: ${project.title}`.slice(0, 220),
+          reason: `El proyecto «${project.title}» sigue abierto con ${open.length} tarea(s) sin cerrar y su coordinador agotó ${SENTINEL_CAP} controles en 2 horas.\n${list}`.slice(0, 1200),
+          needed: "Revisá qué falta, reasigná lo que no tiene dueño y destrabá lo bloqueado. El aviso se repite hasta que todas las tareas estén listas.",
+          dedupeKey: `watch_cap:project:${project.id}`
+        });
+        touched += 1;
+        continue;
+      }
       const saved = await enqueueInbox(runtime.db, { orgId: project.org_id, principal: { type: "agent", id: project.coordinator_id } }, project.room_id, project.coordinator_id, {
         source: "schedule",
         summary: "Control de proyecto",
@@ -1422,6 +1446,14 @@ registerJobHandler(AGENT_WAKE_JOB, {
     const { job, runtime } = ctx;
     const inboxId = String(job.payload.inboxId ?? "");
     const instruction = String(job.payload.instruction ?? "");
+    // Un despertar de la mesa continúa la tarea apenas termina esta vuelta. Sin esto el ciclo
+    // dependía sólo de los vigilantes y la tarea podía quedarse esperando sin motivo.
+    const [inbox] = isUuid(inboxId)
+      ? await runtime.db.query<{ summary: string }>("SELECT summary FROM agent_inbox WHERE id = $1", [inboxId])
+      : [];
+    const before = inbox && TASK_WAKES.has(inbox.summary) && job.room_id && job.agent_id
+      ? await activeTaskOf(runtime.db, job.room_id, job.agent_id)
+      : null;
     const result = await runAgent(runtime, ctx, {
       orgId: job.org_id,
       roomId: job.room_id!,
@@ -1430,7 +1462,22 @@ registerJobHandler(AGENT_WAKE_JOB, {
       postReply: false,
       taskContext: WAKE_CONTEXT
     });
-    return ctx.commitStep("deliver", async (tx) => deliverWake(tx, job, inboxId, result.text));
+    const delivered = await ctx.commitStep("deliver", async (tx) => deliverWake(tx, job, inboxId, result.text));
+    if (before) {
+      try {
+        await ctx.memo("desk-continue", async () => afterTaskTurn(runtime.db, {
+          orgId: job.org_id,
+          roomId: job.room_id!,
+          agentId: job.agent_id!,
+          jobId: job.id,
+          before,
+          calls: result.toolCalls
+        }));
+      } catch (error) {
+        runtime.log.warn?.({ err: error, jobId: job.id }, "No se pudo continuar la tarea después del despertar");
+      }
+    }
+    return delivered;
   },
   async onFailed(runtime, job) {
     const inboxId = String(job.payload.inboxId ?? "");
@@ -1528,7 +1575,7 @@ export async function stopRoomJobs(db: Db, actor: Actor, roomId: string) {
     const { room, role } = await requireRoomAccess(q, actor, roomId);
     editor(actor, role);
     const jobs = await q.query("UPDATE job SET status = 'cancelled' WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting') RETURNING id", [room.id]);
-    await q.query("UPDATE agent_timer SET status = 'cancelled' WHERE room_id = $1 AND status = 'pending'", [room.id]);
+    await q.query("UPDATE agent_timer SET status = 'cancelled' WHERE room_id = $1 AND status = 'armed'", [room.id]);
     await q.query("UPDATE agent_inbox SET status = 'cancelled' WHERE room_id = $1 AND status = 'pending'", [room.id]);
     await publishPulse(q, actor.orgId, room.id);
     return { stopped: jobs.length, pulse: await roomPulse(q, room.id) };
@@ -1540,12 +1587,28 @@ export async function setRoomAutonomy(db: Db, actor: Actor, roomId: string, leve
     const { room, role } = await requireRoomAccess(q, actor, roomId);
     editor(actor, role);
     await q.query("UPDATE room SET autonomy_level = $2 WHERE id = $1", [room.id, level]);
-    const ghWrite = ["github.create_branch", "github.commit_files", "github.open_pr", "github.merge_pr"];
-    const opsDeploy = ["deploy.trigger", "ops.restart_agora"];
-    const ghApproval = level === "supervised";
-    const opsApproval = level !== "autonomous";
-    await q.query("UPDATE room_tool_setting SET requires_approval = $3, updated_at = now() WHERE room_id = $1 AND tool_id = ANY($2::text[])", [room.id, ghWrite, ghApproval]);
-    await q.query("UPDATE room_tool_setting SET requires_approval = $3, updated_at = now() WHERE room_id = $1 AND tool_id = ANY($2::text[])", [room.id, opsDeploy, opsApproval]);
+    // El modo reparte qué escrituras del repositorio corren solas. Fusionar, desplegar o reiniciar
+    // producción son puertas duras: siempre necesitan una aprobación humana registrada, así que
+    // su aprobación queda encendida en todos los modos (si se apagara, la tool se negaría con
+    // approval_required y no habría forma de aprobar el paso).
+    const ghWrite = ["github.create_branch", "github.commit_files", "github.open_pr"];
+    const ghGate = ["github.merge_pr"];
+    const opsGate = ["deploy.trigger", "ops.deploy", "ops.restart_agora"];
+    const settings: Array<[string[], boolean]> = [
+      [ghWrite, level === "supervised"],
+      [ghGate, true],
+      [opsGate, true]
+    ];
+    for (const [toolIds, requiresApproval] of settings) {
+      for (const toolId of toolIds) {
+        await q.query(
+          `INSERT INTO room_tool_setting (room_id, tool_id, enabled, requires_approval, config, updated_by_type, updated_by_id)
+           VALUES ($1, $2, NULL, $3, '{}'::jsonb, 'human', $4)
+           ON CONFLICT (room_id, tool_id) DO UPDATE SET requires_approval = EXCLUDED.requires_approval, updated_at = now()`,
+          [room.id, toolId, requiresApproval, actor.principal.id]
+        );
+      }
+    }
     await publishPulse(q, actor.orgId, room.id);
     return roomPulse(q, room.id);
   });
