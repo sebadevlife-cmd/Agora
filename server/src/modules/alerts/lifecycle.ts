@@ -192,6 +192,8 @@ export async function afterTaskTurn(db: Db, input: {
         dedupeKey: `review:${before.id}`
       });
     }
+    // Si con esta tarea quedó todo Listo, cerramos el proyecto ya y subimos el siguiente en espera.
+    if (after.status === "listo") await closeFinishedProjects(db);
     const next = await activeTaskOf(db, input.roomId, input.agentId);
     if (!next) return "done";
     await proceed(next, "Terminaste la tarea anterior. Tu próxima tarea es «{title}»: arrancala ya, paso a paso, actuando directo sin pedir confirmación al usuario, hasta dejarla lista o bloqueada.");
