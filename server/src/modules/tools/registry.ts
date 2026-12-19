@@ -44,8 +44,12 @@ export interface ToolDefinition<I = unknown> {
   defaultEnabled?: boolean;
   /** Por defecto: true para external/publish. */
   defaultRequiresApproval?: boolean;
-  /** Secretos que puede leer: lista fija o "room-config" (config.allowedSecrets de la sala). */
-  secrets?: readonly string[] | "room-config";
+  /**
+   * Secretos que puede leer: lista fija, "room-config" (config.allowedSecrets de la sala)
+   * o "registry" (nombres que la propia tool resuelve de un registro del servidor, nunca
+   * del input del modelo).
+   */
+  secrets?: readonly string[] | "room-config" | "registry";
   handler(input: I, ctx: ToolContext): Promise<ToolOutput>;
 }
 

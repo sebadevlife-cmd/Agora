@@ -392,9 +392,10 @@ export async function executeTool(runtime: Runtime, input: ExecuteToolInput): Pr
   }
 
   const revealed: string[] = [];
-  const allowedSecrets = tool.secrets === "room-config"
+  // null = la tool resuelve el nombre desde su registro (secrets: "registry").
+  const allowedSecrets: readonly string[] | null = tool.secrets === "room-config"
     ? (Array.isArray(setting.config.allowedSecrets) ? (setting.config.allowedSecrets as string[]) : [])
-    : (tool.secrets ?? []);
+    : tool.secrets === "registry" ? null : (tool.secrets ?? []);
 
   const run = async (ctxDb: Db): Promise<ToolResult> => {
     try {
@@ -409,7 +410,11 @@ export async function executeTool(runtime: Runtime, input: ExecuteToolInput): Pr
         agentConfig: input.agentConfig ?? null,
         env: runtime.env,
         secret: async (name) => {
-          if (!allowedSecrets.includes(name)) throw forbidden(`La herramienta no tiene acceso al secreto «${name}».`);
+          if (allowedSecrets === null) {
+            if (!/^[a-z0-9][a-z0-9_.-]{0,62}$/.test(name)) throw forbidden("La herramienta pidió un secreto con un nombre inválido.");
+          } else if (!allowedSecrets.includes(name)) {
+            throw forbidden(`La herramienta no tiene acceso al secreto «${name}».`);
+          }
           const value = await vaultOf(runtime).reveal(ctxDb, actor.orgId, name);
           revealed.push(value);
           return value;

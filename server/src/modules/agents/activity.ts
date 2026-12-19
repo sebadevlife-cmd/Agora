@@ -87,6 +87,19 @@ const TOOLS: Record<string, Repertoire> = {
   "ops.server_command": {
     plain: [P("Ejecutando una tarea de mantenimiento, con cuidado"), P("Haciendo lugar en el servidor, sin apuro"), P("Aplicando el cambio en el servidor")]
   },
+  "ssh.read": {
+    plain: [
+      D((detail) => `Consultando ${detail} por SSH, sin tocar nada`, "Consultando el servidor por SSH, sin tocar nada"),
+      P("Mirando cómo respira el servidor"),
+      P("Revisando el estado del servidor")
+    ]
+  },
+  "ssh.host_list": {
+    plain: [P("Revisando los servidores registrados"), P("Mirando qué servidores hay dados de alta")]
+  },
+  "ssh.host_register": {
+    plain: [P("Registrando el servidor, con cuidado"), P("Anotando los datos del servidor")]
+  },
   "ops.deploy": {
     plain: [P("Desplegando con red de seguridad"), P("Preparando el servidor para la versión nueva"), P("Revisando respaldo y health antes de seguir")]
   },

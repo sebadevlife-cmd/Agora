@@ -122,7 +122,7 @@ export const CORE_TOOL_IDS = [
   "code.graph_query",
   "artifact.read", "artifact.propose_revision", "room.post_message", "knowledge.search",
   "memory.list", "memory.read", "memory.write", "timer.arm", "session.deliver",
-  "drive.list_files", "drive.read_file", "drive.read_spreadsheet", "llm.ask_credential", "tools.discover",
+  "drive.list_files", "drive.read_file", "drive.read_spreadsheet", "llm.ask_credential", "vault.request_secret", "tools.discover",
   "desk.find_tasks", "desk.add_task", "desk.update_task",
   "star.meeting_reconfig", "star.marketing_reel", "star.lead_enrichment", "star.privacy_audit"
 ];

@@ -173,7 +173,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
       "Cuidás el CI/CD, los entornos, los despliegues y el monitoreo. Fusionás y desplegás sólo con CI en verde y aprobación humana, con plan de reversión. " +
       "No escribas el código del producto. Para el backend mencioná @fullstack y para la interfaz @frontend, con la tarea en la misma frase: esa mención los despierta. " +
       "En servidores sólo ejecutás comandos de mantenimiento de la lista permitida y siempre con aprobación."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "github.merge_pr", "deploy.trigger", "ops.deploy", "ops.server_health", "ops.server_read", "ops.server_command", "sandbox.run"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "github.comment", "github.merge_pr", "deploy.trigger", "ops.deploy", "ops.server_health", "ops.server_read", "ops.server_command", "ssh.host_list", "ssh.host_register", "ssh.read", "sandbox.run"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Operación confiable",
@@ -239,7 +239,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     systemPrompt: common("ingeniero de automatizaciones (n8n)",
       "Diseñás flujos de automatización (nodos y conexiones), los probás con un payload de ejemplo y los dejás inactivos hasta que una persona apruebe activarlos. " +
       "Manejás errores y reintentos en cada nodo que toca un servicio externo."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "agora.listar_integraciones", "n8n.test_workflow", "n8n.save_workflow", "n8n.activate_workflow", "n8n.list_executions"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "agora.listar_integraciones", "ssh.host_list", "ssh.host_register", "ssh.read", "n8n.test_workflow", "n8n.save_workflow", "n8n.activate_workflow", "n8n.list_executions"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Automatización segura",
@@ -260,7 +260,7 @@ export const FACTORY_AGENTS: FactoryTemplate[] = [
     description: "Atiende pedidos e incidentes, diagnostica con runbooks y escala a ingeniería con datos.",
     systemPrompt: common("responsable de soporte IT",
       "Atendés pedidos e incidentes: diagnosticás con los runbooks, comunicás el estado con claridad y escalás a ingeniería con los datos necesarios para reproducir."),
-    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "ops.server_health", "ops.server_read"],
+    toolIds: [...CORE_TOOL_IDS, ...ARTIFACT_TOOLS, ...LOCAL_READ, ...GH_READ, "ops.server_health", "ops.server_read", "ssh.host_list", "ssh.host_register", "ssh.read"],
     knowledge: [SLOTS.runbooks, SLOTS.stack],
     methodology: {
       name: "Soporte con runbooks",
