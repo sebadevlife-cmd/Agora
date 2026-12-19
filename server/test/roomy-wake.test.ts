@@ -439,11 +439,12 @@ describe("Roomy etapa 5: despertar agentes con permiso aparte", () => {
     const html = await import("node:fs").then((fs) => fs.readFileSync(new URL("../../dist/workspace.html", import.meta.url), "utf8"));
     const script = await import("node:fs").then((fs) => fs.readFileSync(new URL("../../dist/roomy-panel.js", import.meta.url), "utf8"));
     const css = await import("node:fs").then((fs) => fs.readFileSync(new URL("../../dist/roomy-panel.css", import.meta.url), "utf8"));
-    expect(html).toContain('id="roomy-wakes"');
+    expect(html).toMatch(/<details id="roomy-wakes" class="roomy-wakes" hidden>/);
+    expect(html).toContain('<summary>Actividad de agentes');
     expect(script).toContain('/roomy/me/wakes');
     expect(script).toContain('agent.wake');
     expect(script).toContain('Costo estimado');
-    expect(script).toContain('Despertares');
+    expect(script).toContain('Costo real');
     expect(css).toContain('.roomy-wakes');
     expect(css).toContain('.roomy-confirm-details');
   });

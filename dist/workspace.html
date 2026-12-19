@@ -256,11 +256,20 @@
       <div id="roomy-status" class="roomy-status">Cargando…</div>
       <div id="roomy-confirmations" class="roomy-confirmations" hidden></div>
       <div id="roomy-messages" class="roomy-messages" role="log" aria-live="polite" aria-label="Conversación con Roomy"></div>
-      <div id="roomy-wakes" class="roomy-wakes" hidden></div>
       <div id="roomy-error" class="roomy-error" role="alert" hidden></div>
-      <div id="roomy-activity" class="roomy-activity" hidden></div>
-      <form id="roomy-form" class="roomy-compose"><textarea id="roomy-input" rows="2" maxlength="4000" aria-label="Mensaje para Roomy" placeholder="Escribile a Roomy…"></textarea><button type="submit" id="roomy-send" class="roomy-send">Enviar</button></form>
-      <footer id="roomy-quota" class="roomy-quota"></footer>
+      <div id="roomy-activity" class="roomy-activity" role="status" hidden></div>
+      <div id="roomy-recovery" class="roomy-recovery" hidden><span id="roomy-recovery-text"></span><button type="button" id="roomy-recover" aria-describedby="roomy-recovery-text">Recuperar borrador</button></div>
+      <form id="roomy-form" class="roomy-compose"><textarea id="roomy-input" rows="2" maxlength="4000" aria-label="Mensaje para Roomy" placeholder="Escribile a Roomy…"></textarea><button type="submit" id="roomy-send" class="roomy-send" disabled>Enviar</button></form>
+      <footer class="roomy-footer">
+        <div id="roomy-quota" class="roomy-quota"></div>
+        <details id="roomy-wakes" class="roomy-wakes" hidden>
+          <summary>Actividad de agentes <span id="roomy-wakes-status" class="roomy-wakes-status" hidden></span></summary>
+          <div class="roomy-wakes-body">
+            <p class="roomy-wakes-help">Acá podés ver a qué agentes les pidió trabajo Roomy, en qué sala, cómo avanzó y cuánto costó. Si un pedido necesita tu confirmación, arriba aparece una tarjeta.</p>
+            <div id="roomy-wakes-list" class="roomy-wakes-list"></div>
+          </div>
+        </details>
+      </footer>
     </aside>
     <dialog id="setup" class="ag-dialog">
       <div class="ag-shell">

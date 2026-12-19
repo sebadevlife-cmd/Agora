@@ -15,6 +15,10 @@
   let errorText = "";
   let open = false;
   let contextTimer = 0;
+  let wakeTimer = 0;
+  let wakeRefreshId = 0;
+  let draftVersion = 0;
+  const recoverableDrafts = [];
 
   function node(tag, className, text) {
     const item = document.createElement(tag);
@@ -59,6 +63,10 @@
     panel.hidden = !open;
     document.body.classList.toggle("roomy-open", open);
     toggle.setAttribute("aria-expanded", String(open));
+    if (!open) {
+      window.clearTimeout(wakeTimer);
+      wakeTimer = 0;
+    }
     try { localStorage.setItem("agora.roomy.open", open ? "1" : "0"); } catch {}
     if (open) {
       paint();
@@ -69,6 +77,7 @@
   }
 
   async function refresh() {
+    const wakeRequestId = ++wakeRefreshId;
     const [meRes, threadRes, usageRes, confirmRes, wakesRes] = await Promise.all([
       api.get("/roomy/me"),
       api.get("/roomy/me/thread?limit=50"),
@@ -80,7 +89,7 @@
     messages = Array.isArray(threadRes.messages) ? threadRes.messages : [];
     usage = usageRes.usage || null;
     confirmations = Array.isArray(confirmRes.confirmations) ? confirmRes.confirmations : [];
-    wakes = Array.isArray(wakesRes.wakes) ? wakesRes.wakes : [];
+    if (wakeRequestId === wakeRefreshId) wakes = Array.isArray(wakesRes.wakes) ? wakesRes.wakes : [];
   }
 
   function statusText() {
@@ -176,14 +185,58 @@
     }
   }
 
+  function activeWake(wake) {
+    return wake.status === "queued" || wake.status === "running";
+  }
+
+  async function refreshWakes() {
+    if (!open || busy || !canRead()) return;
+    const requestId = ++wakeRefreshId;
+    try {
+      const result = await api.get("/roomy/me/wakes");
+      if (requestId !== wakeRefreshId) return;
+      wakes = Array.isArray(result.wakes) ? result.wakes : [];
+      drawWakes();
+    } catch {
+      // Conservar lo que ya se mostró. Un fallo del historial no afecta al chat.
+    } finally {
+      scheduleWakeRefresh();
+    }
+  }
+
+  function scheduleWakeRefresh() {
+    if (wakeTimer) window.clearTimeout(wakeTimer);
+    wakeTimer = open && !busy && canRead() && wakes.some(activeWake)
+      ? window.setTimeout(() => {
+        wakeTimer = 0;
+        void refreshWakes();
+      }, 10000)
+      : 0;
+  }
+
   function drawWakes() {
-    const host = $("roomy-wakes");
-    if (!host) return;
-    host.replaceChildren();
-    const recent = wakes.slice(0, 6);
-    host.hidden = recent.length === 0;
-    if (!recent.length) return;
-    host.append(node("div", "roomy-wakes-title", "Despertares"));
+    const details = $("roomy-wakes");
+    const list = $("roomy-wakes-list");
+    const status = $("roomy-wakes-status");
+    details.hidden = !canRead() || (!canWake() && !wakes.length);
+    const active = wakes.filter(activeWake).length;
+    const pending = wakes.filter(wake => wake.status === "pending_confirmation").length;
+    const recent = [...wakes.filter(activeWake), ...wakes.filter(wake => !activeWake(wake))].slice(0, 6);
+    const failed = recent.filter(wake => wake.status === "failed").length;
+    const labels = [
+      pending && (pending + " por confirmar"),
+      active && (active + " en curso"),
+      failed && (failed + (failed === 1 ? " con error" : " con errores"))
+    ].filter(Boolean);
+    const summary = labels.join(" · ");
+    if (status.textContent !== summary) status.textContent = summary;
+    status.hidden = !summary;
+    status.classList.toggle("has-error", failed > 0);
+    list.replaceChildren();
+    if (!recent.length) {
+      list.append(node("p", "roomy-wakes-help", "Todavía no hay pedidos a otros agentes."));
+      return;
+    }
     for (const wake of recent) {
       const row = node("div", "roomy-wake");
       row.dataset.status = wake.status || "";
@@ -192,13 +245,11 @@
       top.append(node("span", "roomy-wake-status", wakeStatus(wake.status)));
       row.append(top);
       if (wake.reason) row.append(node("p", "roomy-wake-reason", wake.reason));
-      const cost = wake.status === "succeeded" || wake.status === "failed"
-        ? "Costo " + money(wake.actualCostUsd)
-        : "Costo estimado " + money(wake.estimatedCostUsd);
-      const meta = [cost];
-      if (wake.errorCode) meta.push(wake.errorCode);
+      const settled = ["succeeded", "failed", "cancelled"].includes(wake.status);
+      const cost = settled ? "Costo real " + money(wake.actualCostUsd) : "Costo estimado " + money(wake.estimatedCostUsd);
+      const meta = [when(wake.createdAt), cost, wake.errorCode].filter(Boolean);
       row.append(node("small", "roomy-wake-meta", meta.join(" · ")));
-      host.append(row);
+      list.append(row);
     }
   }
 
@@ -241,6 +292,7 @@
             const input = $("roomy-input");
             if (!input) return;
             input.value = text;
+            draftChanged();
             input.focus();
           });
           chips.append(button);
@@ -282,44 +334,98 @@
     const activity = $("roomy-activity");
     activity.textContent = busy ? "Pensando…" : "";
     activity.hidden = !busy;
-    const ready = canRead() && !busy;
     const input = $("roomy-input");
-    const send = $("roomy-send");
     input.disabled = !canRead();
-    send.disabled = !ready;
+    drawComposer();
     input.placeholder = canRead()
       ? "Escribile a " + name + "…"
       : "Roomy no está habilitado para tu cuenta";
     drawConfirmations();
     drawMessages();
     drawWakes();
+    scheduleWakeRefresh();
     drawUsage();
     paintContext();
     const board = $("roomy-messages");
     if (open && board) board.scrollTop = board.scrollHeight;
   }
 
+  function drawComposer() {
+    const input = $("roomy-input");
+    $("roomy-send").disabled = !canRead() || busy || !input.value.trim();
+    const recovery = $("roomy-recovery");
+    recovery.hidden = !canRead() || recoverableDrafts.length === 0;
+    const draft = recoverableDrafts[0];
+    const hint = draft?.uncertain
+      ? "No pude confirmar el envío. Revisá el hilo antes de volver a enviarlo."
+      : "Guardé el borrador anterior.";
+    $("roomy-recovery-text").textContent = input.value ? hint + " Dejá vacío el recuadro para recuperarlo." : hint;
+    $("roomy-recover").disabled = Boolean(input.value) || busy;
+  }
+
+  function draftChanged() {
+    draftVersion += 1;
+    drawComposer();
+  }
+
+  function threadMessages(result) {
+    return Array.isArray(result?.messages) ? result.messages : null;
+  }
+
+  function mergePostedMessages(result) {
+    const known = new Set(messages.map(message => message.id));
+    messages = [...messages, ...[result?.userMessage, result?.message].filter(message => message?.id && !known.has(message.id))].slice(-50);
+  }
+
   async function submit() {
     if (busy || !canRead()) return;
     const input = $("roomy-input");
-    const text = input.value.trim();
+    const draft = { value: input.value, start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection };
+    const text = draft.value.trim();
     if (!text) return;
+    const roomId = currentRoom()?.id || null;
+    const known = new Set(messages.map(message => message.id));
+    const version = ++draftVersion;
     busy = true;
     errorText = "";
+    input.value = "";
+    if (open) input.focus();
     paint();
-    const room = currentRoom();
+
+    let result;
     try {
-      await api.post("/roomy/me/messages", { text, roomId: room?.id || null }, { timeoutMs: 90000 });
-      input.value = "";
-      await refresh();
+      result = await api.post("/roomy/me/messages", { text, roomId }, { timeoutMs: 90000 });
     } catch (error) {
-      try { await refresh(); } catch {}
-      errorText = error?.message || "Roomy no pudo responder. Probá de nuevo en un momento.";
-    } finally {
+      // El servidor registra el mensaje antes de esperar al modelo. Consultar el hilo
+      // antes de restaurar: una respuesta fallida no significa que el envío falló.
+      const current = await api.get("/roomy/me/thread?limit=50", { timeoutMs: 10000 }).then(threadMessages, () => null);
+      if (current) messages = current;
+      const posted = current?.find(message => message.role === "user" && !known.has(message.id)
+        && message.body === text && (message.contextRoomId ?? null) === roomId);
+      const responded = posted && current.some(message => message.role === "assistant" && message.turnId === posted.turnId);
+      if (posted) {
+        if (!responded) errorText = "Tu mensaje quedó en el hilo, pero Roomy no pudo completar la respuesta.";
+      } else {
+        const rejected = (error?.status >= 400 && error.status < 500)
+          || (current !== null && error?.code?.startsWith("roomy_"));
+        if (rejected && draftVersion === version && !input.value) {
+          input.value = draft.value;
+          input.setSelectionRange(draft.start, draft.end, draft.direction);
+        } else {
+          recoverableDrafts.push({ ...draft, uncertain: !rejected });
+        }
+        errorText = rejected ? (error?.message || "No se pudo enviar el mensaje.") : "No pude confirmar si el mensaje llegó.";
+      }
       busy = false;
       paint();
-      if (canRead()) input.focus();
+      return;
     }
+
+    // El POST ya terminó: aplicar su respuesta aunque fallen las lecturas auxiliares.
+    mergePostedMessages(result);
+    try { await refresh(); } catch {}
+    busy = false;
+    paint();
   }
 
   function bind() {
@@ -329,11 +435,25 @@
       event.preventDefault();
       submit();
     });
-    $("roomy-input").addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey) {
+    const input = $("roomy-input");
+    input.addEventListener("input", draftChanged);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         submit();
       }
+    });
+    $("roomy-recover").addEventListener("click", () => {
+      if (busy || input.value || !canRead()) return;
+      const draft = recoverableDrafts.shift();
+      if (!draft) return;
+      input.value = draft.value;
+      input.setSelectionRange(draft.start, draft.end, draft.direction);
+      draftChanged();
+      input.focus();
+    });
+    $("roomy-wakes").addEventListener("toggle", (event) => {
+      if (event.currentTarget.open) void refreshWakes();
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && open && !document.querySelector("dialog[open]")) setOpen(false);
