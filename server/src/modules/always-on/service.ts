@@ -7,7 +7,7 @@ import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
 import { activeTaskOf, agentWakes, editDeskTask } from "../desk/ownership.ts";
-import { raiseAlert, resolveUnblocked } from "../alerts/service.ts";
+import { blockAndAlert, raiseAlert, resolveUnblocked } from "../alerts/service.ts";
 import { afterTaskTurn, sweepAlerts, TASK_WAKES } from "../alerts/lifecycle.ts";
 import { expireOverdueApprovals } from "../tools/service.ts";
 import { releaseStaleDeployRuns } from "../../packs/ai-factory/deploy-runs.ts";
@@ -1483,12 +1483,33 @@ registerJobHandler(AGENT_WAKE_JOB, {
     }
     return delivered;
   },
-  async onFailed(runtime, job) {
+  async onFailed(runtime, job, error) {
     const inboxId = String(job.payload.inboxId ?? "");
     if (!isUuid(inboxId)) return;
     await runtime.db.query("UPDATE agent_inbox SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'claimed'", [inboxId]);
+    await failTaskWake(runtime, job, error);
   }
 });
+
+/** Un despertar de tarea que falla de forma definitiva frena la tarea con un aviso para una persona. */
+export async function failTaskWake(runtime: Runtime, job: Pick<JobRow, "org_id" | "room_id" | "agent_id" | "payload">, error: { code: string; message: string }): Promise<boolean> {
+  const inboxId = String(job.payload.inboxId ?? "");
+  if (!isUuid(inboxId) || !job.room_id || !job.agent_id) return false;
+  const [inbox] = await runtime.db.query<{ summary: string }>("SELECT summary FROM agent_inbox WHERE id = $1", [inboxId]);
+  if (!inbox || !TASK_WAKES.has(inbox.summary)) return false;
+  const task = await activeTaskOf(runtime.db, job.room_id, job.agent_id);
+  if (!task || task.status === "bloqueado") return false;
+  await blockAndAlert(runtime.db, {
+    orgId: job.org_id,
+    roomId: job.room_id,
+    agentId: job.agent_id,
+    task,
+    kind: "stuck",
+    reason: `La sesión del agente falló: ${error.message}`.slice(0, 300),
+    needed: "Revisá la credencial o el error y usá Reintentar en la tarea."
+  });
+  return true;
+}
 
 async function deliverWake(tx: Db, job: JobRow, inboxId: string, text: string) {
   const actor: Actor = { orgId: job.org_id, principal: { type: "agent", id: job.agent_id! } };

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeTool } from "../src/modules/tools/service.ts";
-import { agreesToWork, drainInbox, inferOutcome, isStall, parsePauseDecision, pauseDelta, planNeedsWatch, planUpdates, rescueStalls, splitBuildTasks, watchAgreement, watchPause, watchProjects, watchTasks } from "../src/modules/always-on/service.ts";
+import { agreesToWork, drainInbox, failTaskWake, inferOutcome, isStall, parsePauseDecision, pauseDelta, planNeedsWatch, planUpdates, rescueStalls, splitBuildTasks, watchAgreement, watchPause, watchProjects, watchTasks } from "../src/modules/always-on/service.ts";
 import { afterTaskTurn } from "../src/modules/alerts/lifecycle.ts";
 import { newId } from "../src/lib/ids.ts";
 import { runtimeOf } from "../src/modules/jobs/runtime.ts";
@@ -428,5 +428,43 @@ describe("always-on", () => {
       "SELECT summary, detail FROM agent_inbox WHERE room_id = $1 AND agent_id = $2 AND status = 'pending'", [roomId, agentId]
     );
     expect(inboxes.some((row) => row.summary === "Seguir tarea" && row.detail.includes("Tarea siguiente"))).toBe(true);
+  });
+
+  it("si el despertar de la tarea falla de forma definitiva, avisa a una persona", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.producto!;
+    const agentId = t.seed.agents.teo!;
+    await t.db.query("UPDATE desk_project SET status = 'archivado' WHERE room_id = $1 AND status IN ('activo', 'espera')", [roomId]);
+    const projectId = newId();
+    const taskId = newId();
+    const inboxId = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id, status)
+       VALUES ($1, $2, $3, 'Proyecto que falla', 'agent', $4, 'activo')`,
+      [projectId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, owner_type, owner_id)
+       VALUES ($1, $2, $3, 'Tarea que falla', 'tarea que falla', 'en curso', 'agent', $4)`,
+      [taskId, projectId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO agent_inbox (id, org_id, room_id, agent_id, source, summary, detail, idempotency_key, status, created_by_type, created_by_id)
+       VALUES ($1, $2, $3, $4, 'schedule', 'Tu tarea', 'Hacé la tarea', $5, 'claimed', 'agent', $4)`,
+      [inboxId, t.seed.orgId, roomId, agentId, `fail-wake-${taskId}`]
+    );
+    const burned = await failTaskWake(runtime, {
+      org_id: t.seed.orgId, room_id: roomId, agent_id: agentId, payload: { inboxId }
+    } as never, { code: "provider_error", message: "Sin credencial del modelo" });
+    expect(burned).toBe(true);
+    const [task] = await t.db.query<{ status: string; block_reason: string | null }>(
+      "SELECT status, block_reason FROM desk_task WHERE id = $1", [taskId]
+    );
+    expect(task?.status).toBe("bloqueado");
+    expect(task?.block_reason).toContain("Sin credencial del modelo");
+    const alerts = await t.db.query<{ dedupe_key: string }>(
+      "SELECT dedupe_key FROM alert WHERE task_id = $1 AND status = 'open'", [taskId]
+    );
+    expect(alerts.length).toBeGreaterThan(0);
   });
 });
