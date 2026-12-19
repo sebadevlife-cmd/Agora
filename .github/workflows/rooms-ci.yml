@@ -1,0 +1,70 @@
+name: Rooms CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rooms-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Typecheck and server tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --include=dev --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test -- --maxWorkers=2 --hookTimeout=180000
+
+  postgres-migrations:
+    name: Fresh install and legacy ledger on Postgres 17
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: rooms_ci
+          POSTGRES_PASSWORD: rooms_ci_only
+          POSTGRES_DB: rooms_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U rooms_ci -d rooms_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --include=dev --ignore-scripts --no-audit --no-fund
+      - name: Run migrations against the isolated service
+        env:
+          TEST_DATABASE_URL: postgresql://rooms_ci:rooms_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/rooms_ci
+        run: npm test -- test/a2ui-governance-migration.test.ts --maxWorkers=1 --hookTimeout=180000
