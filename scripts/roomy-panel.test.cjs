@@ -1,0 +1,219 @@
+
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { createServer } = require("node:net");
+const { resolve } = require("node:path");
+const { after, before, test } = require("node:test");
+const { chromium } = require("playwright");
+
+let browser, server, origin;
+
+before(async () => {
+  const available = createServer();
+  await new Promise((ok, fail) => {
+    available.once("error", fail);
+    available.listen(0, "127.0.0.1", ok);
+  });
+  const { port } = available.address();
+  await new Promise(ok => available.close(ok));
+  origin = "http://127.0.0.1:" + port;
+  server = spawn(process.execPath, ["servir.mjs"], {
+    cwd: resolve(__dirname, ".."), env: { ...process.env, PORT: String(port) }, stdio: ["ignore", "pipe", "inherit"]
+  });
+  await new Promise((ok, fail) => {
+    server.stdout.once("data", ok);
+    server.once("error", fail);
+    server.once("exit", code => fail(new Error("No arrancó servir.mjs (" + code + ")")));
+  });
+  browser = await chromium.launch({
+    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+    args: ["--no-sandbox"]
+  });
+});
+
+after(async () => {
+  try { await browser?.close(); } finally { server?.kill(); }
+});
+
+async function fixture(t, options = {}) {
+  const page = await browser.newPage({ viewport: options.viewport ?? { width: 1440, height: 900 } });
+  page.setDefaultTimeout(5000);
+  t.after(() => page.close());
+  const state = { thread: [], wakes: options.wakes || [], posts: [], wakeReads: 0 };
+  const room = { id: "room-test", kind: "project", name: "Sala de prueba" };
+  const user = { id: "owner", name: "Persona de prueba" };
+  const ok = (route, json) => route.fulfill({ json });
+  const fail = (route, status, code, message) => route.fulfill({ status, json: { error: { code, message } } });
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return ok(route, { user, organization: { id: "org" } });
+    if (path === "/spaces/current") return ok(route, { space: { name: "Prueba" } });
+    if (path === "/spaces/current/directory") return ok(route, { people: [] });
+    if (path === "/rooms") return ok(route, { rooms: [room] });
+    if (path === "/rooms/" + room.id + "/snapshot") return ok(route, { snapshot: { room, cursor: "0" } });
+    if (path === "/rooms/" + room.id + "/events") {
+      return route.fulfill({ contentType: "text/event-stream", body: ": prueba\n\n" });
+    }
+    if (path === "/roomy/me") return ok(route, { orgEnabled: true, profile: { enabled: true }, features: { read: true, wake: true }, settings: { name: "Roomy" } });
+    if (path === "/roomy/me/thread") return ok(route, { messages: state.thread });
+    if (path === "/roomy/me/usage") {
+      if (state.breakRefresh) return fail(route, 503, "http_503", "No se pudo consultar la cuota.");
+      return ok(route, { usage: { lastHourReplies: 0, todayCostUsd: 0, limits: { hourlyReplyLimit: 80, dailyCostLimitUsd: 3 } } });
+    }
+    if (path === "/roomy/me/confirmations") return ok(route, { confirmations: [] });
+    if (path === "/roomy/me/wakes") {
+      state.wakeReads += 1;
+      return ok(route, { wakes: state.wakes });
+    }
+    if (path === "/roomy/me/messages") {
+      const body = route.request().postDataJSON();
+      state.posts.push(body);
+      const n = state.posts.length;
+      const userMessage = { id: "user-" + n, role: "user", body: body.text, contextRoomId: body.roomId, turnId: "turn-" + n };
+      const message = { id: "assistant-" + n, role: "assistant", body: "Respuesta de prueba", turnId: userMessage.turnId };
+      return options.onPost
+        ? options.onPost({ route, state, userMessage, message, ok, fail })
+        : ok(route, { userMessage, message });
+    }
+    return ok(route, {});
+  });
+  await page.goto(origin + "/workspace.html");
+  await page.locator("#home-room-list .home-room").click();
+  await page.locator("#roomy-toggle").click();
+  const panel = page.locator("#roomy-panel");
+  await panel.waitFor();
+  const input = page.locator("#roomy-input");
+  await page.waitForFunction(() => document.activeElement?.id === "roomy-input");
+  return { page, state, input, send: page.locator("#roomy-send"), error: page.locator("#roomy-error"), files: page.locator("#roomy-messages") };
+}
+
+function gate() {
+  let release;
+  const waiting = new Promise(ok => { release = ok; });
+  return { waiting, release };
+}
+
+test("clears the composer before the reply, suppresses 2nd send and preserves a newer draft if refresh fails", async t => {
+  const g = gate();
+  const { page, state, input, send, files } = await fixture(t, {
+    onPost: async ({ route, state, userMessage, message, ok }) => {
+      await g.waiting;
+      state.thread.push(userMessage, message);
+      state.breakRefresh = true;
+      return ok(route, { userMessage, message });
+    }
+  });
+  try {
+    await input.fill(" Primer mensaje ");
+    await send.click();
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await page.locator("#roomy-activity").textContent(), "Pensando…");
+    await input.fill("Borrador nuevo");
+    assert.equal(await send.isDisabled(), true);
+    await input.press("Enter");
+    assert.equal(await input.inputValue(), "Borrador nuevo");
+  } finally { g.release(); }
+  await files.getByText("Respuesta de prueba", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "Borrador nuevo");
+  assert.deepEqual(state.posts, [{ text: "Primer mensaje", roomId: "room-test" }]);
+  assert.equal(await page.locator("#roomy-recovery").isHidden(), true);
+});
+
+test("restores the original spacing and newlines when the server rejects an untouched draft", async t => {
+  const { page, state, input, error } = await fixture(t, {
+    onPost: ({ route, fail }) => fail(route, 429, "roomy_hourly_limit", "Esperá antes de enviar.")
+  });
+  const raw = "  una línea\nsegunda línea.  ";
+  await input.fill(raw);
+  await input.press("Enter");
+  await error.filter({ hasText: "Esperá antes de enviar." }).waitFor();
+  assert.equal(await input.inputValue(), raw);
+  assert.equal(await page.locator("#roomy-recovery").isHidden(), true);
+  assert.equal(state.posts.length, 1);
+});
+
+test("retains a failed draft separately without replacing a newer one", async t => {
+  const g = gate();
+  const { page, input, send, error } = await fixture(t, {
+    onPost: async ({ route, fail }) => {
+      await g.waiting;
+      return fail(route, 429, "roomy_hourly_limit", "Esperá antes de enviar.");
+    }
+  });
+  const raw = "  borrador anterior\n  ";
+  try {
+    await input.fill(raw);
+    await send.click();
+    await input.fill("El nuevo no se toca.");
+  } finally { g.release(); }
+  await error.filter({ hasText: "Esperá antes de enviar." }).waitFor();
+  assert.equal(await input.inputValue(), "El nuevo no se toca.");
+  const recover = page.getByRole("button", { name: "Recuperar borrador" });
+  assert.equal(await recover.isDisabled(), true);
+  await input.clear();
+  await recover.click();
+  assert.equal(await input.inputValue(), raw);
+});
+
+test("does not restore a message saved before a model failure", async t => {
+  const { page, input, send, error, files } = await fixture(t, {
+    onPost: ({ route, state, userMessage, fail }) => {
+      state.thread.push(userMessage);
+      return fail(route, 503, "roomy_model_unavailable", "No pude consultar el modelo.");
+    }
+  });
+  await input.fill("Ya quedó en el hilo");
+  await send.click();
+  await error.filter({ hasText: /Tu mensaje quedó en el hilo/ }).waitFor();
+  await files.getByText("Ya quedó en el hilo", { exact: true }).waitFor();
+  assert.equal(await input.inputValue(), "");
+  assert.equal(await page.locator("#roomy-recovery").isHidden(), true);
+});
+
+test("preserves an ambiguous send for explicit recovery and never resends automatically", async t => {
+  const { page, state, input, send } = await fixture(t, {
+    onPost: ({ route }) => route.abort()
+  });
+  await input.fill(" No sabemos si llegó. ");
+  await send.click();
+  await page.getByText(/Revisá el hilo antes de volver a enviarlo/).waitFor();
+  assert.equal(await input.inputValue(), "");
+  await page.getByRole("button", { name: "Recuperar borrador" }).click();
+  assert.equal(await input.inputValue(), " No sabemos si llegó. ");
+  assert.equal(state.posts.length, 1);
+});
+
+test("leaves activity and actual cost collapsed on mobile, and refreshes without losing disclosure focus", async t => {
+  const done = { status: "succeeded", agentName: "Clara", roomName: "Marketing", reason: "Revisar el cartel", actualCostUsd: 0.02 };
+  const { page, state } = await fixture(t, { viewport: { width: 390, height: 844 }, wakes: [done] });
+  const details = page.locator("#roomy-wakes");
+  const summary = details.locator("summary");
+  const badge = page.locator("#roomy-wakes-status");
+  assert.equal(await details.evaluate(el => el.open), false);
+  assert.equal(await badge.isHidden(), true);
+  assert.equal(await details.getByText("Clara · Marketing", { exact: true }).isHidden(), true);
+  state.wakes = [
+    { ...done, agentName: "Julia", status: "running" },
+    { ...done, agentName: "Teo", status: "failed", errorCode: "job_failed" },
+    done
+  ];
+  await summary.focus();
+  await summary.press("Enter");
+  await details.getByText(/1 en curso · 1 con error/).waitFor();
+  await details.getByText("Clara · Marketing", { exact: true }).waitFor();
+  await details.getByText("Costo real US$ 0.02", { exact: true }).waitFor();
+  assert.equal(await summary.evaluate(el => el === document.activeElement), true);
+  assert.equal(state.wakeReads, 2);
+  await summary.press("Enter");
+  assert.equal(await details.evaluate(el => el.open), false);
+  assert.equal(await badge.isVisible(), true);
+});
+
+test("does not send Enter while a keyboard composition is active", async t => {
+  const { input, state } = await fixture(t);
+  await input.fill("Composición");
+  await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  assert.equal(await input.inputValue(), "Composición");
+  assert.equal(state.posts.length, 0);
+});
+
