@@ -474,3 +474,14 @@ button.sf-row:hover{border-color:var(--blue-border);background:var(--panel)}
 .sf-sa-secret { background: #f3f4f6; padding: 10px; border-radius: 8px; font-family: monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
 .sf-sa-err { color: #b91c1c; font-size: 12px; margin: 0; }
 .sf-sa-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Roomy and the sidebar can leave less space than the viewport suggests. */
+@media (min-width: 761px) {
+  .compact-room .room-menu { flex: 1 1 auto; container-type: inline-size; }
+  .compact-room #room-title { flex: 0 1 auto; max-width: 15%; }
+  @container (max-width: 920px) {
+    .room-menu .rm-list { display:none }
+    .room-menu .rm-toggle { display:inline-flex }
+    .room-menu .rm-pop { left:0; right:auto; max-height:70vh; overflow:auto }
+  }
+}
