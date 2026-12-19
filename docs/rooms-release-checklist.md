@@ -1,0 +1,6 @@
+# Rooms: verificación antes de desplegar
+
+1. Crear el PR desde main actualizado. Exigir verde en “Typecheck and server tests (Linux)” y “Fresh install and legacy ledger on Postgres 17”. El workflow no hace deploy ni necesita credenciales de producción. Hacer obligatorios esos checks en GitHub una vez que haya una corrida verde y con autorización de quien administra el repositorio.
+2. En un entorno aislado, aplicar las migraciones a Postgres vacío y a una base de ensayo con la tabla de auditoría existente. La migración 1640 adopta esa tabla sin borrar, reescribir ni reemplazar registros; antes del primer despliegue, confirmar que la definición existente coincide con la del PR. No editar checksums ni migraciones ya aplicadas.
+3. En una sala de pruebas, con sesión normal, abrir Roomy y pedir una respuesta de texto sin acciones externas. Confirmar que responde en la sala correcta. No usar una sala de trabajo ni permisos excepcionales para esta prueba.
+4. Antes de ejecutar un despliegue aprobado, verificar un respaldo recuperable de Postgres y sesiones, el commit previsto, un checkout limpio y `./deploy.sh --check` con cero fallas. Después de desplegar, confirmar el SHA, salud, migraciones y servicio activo; revisar alertas de arranque. Un rollback de código no revierte automáticamente las migraciones.
