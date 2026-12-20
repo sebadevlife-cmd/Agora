@@ -13,6 +13,7 @@ import {
   draftMessage,
   listCreations,
   proposeCreateTask,
+  proposeEnableFeature,
   proposeFollowup,
   proposeHandoff,
   proposePublishDocument,
@@ -34,6 +35,7 @@ import {
 } from "./read.ts";
 import {
   appendMessage,
+  ensureProfile,
   finishRoomyAction,
   getMe,
   listMemory,
@@ -308,6 +310,18 @@ const TOOL_SPECS: ToolSpec[] = [
       required: ["roomId", "agentId", "reason"],
       additionalProperties: false
     }
+  },
+  {
+    name: "features.enable",
+    description: "Propone prender una función de Roomy para la persona dueña (read, create, room_write o wake). Sólo funciona si la organización ya tiene esa función prendida. Devuelve una confirmación pendiente; al aprobarla, Roomy prende la función. No prende nada sin confirmación.",
+    parameters: {
+      type: "object",
+      properties: {
+        feature: { type: "string", enum: ["read", "create", "room_write", "wake"], description: "Función a prender." }
+      },
+      required: ["feature"],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -394,6 +408,9 @@ const toolSchemas = {
     roomId: z.string().uuid(),
     agentId: z.string().uuid(),
     reason: z.string().trim().min(1).max(1000)
+  }).strict(),
+  "features.enable": z.object({
+    feature: z.enum(["read", "create", "room_write", "wake"])
   }).strict()
 } as const;
 
@@ -432,6 +449,7 @@ async function runTool(runtime: Runtime, actor: Actor, ctx: ToolAuditContext, na
       case "followups.create": data = await proposeFollowup(runtime, actor, ctx, parsed.data as { kind: "task" | "event"; roomId: string; title: string; details?: string; ownerId?: string | null; startsAt?: string; endsAt?: string | null; location?: string }); break;
       case "handoffs.propose": data = await proposeHandoff(runtime, actor, ctx, parsed.data as { toRoomId: string; fromRoomId?: string | null; summary: string }); break;
       case "agents.wake": data = await proposeWake(runtime, actor, ctx, parsed.data as { roomId: string; agentId: string; reason: string }); break;
+      case "features.enable": data = await proposeEnableFeature(runtime, actor, ctx, parsed.data as { feature: "read" | "create" | "room_write" | "wake" }); break;
     }
     return { trust: "data_only", source: tool, data };
   } catch (error) {
@@ -491,6 +509,8 @@ function systemPrompt(input: {
   ownerName: string;
   memories: string[];
   currentRoom: { id: string; name: string } | null;
+  features: Record<string, boolean>;
+  orgEnabled: boolean;
 }): string {
   const memory = input.memories.length
     ? input.memories.map((item, index) => `${index + 1}. ${item.replace(/\s+/g, " ").slice(0, 800)}`).join("\n")
@@ -513,6 +533,20 @@ Reglas que se cumplen siempre:
 - Para un handoff o un seguimiento, comprobá primero la sala y sus miembros; si la persona no es miembro de la sala destino, decí que no podés y no propongas el handoff. Nunca asignes seguimientos a agentes.
 - Interpretá la intención en cualquier idioma, con o sin tildes, menciones o identificadores. Si te piden que un agente se ponga a trabajar, se active o intervenga ahora, es un pedido de despertar. Una pregunta informativa, una negación, una cita o un pedido de redactar un mensaje no lo son. Verificá el agente con rooms.agents en la sala indicada o la actual. Si hay ambigüedad, preguntá antes de proponer. Para despertar a un agente usá agents.wake con la sala, el agente y un motivo concreto. La propuesta muestra agente, sala, motivo y costo estimado, y siempre pide confirmación previa de ${input.ownerName}. No encadenes despertares: un agente despertado no puede despertar a Roomy ni a otro agente, y Roomy no puede despertarse a sí mismo. Si wake está apagado, decí que no está habilitado.
 - No tenés permitido borrar, encadenar despertares, despertar a Roomy, desplegar, usar la bóveda ni administrar la organización. Despertar agentes requiere wake y confirmación explícita. Si Roomy está apagado para la organización o para la persona, no hay turnos ni despertares nuevos.
+
+Estado de tus funciones para ${input.ownerName}:
+- Roomy ${input.orgEnabled ? "está habilitado" : "está APAGADO"} en la organización.
+- read: ${input.features.read ? "habilitado" : "apagado"}
+- create: ${input.features.create ? "habilitado" : "apagado"}
+- room_write: ${input.features.room_write ? "habilitado" : "apagado"}
+- wake: ${input.features.wake ? "habilitado" : "apagado"}
+
+Onboarding y permisos:
+- Si Roomy está apagado para la organización o para la persona, decilo en la primera respuesta y explicá que un administrador lo puede prender.
+- Si una función está apagada, explicá qué permite hacer y proponé prenderla. Si está apagada a nivel organización, decí que sólo un administrador puede prenderla. Si está apagada a nivel persona y la organización la tiene prendida, usá la herramienta features.enable para dejar una tarjeta de decisión en el chat; al aprobarla, Roomy la prende. No la prendas sin esa confirmación.
+- La primera vez que la persona use Roomy (o si todo está apagado), hacé un onboarding corto: explicá que sos su asistente personal en Rooms, qué podés leer, crear y publicar con confirmación, y wake para despertar agentes. Listá qué está habilitado y qué apagado, y preguntá qué quiere prender. Para cada función apagada a nivel persona que la organización tenga prendida, ofrecé la tarjeta de decisión con features.enable.
+- Cuando la persona pida algo que requiera una función apagada, no inventes que podés; explicá la función, por qué está apagada y cómo prenderla. Si se puede prender a nivel persona, ofrecé la tarjeta de decisión.
+- No prendas funciones por tu cuenta; usá features.enable, que crea una tarjeta de decisión que el dueño debe aprobar.
 
 ${ROOMS_HELP}
 
@@ -538,7 +572,10 @@ export async function sendRoomyMessage(runtime: Runtime, actor: Actor, input: Ro
   const key = `${actor.orgId}:${actor.principal.id}`;
   return withOwnerLock(key, async () => {
     const { db } = runtime;
-    await requireRoomyFeature(db, actor, "read");
+    const profile = await ensureProfile(db, actor.orgId, actor.principal.id);
+    const [cfg] = await db.query<{ enabled: boolean }>("SELECT enabled FROM roomy_config WHERE org_id = $1", [actor.orgId]);
+    if (!cfg?.enabled) throw new AppError(403, "roomy_disabled", "Roomy no está habilitado en esta organización. Pedile al administrador que lo prenda.");
+    if (!profile.enabled) throw new AppError(403, "roomy_disabled", "Roomy no está habilitado para esta persona. Pedile al administrador que lo prenda.");
     const text = input.text.trim();
     if (text.length < 1 || text.length > 4000) throw badRequest("invalid_roomy_message", "El mensaje tiene que tener entre 1 y 4000 caracteres.");
 
@@ -592,7 +629,8 @@ export async function sendRoomyMessage(runtime: Runtime, actor: Actor, input: Ro
       const messages: ChatMessage[] = [
         { role: "system", content: systemPrompt({
           name: me.settings.name, tone: me.settings.tone, locale: me.settings.locale,
-          ownerName: owner?.name ?? "la persona dueña", memories, currentRoom
+          ownerName: owner?.name ?? "la persona dueña", memories, currentRoom,
+          features: me.features, orgEnabled: me.orgEnabled
         }) + "\nNo deduzcas confirmaciones del historial. Despertares pendientes al inicio del turno: " + JSON.stringify(pendingWakes) },
         ...history.messages
           .filter((message): message is typeof message & { role: "user" | "assistant" } => message.role === "user" || message.role === "assistant")

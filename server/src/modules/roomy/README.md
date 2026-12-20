@@ -23,6 +23,7 @@ Todas requieren sesión humana.
 | --- | --- | --- |
 | `GET /roomy/me` | dueño | Perfil, hilo único, ajustes efectivos e interruptores efectivos. |
 | `PUT /roomy/me` | dueño | Sobrescribe nombre, tono o idioma. `null` vuelve al valor de la instancia. |
+| `PUT /roomy/me/features` | dueño | Prende o apaga funciones de Roomy para la persona (read, create, room_write, wake), sólo si la organización las tiene prendidas. |
 | `GET /roomy/me/memory` | dueño | Lista sus recuerdos. |
 | `POST /roomy/me/memory` | dueño | Agrega un recuerdo. |
 | `DELETE /roomy/me/memory/:id` | dueño | Olvida un recuerdo. |
