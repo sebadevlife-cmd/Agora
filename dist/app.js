@@ -419,7 +419,7 @@
     $("composer-region").hidden=tab==="files";
     $("tab-chat").classList.toggle("active",tab==="chat");$("tab-files").classList.toggle("active",tab==="files");
     $("tab-work").classList.toggle("active",tab==="work");$("app").classList.toggle("mobile-work-open",tab==="work");
-    for(const [id,name] of [["tab-chat","chat"],["tab-files","files"],["tab-work","work"]])$(id).setAttribute("aria-pressed",String(name===tab));
+    for(const [id,name] of [["tab-chat","chat"],["tab-files","files"],["tab-work","work"]])$(id).setAttribute("aria-pressed",String(name===tab));renderSuggestions();
     if(live&&!r.loaded){
       board.innerHTML=r.openError
         ? `<div class="empty-area"><h3>No pudimos abrir la sala</h3><p>${esc(r.openError)}</p><button type="button" class="muted-btn" data-act="retry-room">Reintentar</button></div>`
@@ -1027,7 +1027,7 @@
     }else{
       $("messages").scrollTop=current().messages.some(m=>m.replyTo)?$("messages").scrollHeight:0;
     }
-    $("work-body").scrollTop=0;
+    $("work-body").scrollTop=0;if(live)loadSuggestions(id);
   }
   function onLiveChange(id,event) {
     const type=event?.type||"";
@@ -1102,7 +1102,7 @@
     paintPulse();
     if(id!==roomId){renderNav();return;}
     const board=$("messages"),nearBottom=board.scrollHeight-board.scrollTop-board.clientHeight<120;
-    renderHeader();renderChat(nearBottom&&(type==="message.created"||type==="message.sent"||type==="snapshot"||type.startsWith("agent.job_")));renderWork();
+    renderHeader();renderChat(nearBottom&&(type==="message.created"||type==="message.sent"||type==="snapshot"||type.startsWith("agent.job_")));renderWork();if(type==="snapshot"||type==="desk.updated"||type==="message.sent"||type==="message.created"||type.startsWith("alert.")||type.startsWith("workflow.")||type.startsWith("tool.approval_"))scheduleSuggestions(id,type==="snapshot"?0:700);
     if (speakAloud && type === "message.created" && id === roomId) {
       const message = event?.data?.payload?.message;
       if (message?.author?.type === "agent" && message.text) speakText(message.text);
@@ -1391,6 +1391,39 @@
       case "piece":showPiece(r.versions.find(v=>v.id===id));break;
       case "restore":Promise.resolve(M.restore(state,roomId,id)).then(v=>{render();toast(v?"Versión restaurada como "+v.label:"Esta versión ya está activa");}).catch(error=>{render();toast(error.message);});break;
       case "send":send();break;
+      case "room-suggestion": {
+        const kind = button.dataset.kind || "message";
+        if (kind === "workflow" || kind === "approval") {
+          const workflowKey = button.dataset.workflow || "";
+          const runId = button.dataset.run || "";
+          if (!workflowKey) break;
+          const openPanel = () => window.AgoraSurface?.open("workflows", button, runId ? { workflowId: workflowKey, runId } : { workflowId: workflowKey });
+          if (kind === "approval" || button.dataset.needsInputs === "1") {
+            if (!window.AgoraSurface) { toast("Abrí Workflows para revisar esta ejecución."); break; }
+            openPanel(); break;
+          }
+          button.disabled = true;
+          Api.api.post(`/rooms/${roomId}/workflows/${encodeURIComponent(workflowKey)}/runs`, { inputs: {}, idempotencyKey: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())) })
+            .then((res) => {
+              toast("Workflow iniciado.");
+              scheduleSuggestions(roomId, 400);
+              if (res?.run?.id && window.AgoraSurface) window.AgoraSurface.open("workflows", button, { workflowId: workflowKey, runId: res.run.id });
+            })
+            .catch((error) => {
+              if (error?.code === "missing_inputs" && window.AgoraSurface) { window.AgoraSurface.open("workflows", button, { workflowId: workflowKey }); return; }
+              toast(error?.message || "No se pudo iniciar el workflow.");
+            })
+            .finally(() => { if (button.isConnected) button.disabled = false; });
+          break;
+        }
+        const text = button.dataset.text || "";
+        if (!text) break;
+        const input = $("input");
+        input.value = text;
+        fitComposer();
+        send();
+        break;
+      }
       case "attach":$("file-input").click();break;
       case "credential": M.post(state, roomId, "⟦credencial⟧"); renderChat(true); break;
       case "credential-browse": {
@@ -1453,6 +1486,40 @@ case "a2ui-btn":{const ep=button.dataset.endpoint||"";const local=button.dataset
       }
     }
   });
+  let suggestionsSignature = "";
+  let suggestionsTimer = null;
+  function renderSuggestions() {
+    const box = $("suggestions");
+    if (!box) return;
+    const r = current();
+    const list = live && r ? (r.suggestions || []) : [];
+    const visible = tab === "chat" && list.length > 0;
+    const signature = (r?.id || "") + "|" + tab + "|" + JSON.stringify(list);
+    if (signature === suggestionsSignature) { box.hidden = !visible; return; }
+    suggestionsSignature = signature;
+    box.hidden = !visible;
+    if (!visible) { box.innerHTML = ""; return; }
+    box.innerHTML = list.map((s) => {
+      const action = s.kind === "workflow" || s.kind === "approval";
+      const hint = s.kind === "workflow" ? "Iniciar este workflow" : s.kind === "approval" ? "Revisar la aprobación pendiente" : "Enviar esta instrucción al director de la sala";
+      return `<button type="button" class="suggestion-chip${action ? " is-action" : ""}" data-act="room-suggestion" data-kind="${esc(s.kind || "message")}" data-text="${esc(s.text || "")}" data-workflow="${esc(s.workflowKey || "")}" data-run="${esc(s.runId || "")}" data-needs-inputs="${s.requiresInputs ? "1" : "0"}" title="${esc(hint)}">${esc(s.label)}</button>`;
+    }).join("");
+  }
+  async function loadSuggestions(id = roomId) {
+    if (!live) return;
+    const r = M.getRoom(state, id);
+    if (!r || !r.loaded) return;
+    try {
+      const data = await Api.api.get(`/rooms/${id}/suggestions`);
+      r.suggestions = Array.isArray(data?.suggestions) ? data.suggestions : [];
+      if (id === roomId) renderSuggestions();
+    } catch { /* sin sugerencias si el servidor no responde */ }
+  }
+  function scheduleSuggestions(id = roomId, delay = 700) {
+    if (!live || !id) return;
+    clearTimeout(suggestionsTimer);
+    suggestionsTimer = setTimeout(() => { loadSuggestions(id); }, delay);
+  }
   function fitComposer() {
     const input = $("input");
     // El tirador nativo guarda la altura manual en el estilo en línea.

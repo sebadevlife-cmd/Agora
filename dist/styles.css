@@ -107,3 +107,10 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer;bo
 }
 /* El menú de la sala no debe cubrir el botón de Roomy al abrir la barra lateral. */
 .compact-room .room-menu .rm-list { min-width:0; overflow-x:auto; scrollbar-width:thin }
+
+.suggestions{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px}
+.suggestion-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;border:1px solid var(--line);background:var(--white);color:var(--secondary);border-radius:999px;padding:5px 11px;font-size:12px;line-height:1.3;text-align:left;cursor:pointer}
+.suggestion-chip:hover{border-color:var(--blue-border);background:var(--blue-wash);color:var(--blue-ink)}
+.suggestion-chip.is-action{border-style:dashed}
+.suggestion-chip:disabled{opacity:.6;cursor:default}
+.ui-suggestions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
