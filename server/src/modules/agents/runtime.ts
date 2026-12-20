@@ -22,6 +22,7 @@ import { loadRouting, rotateChain, selectChain, taskTypeFor, type TaskType } fro
 import type { ChatMessage } from "../llm/types.ts";
 import { status as whatsappLink } from "../whatsapp/link.ts";
 import type { RulesHints } from "./models/types.ts";
+import { overLimit, TurnBudget } from "./director.ts";
 import { Pseudonymizer } from "./pii.ts";
 import { logGovernance } from "../workflows/star-flows.ts";
 import {
@@ -50,6 +51,8 @@ export interface AgentRunInput {
 }
 
 export interface AgentRunResult {
+  flowCapped?: boolean;
+  approvalPending?: boolean;
   text: string;
   messageId: string | null;
   revisionId: string | null;
@@ -438,9 +441,16 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   }
 
   await job.progress("Leyendo el contexto de la sala", { activity: activityPhrase({ jobId: job.job.id, phase: "context" }) });
-  const sections = await buildContext({
+  const directorId = job.job.payload.directorId as string | undefined;
+  const delegated = directorId && directorId !== agent.id;
+  const checkCost = async () => {
+    if (directorId && await overLimit(db, input.orgId, room.id, agent.id)) throw new TurnBudget();
+  };
+  const fullContext = await buildContext({
     db, actor, room, role, agent, config, instruction: input.instruction, sourceMessage: input.sourceMessage ?? null
   });
+  const sections = delegated ? fullContext.filter(s => ["room", "artifact", "knowledge", "soul"].includes(s.key))
+    .map(s => ({ ...s, content: s.content.slice(0, 2500) })) : fullContext;
   const artifactData = sections.find((section) => section.key === "artifact")?.data as RulesHints["artifact"] | undefined;
   const pilot = env.providerEnv.SUBQ_ENABLED === "true";
   const factoryPilot = pilot && room.slug === "ai-factory" && resolved.templateKey?.startsWith("aifactory.");
@@ -458,14 +468,16 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const simulatedTools = usable
     .filter(({ tool, setting }) => tool.id.startsWith("github.") && setting.config.mode !== "live")
     .map(({ tool }) => tool.id);
+  const parallel = Number(job.job.payload.workerCount) > 1;
   const tools = usable
+    .filter(({ tool }) => !parallel || tool.risk === "read")
     .filter(({ tool, setting }) => !pilot || tool.id !== "ops.server_read" ||
       (setting.config.mode === "live" && setting.config.identity === "agora-read"))
     .filter(({ tool, setting }) => !pilot || !FACTORY_GITHUB_READ.has(tool.id) ||
       (setting.config.mode === "live" && Array.isArray(setting.config.allowedRepos) && setting.config.allowedRepos.length > 0))
     .filter(({ tool }) => input.allowArtifactEdit !== false || !["artifact.propose_revision", "aifactory.save_artifact", "desk.move_task", "desk.add_task", "desk.update_task"].includes(tool.id))
     .map(({ tool }) => ({ name: tool.id, description: tool.description, parameters: toolJsonSchema(tool) }));
-  const modelToolConfig = pilot ? { ...config, toolIds: tools.map(tool => tool.name) } : config;
+  const modelToolConfig = pilot || parallel ? { ...config, toolIds: tools.map(tool => tool.name) } : config;
 
   const taskType: TaskType = input.taskType ?? taskTypeFor(agent, resolved.templateKey);
   const routing = (await loadRouting(db, input.orgId)).config;
@@ -473,8 +485,8 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     stepModel: input.model, agentId: agent.id, taskType, configModel: config.model,
     configModelInherited: resolved.sources.model === "default", envDefault: env.defaultModel
   }), cascadeSlot);
-  const forcePii = sections.some((section) => section.requirePseudonymization);
-  const pii = new Pseudonymizer({ names: sections.flatMap((section) => section.sensitiveNames ?? []) });
+  const forcePii = Boolean(delegated || input.sourceMessage?.direction?.role === "handoff") || fullContext.some((section) => section.requirePseudonymization);
+  const pii = new Pseudonymizer({ names: fullContext.flatMap((section) => section.sensitiveNames ?? []) });
   const streaming = routing.policy.streaming ?? env.streaming;
 
   const inventoryRequest = config.toolIds.includes(INVENTORY_TOOL)
@@ -531,10 +543,11 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const turnFiles = input.sourceMessage
     ? await loadTurnFiles(db, room.id, input.sourceMessage.attachments ?? [], runtime.ctx.config.env).catch(() => [])
     : [];
-  const prior = await priorLines(db, input.orgId, room.id, input.sourceMessage?.seq);
+  const prior = delegated ? [] : await priorLines(db, input.orgId, room.id, input.sourceMessage?.seq);
   const spoken = userTurnText(input.instruction, prior);
   const calls: AgentRunResult["toolCalls"] = [];
   const a2uiBlocks: string[] = [];
+  let flowCapped = false;
   let inventoryContext = "";
   let decision: SnapDecision | undefined;
   const snapMode = env.providerEnv.SUBQ_SNAP_MODE;
@@ -563,6 +576,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     await job.progress(discovery ? "Consultando las herramientas de la sala" : inventory ? "Consultando las integraciones" : "Consultando ejecuciones de n8n", {
       tool: readTool, activity: activityPhrase({ jobId: job.job.id, tool: readTool, args: {} })
     });
+    await checkCost();
     const result = await executeTool(runtime, {
       toolId: readTool, args: inventory || discovery ? {} : { workflowId, limit: 10 }, actor, roomId: room.id, job,
       stepKey: discovery ? "discover" : inventory ? "inventory" : "snap:n8n",
@@ -609,6 +623,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         turn, model: last?.model ?? chain.refs[0], imagesInRequest,
         activity: activityPhrase({ jobId: job.job.id, phase: "thinking" })
       });
+      await checkCost();
       const result = await complete(runtime, {
         onFallback,
         orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
@@ -659,6 +674,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         tool: call.name, retrying: Boolean(calls.at(-1) && !calls.at(-1)!.ok),
         activity: activityPhrase({ jobId: job.job.id, tool: call.name, args: call.args, retrying: Boolean(calls.at(-1) && !calls.at(-1)!.ok) })
       });
+      await checkCost();
       const result: ToolResult = await executeTool(runtime, {
         toolId: call.name,
         args: call.args,
@@ -682,7 +698,16 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         revision = { id: result.revisionId, label: "v1.0" };
       }
       const a2uiBlock = result.ok ? (result.data as { a2uiBlock?: unknown } | undefined)?.a2uiBlock : undefined;
-      if (typeof a2uiBlock === "string" && a2uiBlock.trim()) a2uiBlocks.push(a2uiBlock);
+      if (typeof a2uiBlock === "string" && a2uiBlock.trim()) {
+        a2uiBlocks.push(a2uiBlock);
+        if (directorId) {
+          const spend = result.ok ? result.data as { spentEur?: number; maxCostEur?: number; stoppedByCap?: boolean } : {};
+          flowCapped = Boolean(spend.stoppedByCap || (spend.maxCostEur != null && Number(spend.spentEur) >= spend.maxCostEur));
+          text = flowCapped ? "Tope del flujo alcanzado. Revisá el lote parcial antes de aprobar." : "Propuesta preparada. Revisá la tarjeta antes de continuar.";
+          settled = true;
+          break;
+        }
+      }
       history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(result) });
     }
   }
@@ -696,6 +721,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     try {
       const retry = await job.memo<ModelStep>("model:close-retry", async () => {
         await job.progress("Cerrando", { model: CLOSE_RETRY_REF, activity: activityPhrase({ jobId: job.job.id, phase: "closing" }) });
+        await checkCost();
         const result = await complete(runtime, {
           onFallback,
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
@@ -744,6 +770,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           model: last?.model ?? chain.refs[0],
           activity: activityPhrase({ jobId: job.job.id, phase: "thinking" })
         });
+        await checkCost();
         const result = await complete(runtime, {
           onFallback,
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
@@ -774,7 +801,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     }
   }
   const readDone = () => calls.some((call) => call.ok && SERVER_READ_CALLS.has(call.name));
-  if (proceedOnServer && !readDone() && !namesMissingServerConfig(text) && canReadServer) {
+  if (!settled && proceedOnServer && !readDone() && !namesMissingServerConfig(text) && canReadServer) {
     history.push({ role: "user", content: serverSteer });
     try {
       const retry = await job.memo<ModelStep>("model:server-read", async () => {
@@ -782,6 +809,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           model: last?.model ?? chain.refs[0],
           activity: activityPhrase({ jobId: job.job.id, phase: "server" })
         });
+        await checkCost();
         const result = await complete(runtime, {
           onFallback,
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
@@ -811,6 +839,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         tool: call.name, retrying: Boolean(calls.at(-1) && !calls.at(-1)!.ok),
         activity: activityPhrase({ jobId: job.job.id, tool: call.name, args: call.args, retrying: Boolean(calls.at(-1) && !calls.at(-1)!.ok) })
       });
+        await checkCost();
         const result: ToolResult = await executeTool(runtime, {
           toolId: call.name, args: call.args, actor, roomId: room.id, job, stepKey: `server.c${index}`,
           agentConfig: modelToolConfig as unknown as Record<string, unknown> & { toolIds: string[] }
@@ -823,6 +852,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       }
       if (response.toolCalls.length) {
         const said = await job.memo<ModelStep>("model:server-read-say", async () => {
+          await checkCost();
           const result = await complete(runtime, {
             onFallback,
             orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
@@ -895,7 +925,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     || repeatsRecentMessages(finalText, await recentAgentTexts(db, room.id, humanSeq)));
   // Un solo seguimiento automático por pedido, y ninguno detrás de una respuesta repetida.
   // En un despertar de la mesa no se arma otro timer: el ciclo de la tarea decide si sigue.
-  const again = !unfinished && !input.disableFollowUps && depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
+  const again = !flowCapped && !a2uiBlocks.length && !unfinished && !input.disableFollowUps && depth < 1 && !repeated && (talkedOnly || ((promised && !wake) && !proceedOnServer) || serverStall);
   if (!armed && input.instruction.trim() && again) {
     const base = input.instruction.replace(/^(?:Seguir el pedido\n+)?(?:\[seguimiento \d+\]\n?)*/, "");
     const next = serverStall
@@ -928,14 +958,20 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     }).catch(() => {});
   }
   let messageId: string | null = null;
-  if (input.postReply !== false && (finalText.trim() || a2uiBlocks.length) && !repeated) {
+  if (input.postReply !== false && (finalText.trim() || a2uiBlocks.length) && (!repeated || delegated || a2uiBlocks.length)) {
     const trace = decision ? `\n\n_Snap (${snapMode === "observe" ? "observación" : "lectura"}): ${decision.choice ?? "sin decisión"} · Herramienta: ${calls.filter(call => call.ok).map(call => call.name).join(", ") || "ninguna"} · Respuesta: ${last?.model ?? "local"}_` : "";
     const extraA2ui = a2uiBlocks.filter((b) => !finalText.includes(b.trim().slice(0, 24))).join("");
-    const combined = `${finalText}${extraA2ui}`.slice(0, 12000 - trace.length) + trace;
+    const next = directorId && !delegated && job.job.payload.taskId && !/siguiente paso|próximo paso|next step/i.test(finalText)
+      ? "\nSiguiente paso: revisá el resultado en la Mesa de Trabajo y confirmame si avanzamos." : "";
+    const combined = (finalText + next).slice(0, Math.max(0, 12000 - trace.length - extraA2ui.length)) + extraA2ui + trace;
     const posted = await job.commitStep("reply", async (txdb) => {
       const { message } = await messages.postMessage(txdb, actor, room.id, {
         idempotencyKey: `job:${job.job.id}:reply`,
         replyJobId: job.job.id,
+        direction: directorId ? {
+          directorId, role: delegated ? "specialist" : "director",
+          phase: a2uiBlocks.length ? "approval" : calls.length && calls.every(c => !c.ok) ? "error" : "done"
+        } : undefined,
         text: combined,
         replyTo: input.sourceMessage?.id ?? null,
         artifactRevisionId: revision?.id ?? null
@@ -952,6 +988,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   }
   return {
     text: finalText,
+    flowCapped, approvalPending: Boolean(a2uiBlocks.length),
     messageId,
     revisionId: revision?.id ?? null,
     revisionLabel: revision?.label ?? null,

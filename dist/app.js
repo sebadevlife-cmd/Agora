@@ -188,7 +188,7 @@
     const lines = [...byAgent.values()].map(job => {
       const p = job.agentId ? M.people[job.agentId] : null;
       const name = p?.name || "";
-      if (job.draft && !job.absence) {
+      if (job.draft && !job.absence && !job.delegated) {
         const role = p?.type === "agent" ? `<span class="role-badge">${icon("sparkles",10)}${esc(window.AgoraI18n?.text("agent.role." + (p.key || "")) || p.role)}</span>` : "";
         const label = job.provisional
           ? (en ? "Provisional reply · waiting for model…" : "Respuesta provisional · esperando modelo…")
@@ -351,7 +351,7 @@
     let clean = raw;
     for (let i = spans.length - 1; i >= 0; i--) clean = clean.slice(0, spans[i].start) + clean.slice(spans[i].end);
     const blocks = spans.map(span => {
-      const payload = raw.slice(span.start + "⟦" + span.type + "⟧".length, span.end);
+      const payload = raw.slice(span.start + ("⟦" + span.type + "⟧").length, span.end);
       let json = null;
       if (payload.trim().startsWith("{")) { try { json = JSON.parse(payload); } catch {} }
       return { type: span.type, json };
@@ -401,16 +401,18 @@
     const steps = Array.isArray(d.steps) ? d.steps : [];
     const rows = Array.isArray(d.rows) ? d.rows : [];
     const scenes = Array.isArray(d.scenes) ? d.scenes : [];
-    const actions = Array.isArray(d.actions) ? d.actions : [];
+    const actions = (Array.isArray(d.actions) ? d.actions : Array.isArray(d.buttons) ? d.buttons : []).filter(a =>
+      a && (a.localAction === "focus-desk" || ["/meeting/apply", "/leads/approve", "/reel/approve", "/privacy-audit/demo-block", "/privacy-audit"]
+        .some(path => a.endpoint === "/rooms/" + roomId + "/star" + path)));
     const budget = d.budget || null;
-    const shield = d.shield || null;
-    const stepsHtml = steps.length ? `<div class="a2ui-steps">${steps.map((s) => `<span class="a2ui-step ${s.done ? "is-done" : "is-wait"}">${s.done ? "✓" : "•"} ${escapeHtml(s.label || "")}</span>`).join("")}</div>` : "";
-    const shieldHtml = shield ? `<div class="a2ui-shield">🛡️ Escudo Pre-LLM: <b>${Number(shield.maskedCount || 0)}</b> entidades protegidas${shield.kinds && shield.kinds.length ? ` (${escapeHtml(shield.kinds.join(", "))})` : ""}</div>` : "";
+    const shield = d.shield || d.preLlm || null;
+    const stepsHtml = steps.length ? `<div class="a2ui-steps">${steps.map((s) => `<span class="a2ui-step ${s.done ? "is-done" : "is-wait"}">${s.done ? "✓" : "•"} ${esc(s.label || "")}</span>`).join("")}</div>` : "";
+    const shieldHtml = shield ? `<div class="a2ui-shield">🛡️ Escudo Pre-LLM: <b>${Number(shield.maskedCount || 0)}</b> entidades protegidas${shield.kinds && shield.kinds.length ? ` (${esc(shield.kinds.join(", "))})` : ""}</div>` : "";
     const budgetHtml = budget ? `<div class="a2ui-budget"><span>💶 Presupuesto: <b>€${Number(budget.spentEur || 0).toFixed(2)}</b> / €${Number(budget.maxCostEur || 0).toFixed(2)}</span><div class="a2ui-bar"><i style="width:${Math.min(100, Math.round(((budget.spentEur || 0) / Math.max(0.01, budget.maxCostEur || 1)) * 100))}%"></i></div></div>` : "";
-    const scenesHtml = scenes.length ? `<div class="a2ui-scenes">${scenes.map((sc) => `<div class="a2ui-scene"><b>${escapeHtml(sc.time || "")} · ${escapeHtml(sc.title || "")}</b><span>${escapeHtml(sc.visual || "")}</span></div>`).join("")}</div>` : "";
-    const rowsHtml = rows.length ? `<div class="a2ui-rows">${rows.slice(0, 6).map((r) => `<div class="a2ui-row"><span>${escapeHtml(r.label || r.name || r.title || "")}</span><em>${escapeHtml(r.meta || r.status || r.owner || "")}</em></div>`).join("")}</div>` : "";
-    const btnsHtml = actions.length ? `<div class="a2ui-actions">${actions.map((a) => `<button class="btn ${a.primary ? "primary" : "ghost"} small" type="button" data-act="a2ui-btn" data-endpoint="${escapeHtml(a.endpoint || "")}" data-method="${escapeHtml(a.method || "POST")}" data-local="${escapeHtml(a.localAction || "")}" data-payload="${escapeHtml(JSON.stringify(a.payload || {}))}">${escapeHtml(a.label || "Aplicar")}</button>`).join("")}</div>` : "";
-    return `<div class="a2ui-card"><div class="a2ui-head"><span class="a2ui-badge">${escapeHtml(d.badge || "A2UI")}</span><strong>${escapeHtml(d.title || "Acción propuesta")}</strong></div>${d.summary ? `<p class="a2ui-summary">${escapeHtml(d.summary)}</p>` : ""}${stepsHtml}${shieldHtml}${budgetHtml}${scenesHtml}${rowsHtml}${btnsHtml}</div>`;
+    const scenesHtml = scenes.length ? `<div class="a2ui-scenes">${scenes.map((sc) => `<div class="a2ui-scene"><b>${esc(sc.time || "")} · ${esc(sc.title || "")}</b><span>${esc(sc.visual || "")}</span></div>`).join("")}</div>` : "";
+    const rowsHtml = rows.length ? `<div class="a2ui-rows">${rows.slice(0, 6).map((r) => `<div class="a2ui-row"><span>${esc(r.label || r.name || r.title || r.left || "")}</span><em>${esc(r.meta || r.status || r.owner || r.right || "")}</em></div>`).join("")}</div>` : "";
+    const btnsHtml = actions.length ? `<div class="a2ui-actions">${actions.map((a) => `<button class="btn ${a.primary ? "primary" : "ghost"} small" type="button" data-act="a2ui-btn" data-endpoint="${esc(a.endpoint || "")}" data-method="${esc(a.method || "POST")}" data-local="${esc(a.localAction || "")}" data-payload="${esc(JSON.stringify(a.payload || a.body || {}))}">${esc(a.label || "Aplicar")}</button>`).join("")}</div>` : "";
+    return `<div class="a2ui-card"><div class="a2ui-head"><span class="a2ui-badge">${esc(d.badge || "A2UI")}</span><strong>${esc(d.title || "Acción propuesta")}</strong></div>${d.summary ? `<p class="a2ui-summary">${esc(d.summary)}</p>` : ""}${stepsHtml}${shieldHtml}${budgetHtml}${scenesHtml}${rowsHtml}${btnsHtml}</div>`;
   }
   function renderChat(scroll=false) {
     const r=current(), board=$("messages"), previous=board.scrollTop;
@@ -430,11 +432,15 @@
         : r.messages.filter(m=>m.attachment).map(fileRow).join("");
       board.innerHTML=`<h3 class="files-header">Pieza de la sala</h3>${pieceLink(r.versions[0])||'<p class="empty-area">Todavía no hay una pieza en la mesa.</p>'}<h3 class="files-header attachment-title">Archivos compartidos</h3>${shared||'<p class="empty-area">Los archivos que adjuntes al chat aparecerán acá.</p>'}`;
     }else{
+      const expanded = new Set([...board.querySelectorAll("details.specialist-report[open]")].map(el => el.dataset.message));
+      const english = window.AgoraI18n?.locale === "en";
+      const phases = english ? { running:"In progress", done:"Completed", approval:"A2UI approval required", error:"Error", budget:"Budget reached" }
+        : { running:"En curso", done:"Completado", approval:"Requiere aprobación A2UI", error:"Error", budget:"Tope alcanzado" };
       let lastDate="";
       const groups = [];
       for (const message of r.messages) {
         const previous = groups.at(-1)?.at(-1);
-        if (previous?.author === message.author && M.people[message.author].type === "agent" &&
+        if (!message.direction && !previous?.direction && previous?.author === message.author && M.people[message.author].type === "agent" &&
             new Date(previous.createdAt).toDateString() === new Date(message.createdAt).toDateString()) {
           groups.at(-1).push(message);
         } else {
@@ -444,7 +450,10 @@
       board.innerHTML=groups.map(([m, ...rest])=>{
         const p=M.people[m.author],d=new Date(m.createdAt),today=new Date();
         const date=d.toLocaleDateString("es-AR",{day:"numeric",month:"long"}),separator=date!==lastDate?`<div class="day">${d.toDateString()===today.toDateString()?"Hoy":esc(date)}</div>`:"";lastDate=date;
-        const role=p.type==="agent"?`<span class="role-badge">${icon("sparkles",10)}${esc(window.AgoraI18n?.text("agent.role." + (p.key || "")) || p.role)}</span>`:m.author===M.currentUser?`<span class="you-badge">${esc(t("you"))}</span>`:"";
+        const direction = m.direction || (p.type === "agent" && r.extra?.directorId
+          ? { role: m.author === r.extra.directorId ? "director" : "specialist", phase: "done" } : null);
+        const badge = direction?.role === "handoff" ? (english ? "Via Roomy" : "Vía Roomy") : direction?.role === "director" ? "Director" : "";
+        const role=badge ? `<span class="role-badge">${badge}</span>` : p.type==="agent"?`<span class="role-badge">${icon("sparkles",10)}${esc(window.AgoraI18n?.text("agent.role." + (p.key || "")) || p.role)}</span>`:m.author===M.currentUser?`<span class="you-badge">${esc(t("you"))}</span>`:"";
         const status=m.failed?'<span class="msg-status is-failed">No se envió</span>':m.pending?'<span class="msg-status">Enviando…</span>':"";
         const shownVersions = new Set();
         const shownText = new Set();
@@ -462,8 +471,14 @@
           const blocksHtml = blockInfo.blocks.map(renderBlockHtml).join("");
           const attachment = item.attachment ? fileRow(item) : "";
           const piece = item.versionId && !shownVersions.has(item.versionId) ? (shownVersions.add(item.versionId), pieceLink(r.versions.find(v => v.id === item.versionId))) : "";
+          if (direction?.role === "specialist" && (visible || attachment || piece)) {
+            const status = phases[direction.phase] || phases.done;
+            const summary = visible.split("\n")[0].slice(0, 130);
+            return `<div class="msg-part" data-id="${esc(item.id)}"><details class="specialist-report" data-message="${esc(item.id)}"${expanded.has(item.id) ? " open" : ""}><summary><strong>${esc(p.name)}</strong><span>${esc(status)}</span><small>${esc(summary)}</small></summary>${text}${attachment}${piece}</details>${blocksHtml}</div>`;
+          }
           return `<div class="msg-part" data-id="${esc(item.id)}">${text}${blocksHtml}${attachment}${piece}</div>`;
         }).join("");
+        if (direction?.role === "specialist") return `${separator}<article class="msg specialist-msg"><div class="msg-body">${content}</div></article>`;
         return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}${m.inferenceModel?`<span class="role-badge">${esc(m.inferenceModel)}</span>`:""}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;
       }).join("") || `<div class="empty-area"><h3>${esc(t("chat.emptyTitle"))}</h3><p>${esc(t("chat.emptyBody"))}</p></div>`;
       renderAgentStatus();
@@ -551,7 +566,7 @@
       return `<li class="linear-task ${state[1]}${openTaskId === task.id ? " is-open-editor" : ""}">
         <button type="button" class="task-check" data-act="task-check" data-id="${esc(task.id)}" aria-pressed="${complete}" aria-label="${complete ? "Marcar por hacer" : "Marcar lista"}">${complete ? "✓" : ""}</button>
         <button type="button" class="task-open" data-act="task-open" data-id="${esc(task.id)}"><span class="task-label">${esc(task.title)}</span><small class="task-status">${esc(statusName(task.status))}</small></button>
-        <button type="button" class="task-owner-btn" data-act="task-open" data-id="${esc(task.id)}">${esc(task.owner ? task.owner.name : "Sin responsable")}</button>
+        <button type="button" class="task-owner-btn" data-act="task-open" data-id="${esc(task.id)}">${esc(task.owner ? (task.owner.type === "human" ? (window.AgoraI18n?.locale === "en" ? "Human" : "Persona") : (window.AgoraI18n?.locale === "en" ? "Agent" : "Agente")) + " · " + task.owner.name : "Sin responsable")}</button>
         ${taskEditor(task, room)}
       </li>`;
     }).join("");
@@ -1024,6 +1039,8 @@
           else if(!payload.retrying){
             if(!jobs.has(key))trackAgentJob(key,id,job.agentId);
             const tracked=jobs.get(key);
+            const directorId = job.payload?.directorId || M.getRoom(state,id)?.extra?.directorId;
+            tracked.delegated=Boolean(directorId && job.agentId!==directorId);
             tracked.absence=undefined;
             tracked.phase=job.progress?.message||"";
             tracked.tool=job.progress?.tool||"";

@@ -14,6 +14,7 @@ import {
   DELEGATION_STEER, LEARN_PROPOSE, LEARN_SAVED, OBJECTIVE_STEER, OBJECTIVE_TIMER,
   followUpMinutes, isAffirmation, isCorrection, objectiveFollowUp, proposedRule, readObjective
 } from "./intent.ts";
+import { planTurn, requestText } from "./director.ts";
 import { mentionedAgents, routeMessage, writableAgents } from "./router.ts";
 
 export const AGENT_REPLY_JOB = "agent.reply";
@@ -36,16 +37,6 @@ async function recentAgentMessagesSinceHuman(q: Queryable, roomId: string): Prom
     [roomId, lastHuman.seq]
   );
   return count?.n ?? 0;
-}
-
-async function agentHasRunningJob(q: Queryable, roomId: string, agentId: string): Promise<boolean> {
-  const [row] = await q.query(
-    `SELECT 1 FROM job
-      WHERE room_id = $1 AND agent_id = $2 AND kind = $3 AND status = 'running'
-      LIMIT 1`,
-    [roomId, agentId, AGENT_REPLY_JOB]
-  );
-  return Boolean(row);
 }
 
 type HandoffDropReason = "burst" | "hourly" | "busy";
@@ -259,6 +250,7 @@ export class MessageTrigger {
         if (BigInt(row.id) > cursor) cursor = BigInt(row.id);
         const message = row.payload.message;
         if (message.author.type === "agent") {
+          if (message.direction) continue;
           enqueued += await delegateMention(txDb(db, q), queue, row.org_id, row.room_id, message);
           continue;
         }
@@ -270,35 +262,26 @@ export class MessageTrigger {
           "SELECT type FROM artifact WHERE room_id = $1 AND archived_at IS NULL ORDER BY created_at LIMIT 1",
           [row.room_id]
         );
-        const objective = readObjective(message.text);
-        let agent = await routeMessage(q, {
-          orgId: row.org_id, roomId: row.room_id, text: message.text, artifactType: artifact?.type ?? null,
+        // El outbox vuelve a leer una ventana para cubrir commits fuera de orden.
+        if ((await q.query("SELECT 1 FROM message WHERE room_id=$1 AND reply_to=$2 AND direction->>'role'='director' LIMIT 1", [row.room_id, message.id])).length) continue;
+        const actor: Actor = { orgId: row.org_id, principal: message.author };
+        const text = requestText(message);
+        const agent = await routeMessage(q, {
+          orgId: row.org_id, roomId: row.room_id, text, artifactType: artifact?.type ?? null,
           defaultModel: env.defaultModel, group: humanCount > 1
         });
-        if (!agent && objective) {
-          agent = await routeMessage(q, {
-            orgId: row.org_id, roomId: row.room_id, text: message.text, artifactType: artifact?.type ?? null,
-            defaultModel: env.defaultModel, group: false
+        const assignments = await planTurn(txDb(db, q), actor, message, humanCount > 1, agent?.id);
+        if (!assignments) continue;
+        for (const [index, plan] of assignments.entries()) {
+          const steer = message.direction?.role === "handoff" || index ? "" : await steerFor(q, actor, row.room_id, plan.workerId, message);
+          const { created } = await queue.enqueueTx(q, {
+            orgId: row.org_id, roomId: row.room_id, agentId: plan.workerId, kind: AGENT_REPLY_JOB,
+            idempotencyKey: index ? `reply:${message.id}:${plan.workerId}` : `reply:${message.id}`,
+            payload: { messageId: message.id, ...plan, ...(steer ? { steer } : {}) },
+            createdBy: message.author
           });
+          if (created) enqueued += 1;
         }
-        if (!agent) continue;
-        // No encolar si el agente elegido ya está corriendo un trabajo en la sala (mención a sí mismo / ya en ejecución).
-        if (await agentHasRunningJob(q, row.room_id, agent.id)) continue;
-        const actor: Actor = { orgId: row.org_id, principal: message.author };
-        const steer = await steerFor(q, actor, row.room_id, agent.id, message);
-        const waitMs = agent.direct || !readers.size ? 0 : humanCount === 1
-          ? 1_200 : Math.min(9_000, 2_400 + 800 * humanCount + 350 * agent.agentCount);
-        const { created } = await queue.enqueueTx(q, {
-          orgId: row.org_id,
-          roomId: row.room_id,
-          agentId: agent.id,
-          kind: AGENT_REPLY_JOB,
-          idempotencyKey: `reply:${message.id}`,
-          payload: { messageId: message.id, spontaneous: waitMs > 0, group: humanCount > 1, ...(steer ? { steer } : {}) },
-          ...(waitMs ? { runAt: new Date(new Date(message.createdAt).getTime() + waitMs) } : {}),
-          createdBy: message.author
-        });
-        if (created) enqueued += 1;
       }
       if (cursor > BigInt(state.cursor)) {
         await q.query("UPDATE agent_trigger_state SET cursor = $1 WHERE id = 1", [cursor.toString()]);

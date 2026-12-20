@@ -10,6 +10,7 @@ import { MessageEvents } from "./events.ts";
 import * as repo from "./repo.ts";
 
 export interface MessageDto {
+  direction?: repo.Direction;
   id: string;
   /** Posición total en la sala; sirve de cursor para paginar. */
   seq: string;
@@ -23,6 +24,7 @@ export interface MessageDto {
 }
 
 export const toMessageDto = (row: repo.MessageRow): MessageDto => ({
+  ...(row.direction ? { direction: row.direction } : {}),
   id: row.id,
   seq: String(row.seq),
   roomId: row.room_id,
@@ -37,6 +39,7 @@ export const toMessageDto = (row: repo.MessageRow): MessageDto => ({
 export interface PostMessageInput {
   idempotencyKey: string;
   replyJobId?: string;
+  direction?: repo.Direction;
   text?: string;
   replyTo?: string | null;
   attachments?: unknown[];
@@ -81,6 +84,7 @@ export async function postMessage(db: Db, actor: Actor, roomId: string, input: P
       replyTo: input.replyTo ?? null,
       attachments: drive.attachments,
       artifactRevisionId: input.artifactRevisionId ?? null,
+      direction: input.direction,
       idempotencyKey: input.idempotencyKey
     });
     if (!row) {
@@ -90,7 +94,7 @@ export async function postMessage(db: Db, actor: Actor, roomId: string, input: P
     }
     await linkFilesToMessage(q, drive.fileIds, row.id);
     const message = toMessageDto(row);
-    const desk = await syncDeskMessage(q, {
+    const desk = input.direction?.role === "director" && !input.replyJobId ? null : await syncDeskMessage(q, {
       orgId: actor.orgId, roomId: room.id, author: actor.principal, text,
       humanCanWrite: actor.principal.type === "human"
     });

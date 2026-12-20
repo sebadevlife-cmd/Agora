@@ -58,6 +58,23 @@
     host.textContent = room ? "Mira " + room.name : "Sin sala abierta";
   }
 
+  let checkingThread = false;
+  async function checkDirectorReplies() {
+    if (!open || busy || checkingThread || document.hidden || !canRead()) return;
+    checkingThread = true;
+    const previous = messages;
+    try {
+      const current = threadMessages(await api.get("/roomy/me/thread?limit=50", { timeoutMs: 10000 }));
+      if (!current || !open || busy || messages !== previous || current.at(-1)?.id === previous.at(-1)?.id) return;
+      const board = $("roomy-messages");
+      const atEnd = board.scrollHeight - board.scrollTop - board.clientHeight < 60;
+      messages = current;
+      drawMessages();
+      if (atEnd) board.scrollTop = board.scrollHeight;
+    } catch { /* Reintentar con el siguiente ciclo, sin borrar el borrador. */ }
+    finally { checkingThread = false; }
+  }
+
   function setOpen(next) {
     open = Boolean(next);
     panel.hidden = !open;
@@ -69,6 +86,7 @@
     }
     try { localStorage.setItem("agora.roomy.open", open ? "1" : "0"); } catch {}
     if (open) {
+      void checkDirectorReplies();
       paint();
       const board = $("roomy-messages");
       if (board) board.scrollTop = board.scrollHeight;
@@ -463,6 +481,7 @@
       new MutationObserver(paintContext).observe(nav, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "aria-current"] });
     }
     contextTimer = window.setInterval(paintContext, 1200);
+    window.setInterval(checkDirectorReplies, 8000);
   }
 
   async function boot() {

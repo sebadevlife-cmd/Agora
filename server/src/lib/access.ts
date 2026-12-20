@@ -24,6 +24,7 @@ const allowed: Record<RoomAction, readonly RoomRole[]> = {
 export const canDo = (role: RoomRole, action: RoomAction): boolean => allowed[action].includes(role);
 
 export interface RoomRow {
+  director_id?: string | null;
   id: string;
   org_id: string;
   space_id: string;

@@ -302,13 +302,17 @@ describe("presupuestos y uso", () => {
     expect(events[0]!.payload.budget).toMatchObject({ id: budgetId, hardAction: "fallback_local" });
   });
 
-  it("tope duro con bloqueo y sin modelo local: el trabajo falla con llm_budget", async () => {
+  it("tope duro con bloqueo: el Director avisa sin iniciar el trabajo ni invocar al modelo", async () => {
     expect((await seba.put(`/model-budgets/${budgetId}`, { hardAction: "block" })).statusCode).toBe(200);
     await routing({ agents: { [teo]: { default: "Nube Mock/nube-1" } } });
+    const jobs = () => t.db.query("SELECT id FROM job WHERE kind='agent.reply' ORDER BY id");
+    const before = await jobs();
+    const count = chatRequests(cloud).length;
     await say("Teo, ¿podés responder?");
-    const job = await lastJob();
-    expect(job.status).toBe("failed");
-    expect(job.error).toMatchObject({ code: "llm_budget" });
+    expect(await jobs()).toEqual(before);
+    expect(chatRequests(cloud)).toHaveLength(count);
+    const [last] = await t.db.query("SELECT direction FROM message WHERE room_id=$1 ORDER BY seq DESC LIMIT 1", [web]);
+    expect(last).toMatchObject({direction:{role:"director",phase:"budget"}});
     expect((await seba.delete(`/model-budgets/${budgetId}`)).statusCode).toBe(204);
     await routing({});
   });

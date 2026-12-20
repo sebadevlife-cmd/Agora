@@ -89,3 +89,21 @@ button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer;bo
 .a2ui-scenes,.a2ui-rows{display:flex;flex-direction:column;gap:4px}
 .a2ui-scene,.a2ui-row{display:flex;justify-content:space-between;gap:10px;font-size:12px;padding:5px 8px;border-radius:6px;background:rgba(255,255,255,.55);border:1px solid rgba(148,163,184,.2)}
 .a2ui-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+
+/* El detalle técnico se abre a demanda. Las tarjetas conservan su propio foco. */
+.msg.specialist-msg { display:block; padding-block:4px; padding-inline-start:clamp(0px,4vw,47px) }
+.specialist-msg .msg-body { min-width:0; width:100% }
+.specialist-report { border:1px solid var(--line); border-radius:9px; background:var(--soft); padding:0 12px }
+.specialist-report summary { display:flex; gap:8px; align-items:center; min-height:38px; cursor:pointer; font-size:12px }
+.specialist-report summary::before { content:"›"; font-size:18px; color:var(--secondary) }
+.specialist-report[open] summary::before { transform:rotate(90deg) }
+.specialist-report summary span { color:var(--blue-ink); flex-shrink:0 }
+.specialist-report summary small { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--secondary); font-size:12px }
+.specialist-report[open] summary small { display:none }
+.specialist-report[open] { padding-bottom:10px }
+@media(max-width:600px) {
+  .specialist-report summary { flex-wrap:wrap; padding-block:6px; gap:4px 8px }
+  .specialist-report summary small { flex-basis:100% }
+}
+/* El menú de la sala no debe cubrir el botón de Roomy al abrir la barra lateral. */
+.compact-room .room-menu .rm-list { min-width:0; overflow-x:auto; scrollbar-width:thin }

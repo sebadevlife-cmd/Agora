@@ -389,6 +389,8 @@ export async function executeTool(runtime: Runtime, input: ExecuteToolInput): Pr
     if (decision && "requireApproval" in decision) requiresApproval = true;
   }
 
+  if (job?.job.payload.directorId && (tool.risk === "external" || tool.risk === "publish" ||
+    /(?:deploy|budget|send_email|send_mail)/i.test(tool.id))) requiresApproval = true;
   const parsed = tool.input.safeParse(input.args);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];

@@ -508,7 +508,7 @@ registerTool({
     return {
       artifactId: created.id,
       revisionId: created.currentRevisionId,
-      data: { artifactId: created.id, spentEur: spent, maxCostEur: input.maxCostEur, verifiedCount, a2uiBlock: `\n\n⟦a2ui⟧${JSON.stringify(a2ui)}` },
+      data: { artifactId: created.id, spentEur: spent, maxCostEur: input.maxCostEur, verifiedCount, stoppedByCap, a2uiBlock: `\n\n⟦a2ui⟧${JSON.stringify(a2ui)}` },
       summary: `Lote listo: ${verifiedCount}/${leads.length} emails verificados con coste €${spent.toFixed(2)} / €${input.maxCostEur.toFixed(2)}. Esperando aprobación en A2UI.`
     };
   }

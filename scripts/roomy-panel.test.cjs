@@ -50,7 +50,7 @@ async function fixture(t, options = {}) {
     if (path === "/spaces/current") return ok(route, { space: { name: "Prueba" } });
     if (path === "/spaces/current/directory") return ok(route, { people: [] });
     if (path === "/rooms") return ok(route, { rooms: [room] });
-    if (path === "/rooms/" + room.id + "/snapshot") return ok(route, { snapshot: { room, cursor: "0" } });
+    if (path === "/rooms/" + room.id + "/snapshot") return ok(route, { snapshot: { room, cursor: "0", ...options.snapshot } });
     if (path === "/rooms/" + room.id + "/events") {
       return route.fulfill({ contentType: "text/event-stream", body: ": prueba\n\n" });
     }
@@ -217,3 +217,33 @@ test("does not send Enter while a keyboard composition is active", async t => {
   assert.equal(state.posts.length, 0);
 });
 
+
+test("el informe se pliega, el Director y A2UI siguen visibles y Roomy conserva el borrador", async t => {
+  const members = ["Clara", "Nico", "Seba"].map((name,i) => ({
+    principal: {name, id:name, type:i===2?"human":"agent", role:"Equipo", initials:name[0]}, role:i===2?"owner":"agent"
+  }));
+  const block = "⟦a2ui⟧"+JSON.stringify({title:"Revisar lote",buttons:[
+    {label:"Aprobar lote", endpoint:"/rooms/room-test/star/leads/approve", body:{artifactId:"demo"}}
+  ]});
+  const messages = ["Pedido","Lo coordino","Resumen breve\nInforme detallado"+block,"Siguiente paso: revisar"].map((text,i)=>({
+    id:String(i), text, createdAt:new Date().toISOString(), author:members[[2,1,0,1][i]].principal,
+    direction:{role:["handoff","director","specialist","director"][i], phase:i===2?"approval":"done"}
+  }));
+  const {page,input,state,files} = await fixture(t,{snapshot:{members,messages}});
+  const report = page.locator("details.specialist-report");
+  await report.waitFor();
+  assert.equal(await report.evaluate(el=>el.open),false);
+  assert.equal(await page.getByText("Vía Roomy",{exact:true}).isVisible(),true);
+  assert.equal(await page.getByText("Siguiente paso: revisar").isVisible(),true);
+  assert.equal(await page.getByText("Aprobar lote",{exact:true}).isVisible(),true);
+  await report.locator("summary").click();
+  assert.equal(await report.locator("p").isVisible(),true);
+  await report.locator("summary").press("Enter");
+  assert.equal(await report.locator("p").isVisible(),false);
+  await input.fill("Mi borrador");
+  state.thread.push({id:"result",role:"event",body:"Producto · Revisar el borrador"});
+  await page.locator("#roomy-close").click();
+  await page.locator("#roomy-toggle").click();
+  await files.getByText("Producto · Revisar el borrador").waitFor();
+  assert.equal(await input.inputValue(),"Mi borrador");
+});

@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { actorOf } from "../../lib/auth.ts";
 import { defineModule } from "../../lib/module.ts";
-import { registerJobHandler } from "../jobs/queue.ts";
+import { requireRoomAccess } from "../../lib/access.ts";
+import { writableAgents } from "./router.ts";
+import { directorFor, finishTurn, overLimit, requestText, TurnBudget } from "./director.ts";
+import { JobWait, registerJobHandler } from "../jobs/queue.ts";
 import { runtimeOf, type Runtime } from "../jobs/runtime.ts";
 import { postMessage, toMessageDto } from "../messages/service.ts";
 import type { MessageRow } from "../messages/repo.ts";
@@ -49,10 +52,40 @@ registerJobHandler(AGENT_REPLY_JOB, {
       if (turn.giveWay) return { skipped: "conversation_turn" };
     }
     const steer = typeof job.payload.steer === "string" ? job.payload.steer : "";
+    if (job.payload.directorId && message.author.type === "human") {
+      const roomId = message.roomId;
+      await requireRoomAccess(runtime.db, { orgId: job.org_id, principal: message.author }, roomId, "write");
+      const delegated = job.payload.directorId !== job.agent_id;
+      const instruction = requestText(message);
+      try {
+        if (await overLimit(runtime.db, job.org_id, roomId, job.agent_id!)) throw new TurnBudget();
+        const result = await runAgent(runtime, ctx, {
+          orgId: job.org_id, roomId, agentId: job.agent_id!, instruction, sourceMessage: { ...message, text: instruction },
+          taskContext: [steer, delegated ? "Entregá al Director un informe breve con el resultado comprobado y el pendiente. No subdelegues."
+            : "Sos el Director de la sala. Sintetizá acuerdos, resultado y próximo paso con responsable."].filter(Boolean).join("\n"),
+          disableFollowUps: Boolean(message.direction) || Number(job.payload.workerCount) > 1
+        });
+        const exhausted = result.flowCapped || await overLimit(runtime.db, job.org_id, roomId, job.agent_id!);
+        if (exhausted || result.approvalPending || delegated || job.payload.taskId || message.direction || !result.messageId) {
+          await finishTurn(runtime.db, job, message, exhausted ? "budget" : result.approvalPending ? "approval" : result.toolCalls.length && result.toolCalls.every(c => !c.ok) ? "error" : "done", result);
+        }
+        return result;
+      } catch (error) {
+        if (error instanceof JobWait) await finishTurn(runtime.db, job, message, "approval");
+        if (!(error instanceof TurnBudget)) throw error;
+        await finishTurn(runtime.db, job, message, "budget");
+        return { skipped: "max_cost" };
+      }
+    }
     return runAgent(runtime, ctx, {
       orgId: job.org_id, roomId: job.room_id!, agentId: job.agent_id!, instruction: message.text, sourceMessage: message,
       ...(steer ? { taskContext: steer } : {})
     });
+  },
+  async onFailed(runtime, job) {
+    if (!job.payload.directorId) return;
+    const [row] = await runtime.db.query<MessageRow>("SELECT * FROM message WHERE id=$1 AND room_id=$2", [job.payload.messageId, job.room_id]);
+    if (row) await finishTurn(runtime.db, job, toMessageDto(row), "error");
   }
 });
 
@@ -159,5 +192,8 @@ export default defineModule({
       return service.updateAgentProfile(runtime, actorOf(request), agentId, patch, templateKey);
     });
   },
-  roomSnapshot: (q, { room }) => service.agentJobsSnapshot(q, room.id)
+  roomSnapshot: async (q, { room }) => ({
+    ...await service.agentJobsSnapshot(q, room.id),
+    directorId: directorFor(await writableAgents(q, room.org_id, room.id), room.director_id ?? undefined)?.id ?? null
+  })
 });
