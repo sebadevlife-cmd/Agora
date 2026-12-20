@@ -24,7 +24,7 @@ Relevamiento funcional del 18/12/2026 a partir del [producto público](https://e
 
 ## Datos e integración
 
-Aplicá `server/migrations/1320_prospecting.sql` y `server/migrations/1330_gtm_skills.sql` mediante `npm run migrate` en `server/` antes de activar la versión del servidor. Se reservó 1310 para el PR de Work. El servidor descubre el módulo en `server/src/modules/prospecting/`. La interfaz en `dist/prospecting.js` se monta desde `workspace.html` y `surface.js`. No requiere dependencias nuevas.
+Aplicá `server/migrations/1710_prospecting.sql` y `server/migrations/1720_gtm_skills.sql` mediante `npm run migrate` en `server/` antes de activar la versión del servidor. El servidor descubre el módulo en `server/src/modules/prospecting/`. La interfaz en `dist/prospecting.js` se monta desde `workspace.html` y `surface.js`. No requiere dependencias nuevas.
 
 La organización administra los siguientes secretos en la bóveda de Rooms. Usá claves específicas de prueba antes del uso real.
 
