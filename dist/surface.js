@@ -55,19 +55,27 @@
 
   // --- Menú -----------------------------------------------------------------------
 
+  const local = (es, en) => window.AgoraI18n?.locale === 'en' ? en : es;
+  function menuText(key) {
+    if (key === 'nav.meet') return 'Meet';
+    if (key === 'nav.drive') return 'Drive';
+    if (key === 'nav.project') return local('Proyectos', 'Projects');
+    if (key === 'nav.project.detail') return local('Tareas, actas, entregables y estado de desarrollo', 'Tasks, minutes, deliverables and development status');
+    return tx(key);
+  }
+
   function renderMenu() {
     const nav = document.getElementById('room-menu');
-    nav.innerHTML = `<div class="rm-list">${items.map(([id, label, glyph, detail]) => `<button type="button" class="rm-item" data-act="surface" data-panel="${id}" aria-haspopup="dialog" aria-expanded="false" title="${esc(tx(detail))}"><span class="rm-icon">${icon(glyph, 15)}</span><span class="rm-label">${esc(tx(label))}</span></button>`).join('')}</div>
-      <button type="button" class="rm-toggle" data-act="room-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="room-menu-pop">${icon('menu', 15)}<span>Sala</span></button>
-      <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(tx(label))}</strong><small>${esc(tx(detail))}</small></span></button>`).join('')}</div>${hintMarkup(tx('nav.tools'), [
-        ['Soul', 'El criterio de esta sala. Lo leen las personas y los agentes antes de trabajar'],
-        ['Reunión', 'La reunión permanente. En escritorio queda en la columna del chat y la mesa sigue a la derecha'],
-        ['Workflows', 'Secuencias de tareas. Si un paso publica o manda algo afuera, espera un sí'],
-        ['Tools', 'Qué puede usar un agente en esta sala, y con qué riesgo'],
-        ['Agents', 'El prompt y el conocimiento de cada agente. Ahí se ajusta cómo trabaja'],
-        ['Archivos', 'Los archivos de la sala. No es el archivo de la empresa entera'],
-        ['Proyecto', 'Tareas, acuerdos y el entregable. Abrilo cuando la sala es un proyecto']
-      ])}`;
+    const signature = JSON.stringify([window.AgoraI18n?.locale, ...items.flatMap(([, key,, detail]) => [menuText(key), menuText(detail)])]);
+    if (renderMenu.signature === signature) return;
+    renderMenu.signature = signature;
+    nav.innerHTML = `<div class="rm-list">${items.map(([id, label, glyph, detail]) => `<button type="button" class="rm-item" data-act="surface" data-panel="${id}" aria-haspopup="dialog" aria-expanded="false" title="${esc(menuText(detail))}"><span class="rm-icon">${icon(glyph, 15)}</span><span class="rm-label">${esc(menuText(label))}</span></button>`).join('')}</div>
+      <button type="button" class="rm-toggle" data-act="room-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="room-menu-pop">${icon('menu', 15)}<span>${local('Sala', 'Room')}</span></button>
+      <div class="rm-pop" id="room-menu-pop" role="menu" aria-label="Herramientas de la sala" hidden>${items.map(([id, label, glyph, detail]) => `<button type="button" role="menuitem" tabindex="-1" data-act="surface" data-panel="${id}"><span class="rm-icon">${icon(glyph, 16)}</span><span><strong>${esc(menuText(label))}</strong><small>${esc(menuText(detail))}</small></span></button>`).join('')}</div>${hintMarkup(local('Herramientas de la sala', 'Room tools'), items.map(([, key,, detail]) => [menuText(key), menuText(detail)]))}`;
+  }
+
+  function wireMenu() {
+    const nav = document.getElementById('room-menu');
     nav.addEventListener('click', (event) => {
       if (event.target.closest('.rm-toggle')) toggleMenu();
     });
@@ -117,7 +125,7 @@
     panelRoom = room().id;
     view = initialView;
     const { label, glyph } = titles[name];
-    const heading = tx(label);
+    const heading = menuText(label);
     drawer.dataset.panel = name;
     drawer.innerHTML = `<div class="sf-shell"><header class="sf-head"><span class="sf-head-icon">${icon(glyph, 18)}</span><div><h2 id="sf-heading" tabindex="-1">${esc(heading)}</h2><p>${esc(room().name)}</p></div><button type="button" class="sf-close" data-sf="close" aria-label="${esc(tx('dialog.close'))} ${esc(heading)}">${icon('x', 18)}</button></header><div class="sf-body" aria-busy="true"></div></div>`;
     if (!drawer.open) drawer.showModal();
@@ -1003,13 +1011,6 @@
     const r = room();
     const workspace = window.AgoraWorkspace;
     const base = '/rooms/' + encodeURIComponent(r.id);
-    const { tasks, decisions } = workspace.extractMinutes(r.messages || []);
-    const [directory, artifacts, workflows] = ctx.live ? await Promise.all([
-      ctx.api.api.get('/spaces/current/directory'),
-      ctx.api.api.get(base + '/artifacts'),
-      ctx.api.api.get(base + '/workflows')
-    ]) : [{ people: [] }, { artifacts: [] }, { workflows: [] }];
-    if (!alive()) return;
     body.replaceChildren();
     const append = (parent, tag, text) => {
       const el = document.createElement(tag);
@@ -1032,40 +1033,47 @@
       return el;
     };
 
-    const wsSlot = document.getElementById('ws-tabs-slot');
-    const wsTabs = wsSlot || append(body, 'div', '');
-    if (wsSlot) wsSlot.replaceChildren();
+    const wsTabs = append(body, 'div', '');
     wsTabs.className = 'sf-ws-tabs';
+    wsTabs.setAttribute('role', 'group');
+    wsTabs.setAttribute('aria-label', menuText('nav.project'));
+    const active = view.tab || 'projects';
     const tabBtn = (id, label) => {
       const b = append(wsTabs, 'button', label);
       b.type = 'button';
-      b.className = 'sf-ws-tab' + ((window.__agoraWsTab || 'projects') === id ? ' is-active' : '');
-      b.onclick = () => { window.__agoraWsTab = id; renderWorkspace(body, alive); };
+      b.className = 'sf-ws-tab' + (active === id ? ' is-active' : '');
+      b.setAttribute('aria-pressed', String(active === id));
+      b.onclick = () => {
+        if (active === id) return;
+        view.tab = id;
+        load();
+        body.querySelector('.is-active')?.focus();
+      };
     };
-    tabBtn('projects', 'Proyectos');
-    tabBtn('dev', 'Desarrollo');
-
-    if ((window.__agoraWsTab || 'projects') === 'dev') {
-      const devSec = section('Estado de desarrollo');
-      const info = append(devSec, 'p', 'Cargando ramas, CI y despliegues…');
+    tabBtn('projects', menuText('nav.project'));
+    tabBtn('dev', local('Desarrollo', 'Development'));
+    if (active === 'dev') {
+      const devSec = section(local('Estado de desarrollo', 'Development status'));
+      const info = append(devSec, 'p', local('Cargando ramas, CI y despliegues…', 'Loading branches, CI and deployments…'));
       info.className = 'sf-muted';
       const dev = ctx.live ? await ctx.api.api.get(base + '/dev-status').catch(() => null) : null;
       if (!alive()) return;
       info.remove();
       if (!dev) {
-        append(devSec, 'p', 'No pudimos consultar el estado de desarrollo de esta sala.').className = 'sf-muted';
+        button(devSec, local('Reintentar', 'Retry'), load);
+        append(devSec, 'p', local('No pudimos consultar el estado de desarrollo de esta sala.', 'Could not load development status for this room.')).className = 'sf-muted';
         return;
       }
       const head = append(devSec, 'div', '');
       head.className = 'sf-dev-head';
-      append(head, 'span', dev.repo ? 'Repo: ' + dev.repo : 'Sin repositorio configurado');
-      button(head, 'Actualizar', () => renderWorkspace(body, alive));
+      append(head, 'span', dev.repo ? 'Repo: ' + dev.repo : local('Sin repositorio configurado', 'No repository configured'));
+      button(head, local('Actualizar', 'Refresh'), load);
       if (!dev.configured) {
-        append(devSec, 'p', 'Conectá github.token en Bóveda y configurá el repo de la sala para ver ramas y CI.').className = 'sf-muted';
+        append(devSec, 'p', local('Configurá el repositorio de la sala y GITHUB_TOKEN en el servidor para ver ramas y CI.', 'Configure the room repository and GITHUB_TOKEN on the server to see branches and CI.')).className = 'sf-muted';
       } else {
-        const ciLabel = { passing: 'CI OK', failing: 'CI Falló', pending: 'CI Pendiente', none: 'Sin checks' };
-        const brSec = section('Ramas y CI (' + dev.branches.length + ')');
-        if (!dev.branches.length) append(brSec, 'p', 'Sin ramas detectadas.').className = 'sf-muted';
+        const ciLabel = { passing: 'CI OK', failing: local('CI Falló', 'CI failed'), pending: local('CI Pendiente', 'CI pending'), none: local('Sin checks', 'No checks') };
+        const brSec = section(local('Ramas y CI (', 'Branches and CI (') + dev.branches.length + ')');
+        if (!dev.branches.length) append(brSec, 'p', local('Sin ramas detectadas.', 'No branches found.')).className = 'sf-muted';
         for (const b of dev.branches) {
           const row = append(brSec, 'div', '');
           row.className = 'sf-dev-row';
@@ -1074,8 +1082,8 @@
           const pill = append(row, 'span', ciLabel[b.ci] || b.ci);
           pill.className = 'sf-ci-pill is-' + b.ci;
         }
-        const prSec = section('Pull Requests abiertos (' + dev.pulls.length + ')');
-        if (!dev.pulls.length) append(prSec, 'p', 'No hay PRs abiertos.').className = 'sf-muted';
+        const prSec = section(local('Pull Requests abiertos (', 'Open pull requests (') + dev.pulls.length + ')');
+        if (!dev.pulls.length) append(prSec, 'p', local('No hay PRs abiertos.', 'No open pull requests.')).className = 'sf-muted';
         for (const p of dev.pulls) {
           const row = append(prSec, 'div', '');
           row.className = 'sf-dev-row';
@@ -1086,8 +1094,8 @@
           append(row, 'span', p.head + ' → ' + p.base + ' · ' + p.author).className = 'sf-muted';
         }
       }
-      const depSec = section('Últimos despliegues (' + (dev.deploys || []).length + ')');
-      if (!(dev.deploys || []).length) append(depSec, 'p', 'Sin despliegues registrados aún.').className = 'sf-muted';
+      const depSec = section(local('Últimos despliegues (', 'Recent deployments (') + (dev.deploys || []).length + ')');
+      if (!(dev.deploys || []).length) append(depSec, 'p', local('Sin despliegues registrados aún.', 'No deployments recorded yet.')).className = 'sf-muted';
       for (const d of (dev.deploys || [])) {
         const row = append(depSec, 'div', '');
         row.className = 'sf-dev-row';
@@ -1099,9 +1107,21 @@
       return;
     }
 
+    const { tasks, decisions } = workspace.extractMinutes(r.messages || []);
+    const [directory, artifacts, workflows] = ctx.live ? await Promise.all([
+      ctx.api.api.get('/spaces/current/directory'),
+      ctx.api.api.get(base + '/artifacts'),
+      ctx.api.api.get(base + '/workflows')
+    ]).catch(() => []) : [{ people: [] }, { artifacts: [] }, { workflows: [] }];
+    if (!alive()) return;
+    if (!directory || !artifacts || !workflows) {
+      append(body, 'p', local('No se pudieron cargar los proyectos.', 'Could not load projects.')).role = 'alert';
+      button(body, local('Reintentar', 'Retry'), load);
+      return;
+    }
     const desk = r.extra && r.extra.desk && r.extra.desk.project ? r.extra.desk : null;
     if (desk) {
-      const owners = section('Responsables');
+      const owners = section(local('Responsables', 'Owners'));
       append(owners, 'p', `Proyecto: ${desk.project.title}. Seguimiento: ${desk.project.coordinator.name}.`);
       if (!desk.tasks.length) append(owners, 'p', 'Todavía no hay tareas con responsable.');
       for (const task of desk.tasks) {
@@ -1110,7 +1130,7 @@
       }
     }
 
-    const minutes = section('Acta de la conversación');
+    const minutes = section(local('Acta de la conversación', 'Conversation minutes'));
     append(minutes, 'p', 'Ágora toma las líneas del chat que empiezan con «Tarea:», «Acción:», «Acuerdo:» o «Decisión:». Revisá el borrador antes de guardar.');
     const draft = [
       ...decisions.map(item => ({ ...item, label: 'Decisión' })),
@@ -1765,6 +1785,7 @@
     init(context) {
       ctx = context;
       renderMenu();
+      wireMenu();
       mountStaticHints();
       wire();
     },
@@ -1775,6 +1796,7 @@
       mountStaticHints();
       if (!ctx) return;
       const r = room();
+      renderMenu();
       document.getElementById('room-menu').classList.toggle('is-disabled', !r);
       if (dockState.roomId && (!r || r.id !== dockState.roomId)) leaveDock({ silent: true });
       if (!drawer.open || !r) return;
