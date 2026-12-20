@@ -137,6 +137,7 @@
     function toMessage(dto) {
       const created = new Date(dto.createdAt);
       const message = { id: dto.id, author: dto.author.id, authorType: dto.author.type, text: dto.text, time: clock(created), createdAt: dto.createdAt };
+      if (dto.direction) message.direction = dto.direction;
       if (dto.replyTo) message.replyTo = dto.replyTo;
       if (dto.artifactRevisionId) message.versionId = dto.artifactRevisionId;
       const file = (dto.attachments || [])[0];

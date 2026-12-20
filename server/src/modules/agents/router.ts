@@ -24,7 +24,7 @@ export async function writableAgents(q: Queryable, orgId: string, roomId: string
     `SELECT a.id, a.slug, a.name, a.role
        FROM room_membership m JOIN agent a ON a.id = m.principal_id AND a.org_id = $2
       WHERE m.room_id = $1 AND m.principal_type = 'agent' AND m.role = 'agent' AND a.archived_at IS NULL
-      ORDER BY m.created_at, a.name`,
+      ORDER BY m.created_at, a.name, a.id`,
     [roomId, orgId]
   );
 }

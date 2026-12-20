@@ -68,7 +68,7 @@ describe("turnos conversacionales", () => {
     expect(text).not.toContain("(vos)");
   });
 
-  it("da más tiempo al grupo, cede ante mensajes nuevos y deja pasar una mención", async () => {
+  it("el Director responde sin espera, incluso en grupo, y conserva los pedidos posteriores", async () => {
     const stopSeba = trackRoomReader(t.db, forma, t.seed.users.seba!);
     const stopOtherTab = trackRoomReader(t.db, forma, t.seed.users.seba!);
     const planned = async (text: string) => {
@@ -79,15 +79,18 @@ describe("turnos conversacionales", () => {
     };
     try {
       const solo = await planned("¿Cómo va el cartel?");
-      expect(solo.wait).toBe(1_200);
+      expect(solo.wait).toBeLessThan(1_000);
       const stopJulia = trackRoomReader(t.db, forma, t.seed.users.julia!);
       try {
         const group = await planned("¿Revisamos el cartel de nuevo?");
-        expect(group.wait).toBeGreaterThan(solo.wait!);
+        expect(group.wait).toBeLessThan(1_000);
+        expect((await messagesOf(forma)).at(-1)).toMatchObject({
+          replyTo: group.id, direction: { role: "director", phase: "running" }
+        });
         expect((await planned("@Nico, ¿qué opinás del cartel?")).wait).toBeLessThan(1_000);
         await rt.queue.drain({ ignoreDelay: true });
         const [result] = await t.db.query<{ result: unknown }>("SELECT result FROM job WHERE idempotency_key = $1", [`reply:${group.id}`]);
-        expect(result?.result).toEqual({ skipped: "conversation_turn" });
+        expect(result?.result).toHaveProperty("messageId");
       } finally {
         stopJulia();
       }
@@ -159,8 +162,12 @@ describe("runtime de agentes", () => {
     expect(after[0]).toMatchObject({
       label: "v1.3", author: { type: "agent", id: t.seed.agents.clara }, content: { color: "#166753", headline: "forma." }
     });
-    const reply = (await messagesOf(forma)).at(-1)!;
-    expect(reply).toMatchObject({
+    const turn = (await messagesOf(forma)).filter(m => m.replyTo === posted.id);
+    expect(turn).toHaveLength(3);
+    expect(turn[2]).toMatchObject({ author: { id: t.seed.agents.nico }, direction: { role: "director", phase: "done" } });
+    expect(turn[2]?.text).toContain("Siguiente paso");
+    expect(turn[1]).toMatchObject({
+      direction: { role: "specialist", phase: "done" },
       author: { type: "agent", id: t.seed.agents.clara },
       replyTo: posted.id,
       artifactRevisionId: after[0]!.id,
@@ -465,7 +472,9 @@ describe("runtime de agentes", () => {
     const marketing = t.seed.rooms.marketing!;
     await say(seba, marketing, "Agregá un punto: medir el alcance orgánico");
     await process();
-    const reply = (await messagesOf(marketing)).at(-1)!;
+    const replies = await messagesOf(marketing);
+    expect(replies.at(-1)).toMatchObject({ direction: { role: "director" } });
+    const reply = replies.at(-2)!;
     expect(reply.author).toEqual({ type: "agent", id: t.seed.agents.ines });
     const [head] = await revisionsOf(marketing, t.seed.artifacts.marketing!);
     expect((head!.content.points as string[]).at(-1)).toBe("medir el alcance orgánico");
@@ -507,8 +516,10 @@ describe("runtime de agentes", () => {
       rt.queue.faults = {};
     }
     expect(await revisionsOf(forma, poster)).toHaveLength(before.revisions + 1);
-    // el pedido + una sola respuesta
-    expect(await messagesOf(forma)).toHaveLength(before.messages + 2);
+    // Pedido, acuse inmediato, único informe y cierre, incluso tras el reintento.
+    expect((await messagesOf(forma)).slice(before.messages)).toMatchObject([
+      {author:{type:"human"}}, {direction:{phase:"running"}}, {direction:{role:"specialist"}}, {direction:{role:"director",phase:"done"}}
+    ]);
   });
 
   it("caída después del COMMIT: el reintento reutiliza lo confirmado y no duplica", async () => {
@@ -535,8 +546,8 @@ describe("runtime de agentes", () => {
     expect(revisions).toHaveLength(before.revisions + 1);
     expect(revisions[0]!.content.color).toBe("#A64732");
     const messages = await messagesOf(forma);
-    expect(messages).toHaveLength(before.messages + 2);
-    expect(messages.at(-1)!.artifactRevisionId).toBe(revisions[0]!.id);
+    expect(messages).toHaveLength(before.messages + 4);
+    expect(messages.at(-2)!.artifactRevisionId).toBe(revisions[0]!.id);
     const [job] = await t.db.query<{ status: string; attempts: number }>("SELECT status, attempts FROM job WHERE kind = 'agent.reply' ORDER BY created_at DESC LIMIT 1");
     expect(job).toMatchObject({ status: "succeeded", attempts: 3 });
   });
@@ -628,4 +639,47 @@ describe("configuración de agentes por sala", () => {
     const invalid = await julia.put(url, { temperature: 7 });
     expect(invalid.statusCode).toBe(400);
   });
+});
+
+describe("Director por sala", () => {
+  it("no interviene en menciones ni respuestas humanas", async () => {
+    const source = (await say(seba, forma, "@Julia, revisá el cartel")).json().message;
+    await seba.post(`/rooms/${forma}/messages`, { text: "Gracias, Julia", replyTo: source.id }, { "idempotency-key": "director-human" });
+    expect(await triggerOf(rt).pollOnce()).toBe(0);
+    expect((await messagesOf(forma)).at(-1)?.author.type).toBe("human");
+  });
+  it("frena antes de delegar y avisa una sola vez cuando el tope es cero", async () => {
+    await t.db.query("UPDATE room SET max_cost=0 WHERE id=$1",[forma]);
+    try {
+      const m = (await say(seba, forma, "Clara, prepará un cartel")).json().message;
+      expect(await triggerOf(rt).pollOnce()).toBe(0);
+      expect(await triggerOf(rt).pollOnce()).toBe(0);
+      expect((await messagesOf(forma)).filter(x=>x.replyTo===m.id)).toMatchObject([{direction:{role:"director",phase:"budget"}}]);
+    } finally { await t.db.query("UPDATE room SET max_cost=NULL WHERE id=$1",[forma]); }
+  });
+});
+
+it("dos especialistas y un aporte humano producen un único cierre correlacionado", async () => {
+  await t.db.query("INSERT INTO room_membership(room_id, principal_type, principal_id, role) VALUES ($1,'agent',$2,'agent') ON CONFLICT DO NOTHING",[forma,t.seed.agents.ines]);
+  const m = (await say(seba, forma, "@Clara @Ines, analizá el diseño y el contenido")).json().message;
+  expect(await triggerOf(rt).pollOnce()).toBe(2);
+  expect((await messagesOf(forma)).at(-1)).toMatchObject({replyTo:m.id,direction:{role:"director",phase:"running"}});
+  await seba.post(`/rooms/${forma}/messages`, { text: "Prioridad: estudiantes", replyTo:m.id }, { "idempotency-key":"director-context" });
+  expect(await triggerOf(rt).pollOnce()).toBe(0);
+  await rt.queue.drain({ignoreDelay:true});
+  const replies = (await messagesOf(forma)).filter(x=>x.replyTo===m.id && x.author.type==="agent");
+  expect(replies).toMatchObject([
+    {direction:{role:"director",phase:"running"}}, {direction:{role:"specialist"}},
+    {direction:{role:"specialist"}}, {direction:{role:"director",phase:"done"}}
+  ]);
+  expect(replies.at(-1)?.text).toContain("Prioridad: estudiantes");
+  expect(replies.at(-1)?.text).toContain("Siguiente paso");
+});
+
+it("distingue asignar a una persona de hablarle directamente", async () => {
+  const request = (await say(seba, forma, "Director, asignale a @Julia revisar el calendario de lanzamiento")).json().message;
+  expect(await triggerOf(rt).pollOnce()).toBe(0);
+  const [task] = await t.db.query("SELECT owner_type,owner_id,status FROM desk_task WHERE room_id=$1 AND title=$2",[forma,"revisar el calendario de lanzamiento"]);
+  expect(task).toMatchObject({owner_type:"human", owner_id:t.seed.users.julia, status:"pendiente"});
+  expect((await messagesOf(forma)).at(-1)).toMatchObject({replyTo:request.id,direction:{role:"director",phase:"done"}});
 });

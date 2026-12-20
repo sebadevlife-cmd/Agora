@@ -364,6 +364,8 @@ export async function executeTool(runtime: Runtime, input: ExecuteToolInput): Pr
     if (decision && "requireApproval" in decision) requiresApproval = true;
   }
 
+  if (job?.job.payload.directorId && (tool.risk === "external" || tool.risk === "publish" ||
+    /(?:deploy|budget|send_email|send_mail)/i.test(tool.id))) requiresApproval = true;
   const parsed = tool.input.safeParse(input.args);
   if (!parsed.success) return fail("error", "invalid_args", "Los argumentos de la herramienta no son válidos.");
   if (parsed.data && typeof parsed.data === "object" && (parsed.data as { askApproval?: unknown }).askApproval === true) requiresApproval = true;

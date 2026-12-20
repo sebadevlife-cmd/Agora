@@ -268,3 +268,47 @@ describe("Roomy etapa 4: mover trabajo sin despertar agentes", () => {
     expect(await t.db.query("SELECT 1 FROM roomy_event WHERE title = '[roomy-test] Seguimiento que pierde dueña'")).toHaveLength(0);
   });
 });
+
+it("el handoff confirmado vuelve sólo al dueño, con estado del Director y sin duplicados", async () => {
+  const { runtimeOf } = await import("../src/modules/jobs/runtime.ts");
+  const { triggerOf } = await import("../src/modules/agents/module.ts");
+  const rt = runtimeOf(t.app.agora);
+  await triggerOf(rt).pollOnce();
+  await enable("seba");
+  pendingCalls = [{ name: "handoffs.propose", args: { toRoomId: productoId, summary: "Prepará el borrador de producto" } }];
+  expect((await seba.post("/roomy/me/messages", { text: "Pedile un borrador a Producto." })).statusCode).toBe(200);
+  const c = await pendingConfirmation(seba, "handoff.propose");
+  const response = await confirmAndExecute(seba, c.id, c.payloadHash);
+  const source = response.json().result.handoff.message;
+  expect(source.direction.role).toBe("handoff");
+  await triggerOf(rt).pollOnce();
+  await rt.queue.drain({ignoreDelay:true});
+  await triggerOf(rt).pollOnce();
+  const events = await t.db.query<{user_id:string;metadata:{phase:string}}>(
+    "SELECT user_id,metadata FROM roomy_message WHERE metadata->>'sourceId'=$1 ORDER BY created_at", [source.id]);
+  expect(events.map(e=>e.metadata.phase)).toEqual(["running","done"]);
+  expect(events.every(e=>e.user_id===t.seed.users.seba)).toBe(true);
+  expect(await t.db.query("SELECT 1 FROM desk_task WHERE room_id=$1 AND owner_type='agent' AND title=$2", [productoId,"Prepará el borrador de producto"])).toHaveLength(1);
+});
+
+it("al alcanzar max_cost avisa a la sala y a Roomy sin delegar", async () => {
+  const { runtimeOf } = await import("../src/modules/jobs/runtime.ts");
+  const { triggerOf } = await import("../src/modules/agents/module.ts");
+  const rt = runtimeOf(t.app.agora);
+  await triggerOf(rt).pollOnce();
+  await enable("seba");
+  await t.db.query("UPDATE room SET max_cost=0 WHERE id=$1", [productoId]);
+  try {
+    pendingCalls = [{ name: "handoffs.propose", args: { toRoomId: productoId, summary: "Prepará otra propuesta" } }];
+    await seba.post("/roomy/me/messages", { text: "Pedile otra propuesta a Producto." });
+    const c = await pendingConfirmation(seba, "handoff.propose");
+    const result = await confirmAndExecute(seba, c.id, c.payloadHash);
+    const id = result.json().result.handoff.message.id;
+    await triggerOf(rt).pollOnce();
+    await triggerOf(rt).pollOnce();
+    expect(await t.db.query("SELECT id FROM job WHERE payload->>'messageId'=$1", [id])).toHaveLength(0);
+    expect(await t.db.query("SELECT id FROM message WHERE reply_to=$1 AND direction->>'phase'='budget'", [id])).toHaveLength(1);
+    expect(await t.db.query("SELECT user_id FROM roomy_message WHERE metadata->>'sourceId'=$1 AND metadata->>'phase'='budget'", [id]))
+      .toEqual([{ user_id:t.seed.users.seba }]);
+  } finally { await t.db.query("UPDATE room SET max_cost=NULL WHERE id=$1", [productoId]); }
+});

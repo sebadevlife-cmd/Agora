@@ -201,13 +201,15 @@ async function publishRoomyMessage(
   roomId: string,
   text: string,
   confirmationId: string,
-  header?: string
+  header?: string,
+  handoff = false
 ) {
   const { room } = await requireRoomAccess(q, actor, roomId, "write");
   const from = await ownerName(q, actor);
   const fullText = header ? `Roomy (en nombre de ${from}) — ${header}:\n${text}` : `Roomy (en nombre de ${from}):\n${text}`;
   if (fullText.length > 12000) throw badRequest("invalid_roomy_value", "El mensaje final supera el máximo de la sala.");
   const inserted = await repo.insertMessage(q, {
+    ...(handoff ? { direction: { role: "handoff" as const, phase: "running" as const } } : {}),
     id: newId(), roomId: room.id, author: actor.principal, text: fullText,
     replyTo: null, attachments: [], artifactRevisionId: null, idempotencyKey: `roomy-confirm:${confirmationId}`
   });
@@ -883,7 +885,7 @@ async function runHandoff(q: Queryable, actor: Actor, confirmationId: string, pa
     fromRoomName = room.name;
   }
   const header = fromRoomName ? `Handoff desde ${fromRoomName}` : "Handoff";
-  const { message } = await publishRoomyMessage(q, actor, toRoom.id, summary, confirmationId, header);
+  const { message } = await publishRoomyMessage(q, actor, toRoom.id, summary, confirmationId, header, true);
   const handoffId = newId();
   await q.query(
     `INSERT INTO roomy_handoff (id, org_id, user_id, from_room_id, to_room_id, summary, message_id, confirmation_id)

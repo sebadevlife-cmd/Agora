@@ -47,7 +47,7 @@ describe("respuesta de respaldo", () => {
       const messages = (await seba.get(`/rooms/${roomId}/messages?limit=100`)).json().messages as Array<{
         id: string; text: string; author: { type: string }; replyTo: string | null;
       }>;
-      const reply = messages.find((message) => message.replyTo === posted.id && message.author.type === "agent");
+      const reply = messages.findLast((message) => message.replyTo === posted.id && message.author.type === "agent");
       expect(reply).toBeDefined();
       expect(reply!.text).toContain("No tengo evidencia para confirmar que quedó listo");
       expect(reply!.text).toContain("no hubo un avance registrado en la mesa");

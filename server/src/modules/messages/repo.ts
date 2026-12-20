@@ -1,7 +1,15 @@
 import { json, type Queryable } from "../../lib/db.ts";
 import type { Principal } from "../../lib/principal.ts";
 
+export interface Direction {
+  role: "director" | "specialist" | "handoff";
+  phase: "running" | "done" | "approval" | "error" | "budget";
+  directorId?: string;
+  taskId?: string;
+}
+
 export interface MessageRow {
+  direction?: Direction | null;
   id: string;
   seq: string;
   room_id: string;
@@ -16,6 +24,7 @@ export interface MessageRow {
 }
 
 export interface NewMessage {
+  direction?: Direction;
   id: string;
   roomId: string;
   author: Principal;
@@ -29,12 +38,12 @@ export interface NewMessage {
 /** Devuelve undefined si ya existía un mensaje con esa clave en la sala. */
 export async function insertMessage(q: Queryable, message: NewMessage): Promise<MessageRow | undefined> {
   const [row] = await q.query<MessageRow>(
-    `INSERT INTO message (id, room_id, author_type, author_id, text, reply_to, attachments, artifact_revision_id, idempotency_key)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
+    `INSERT INTO message (id, room_id, author_type, author_id, text, reply_to, attachments, artifact_revision_id, idempotency_key, direction)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10::jsonb)
      ON CONFLICT (room_id, idempotency_key) DO NOTHING
      RETURNING *`,
     [message.id, message.roomId, message.author.type, message.author.id, message.text, message.replyTo,
-      json(message.attachments), message.artifactRevisionId, message.idempotencyKey]
+      json(message.attachments), message.artifactRevisionId, message.idempotencyKey, message.direction ? json(message.direction) : null]
   );
   return row;
 }

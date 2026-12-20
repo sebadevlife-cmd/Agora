@@ -844,3 +844,21 @@ export async function blockTask(q: Queryable, taskId: string, kind: string, reas
   );
   return rows.length > 0;
 }
+
+/** Vincula sólo trabajo nuevo. Nunca reasigna ni reabre una tarea existente por similitud. */
+export async function assignDirectedTask(q: Queryable, actor: Actor, roomId: string, title: string, owner: Principal) {
+  const { room } = await requireRoomAccess(q, actor, roomId, "write");
+  const clean = title.replace(/\s+/g, " ").trim().slice(0, 220);
+  if (clean.length < 3) return;
+  await q.query("SELECT id FROM room WHERE id=$1 FOR UPDATE", [roomId]);
+  const project = await ensureProject(q, { orgId: actor.orgId, roomId, title: room.name,
+    author: actor.principal, agents: [], deploying: false });
+  const sequence = await nextSequence(q, project.id, owner);
+  const [task] = await q.query<{ id: string }>(
+    `INSERT INTO desk_task(id, project_id, room_id, title, stem, status, skill, owner_type, owner_id, sequence)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(project_id, stem) DO NOTHING RETURNING id`,
+    [newId(), project.id, roomId, clean, taskStem(clean), owner.type === "human" ? "pendiente" : "en curso",
+      skillFor(clean), owner.type, owner.id, sequence]);
+  if (task) await publishDesk(q, actor, roomId);
+  return task?.id;
+}
