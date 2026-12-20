@@ -342,6 +342,38 @@ export const contentCalendarMonthly: WorkflowDefinition = {
   ]
 };
 
-export const marketingWorkflows = [growthSprint, campaignLaunch, creativeVariantsAb, leadRecoveryCallCampaign, speedToLead, dailyMarketingReport, contentCalendarMonthly];
+const gtmInputs: WorkflowDefinition["inputs"] = {
+  campaignId: { type: "string", required: true, description: "ID de la campaña de Prospección" },
+  campaignVersion: { type: "number", required: true, description: "Versión de la campaña" },
+  contactId: { type: "string", required: true, description: "ID del contacto" },
+  version: { type: "number", required: true, description: "Versión de la ficha" }
+};
+const gtmTarget = {
+  campaignId: "{{ run.inputs.campaignId }}", campaignVersion: "{{ run.inputs.campaignVersion }}",
+  contactId: "{{ run.inputs.contactId }}", version: "{{ run.inputs.version }}"
+};
+
+export const prepareLead: WorkflowDefinition = {
+  key: "gtm_prepare_lead", name: "Preparar contacto de Prospección", category: "marketing", version: 1,
+  description: "Rocío verifica el correo, Axel evalúa el encaje, Joaquín prepara el borrador y Tomás revisa los próximos pasos.",
+  inputs: gtmInputs,
+  steps: [
+    tool("verificar", "Verificar con Hunter", "gtm.verify", gtmTarget, { role: "mkt-revops" }),
+    { id: "verificado", type: "condition", name: "¿Dirección válida?", when: { path: "steps.verificar.output.data.verified", op: "eq", value: "valid" }, then: "next", else: "plan" },
+    tool("calificar", "Puntuar encaje", "gtm.qualify", { ...gtmTarget, version: "{{ steps.verificar.output.data.version }}", byScore: true }, { role: "mkt-sdr" }),
+    { id: "descartado", type: "condition", name: "¿Ya se descartó?", when: { path: "steps.calificar.output.data.priority", op: "eq", value: "discard" }, then: "plan" },
+    tool("redactar", "Preparar borrador y respetar ediciones", "gtm.draft", { ...gtmTarget, version: "{{ steps.calificar.output.data.version }}", fromProfile: true }, { role: "mkt-copy" }),
+    tool("plan", "Revisar próximos pasos", "gtm.plan", { campaignId: gtmTarget.campaignId }, { role: "mkt-automation" })
+  ]
+};
+
+export const syncLead: WorkflowDefinition = {
+  key: "gtm_sync_replies", name: "Revisar respuestas de Prospección", category: "marketing", version: 1,
+  description: "Lucía comprueba los hilos del contacto en Gmail con autorización del titular.",
+  inputs: gtmInputs,
+  steps: [tool("bandeja", "Consultar respuestas en Gmail", "gtm.sync_replies", gtmTarget, { role: "mkt-lifecycle" })]
+};
+
+export const marketingWorkflows = [prepareLead, syncLead, growthSprint, campaignLaunch, creativeVariantsAb, leadRecoveryCallCampaign, speedToLead, dailyMarketingReport, contentCalendarMonthly];
 
 for (const workflow of marketingWorkflows) registerWorkflowTemplate(workflow);

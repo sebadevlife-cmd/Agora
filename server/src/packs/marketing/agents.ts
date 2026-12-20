@@ -1,4 +1,5 @@
 import { CORE_TOOL_IDS } from "../../modules/agents/config.ts";
+import { skills, skillIds } from "../../modules/prospecting/skills.ts";
 import { registerAgentTemplate, type AgentTemplate } from "../../modules/packs/index.ts";
 
 /**
@@ -728,5 +729,13 @@ export const MARKETING_TEMPLATE_KEYS = marketingAgentTemplates.map((template) =>
 /** Para el router de modelos: qué tipo de tarea hace cada plantilla. */
 export const marketingTaskType = (templateKey: string | null | undefined): MarketingTaskType | null =>
   marketingAgentTemplates.find((template) => template.key === templateKey)?.taskType ?? null;
+
+for (const template of marketingAgentTemplates) {
+  const ids = skillIds(template.key);
+  if (!ids.length) continue;
+  template.toolIds = [...new Set([...(template.toolIds ?? []), ...ids])];
+  const keywords = skills.filter(s => s.role === template.key).flatMap(s => s.keywords);
+  template.routing = { ...template.routing, keywords: [...new Set([...(template.routing?.keywords ?? []), ...keywords])] };
+}
 
 for (const { squad: _squad, taskType: _taskType, ...template } of marketingAgentTemplates) registerAgentTemplate(template);

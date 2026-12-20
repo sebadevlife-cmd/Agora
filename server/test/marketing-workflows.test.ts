@@ -70,9 +70,9 @@ describe("registro del pack Marketing", () => {
     expect(new Set(marketingAgentTemplates.map((a) => a.squad))).toEqual(new Set(["adquisicion", "retencion", "conversion", "transversal"]));
   });
 
-  it("los 7 flujos validan, usan tools y roles existentes y toda publicación pasa por aprobación", () => {
+  it("los 9 flujos validan, usan tools y roles existentes y toda publicación pasa por aprobación", () => {
     expect(marketingWorkflows.map((w) => w.key).sort()).toEqual([
-      "campaign_launch", "content_calendar_monthly", "creative_variants_ab", "daily_marketing_report", "growth_sprint", "lead_recovery_call_campaign", "speed_to_lead"
+      "campaign_launch", "content_calendar_monthly", "creative_variants_ab", "daily_marketing_report", "growth_sprint", "gtm_prepare_lead", "gtm_sync_replies", "lead_recovery_call_campaign", "speed_to_lead"
     ]);
     for (const workflow of marketingWorkflows) {
       expect(() => parseDefinition(workflow, { toolExists: (id) => Boolean(getTool(id)) }), workflow.key).not.toThrow();

@@ -219,6 +219,8 @@ export function registerApprovalGate(gate: ApprovalGate): void {
 }
 
 export interface ToolPolicyInput {
+  /** Untrusted, before schema validation. Policies must validate any fields they inspect. */
+  args: unknown;
   db: Db;
   actor: Actor;
   roomId: string;
@@ -383,7 +385,7 @@ export async function executeTool(runtime: Runtime, input: ExecuteToolInput): Pr
   if (tool.risk !== "read" && room.archived_at) return fail("denied", "room_archived", "La sala está archivada y no admite cambios.");
   let requiresApproval = setting.requiresApproval;
   for (const policy of toolPolicies) {
-    const decision = await policy({ db, actor, roomId: room.id, role, tool, requiresApproval });
+    const decision = await policy({ db, actor, roomId: room.id, role, tool, requiresApproval, args: input.args });
     if (decision && "deny" in decision) return fail("denied", decision.deny.code, decision.deny.message);
     if (decision && "skipApproval" in decision) requiresApproval = false;
     if (decision && "requireApproval" in decision) requiresApproval = true;
@@ -424,7 +426,10 @@ export async function executeTool(runtime: Runtime, input: ExecuteToolInput): Pr
         `Rechazaron el uso de «${tool.name}»${approval.reason ? `: ${approval.reason}` : "."}`);
       return job.commitStep(resultKey, async () => result);
     }
-    if (approval.args_hash !== argsHash) return fail("denied", "approval_mismatch", "Los argumentos no coinciden con los aprobados.");
+    if (approval.tool_id !== tool.id || approval.requested_by_id !== actor.principal.id ||
+        approval.requested_by_type !== actor.principal.type || approval.args_hash !== argsHash) {
+      return fail("denied", "approval_mismatch", "La acción no coincide con la aprobada.");
+    }
   }
 
   const revealed: string[] = [];

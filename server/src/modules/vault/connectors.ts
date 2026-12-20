@@ -23,6 +23,17 @@ export type ConnectorState = "conectado" | "sin-conectar";
  */
 export const CONNECTOR_CATALOG: ConnectorDef[] = [
   {
+    id: "prospecting",
+    name: "Prospección",
+    group: "Marketing",
+    summary: "Búsqueda, verificación, envíos autorizados y respuestas.",
+    fields: [
+      { name: "gtm.hunter", label: "Hunter", hint: "Clave de Hunter para buscar y verificar correos." },
+      { name: "gtm.brevo", label: "Brevo", hint: "JSON con apiKey, senderName y senderEmail. Solo contactos con permiso.", multiline: true },
+      { name: "gtm.inbound", label: "Respuestas", hint: "Token aleatorio compartido con tu automatización de respuestas (mínimo 32 caracteres)." }
+    ]
+  },
+  {
     id: "github",
     name: "GitHub",
     group: "Código",

@@ -12,6 +12,7 @@ import { getTool, toolJsonSchema } from "../tools/registry.ts";
 import { INVENTORY_TOOL } from "../tools/inventory.ts";
 import { observe, type SnapDecision } from "./snap.ts";
 import { activityPhrase } from "./activity.ts";
+import { selectGtmTools } from "../prospecting/skills.ts";
 import { executeTool, usableTools, type ToolResult } from "../tools/service.ts";
 import { loadAgentConfig, type AgentConfig } from "./config.ts";
 import { buildContext, type ContextSection } from "./context.ts";
@@ -440,6 +441,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     config.toolIds = [...new Set([...config.toolIds, "ops.server_read"])];
   }
 
+  config.toolIds = selectGtmTools(config.toolIds, room.slug, input.instruction);
   await job.progress("Leyendo el contexto de la sala", { activity: activityPhrase({ jobId: job.job.id, phase: "context" }) });
   const directorId = job.job.payload.directorId as string | undefined;
   const delegated = directorId && directorId !== agent.id;
