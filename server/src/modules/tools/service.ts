@@ -151,7 +151,7 @@ export interface ApprovalRow {
   args_hash: string;
   job_id: string;
   step_key: string;
-  status: "pending" | "approved" | "rejected";
+  status: "pending" | "approved" | "rejected" | "expired";
   reason: string;
   decided_by_type: "human" | "agent" | null;
   decided_by_id: string | null;
@@ -292,6 +292,31 @@ export async function decideApproval(db: Db, actor: Actor, roomId: string, appro
   return db.tx((q) => decideApprovalTx(q, actor, roomId, approvalId, decision, reason));
 }
 
+/** Una aprobación sin decisión durante 24 horas vence y libera el trabajo que la esperaba. */
+export async function expireOverdueApprovals(db: Db, now = new Date()): Promise<number> {
+  const due = await db.query<{ id: string }>(
+    "SELECT id FROM tool_approval WHERE status = 'pending' AND expires_at <= $1 ORDER BY expires_at LIMIT 50",
+    [now]
+  );
+  let expired = 0;
+  for (const item of due) {
+    await db.tx(async (q) => {
+      const [row] = await q.query<ApprovalRow>(
+        `UPDATE tool_approval
+            SET status = 'expired', reason = 'Venció sin decisión humana.', decided_at = now()
+          WHERE id = $1 AND status = 'pending' RETURNING *`,
+        [item.id]
+      );
+      if (!row) return;
+      await resumeTx(q, row.job_id);
+      expired += 1;
+      const dto = toApprovalDto(row);
+      await emit(q, { orgId: row.org_id, roomId: row.room_id, type: ToolEvents.approvalDecided, payload: { approval: dto }, actor: { type: "human", id: row.requested_by_id } });
+    });
+  }
+  return expired;
+}
+
 // --- Ejecución --------------------------------------------------------------
 
 export type ToolResult =
@@ -365,7 +390,11 @@ export async function executeTool(runtime: Runtime, input: ExecuteToolInput): Pr
   }
 
   const parsed = tool.input.safeParse(input.args);
-  if (!parsed.success) return fail("error", "invalid_args", "Los argumentos de la herramienta no son válidos.");
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const field = issue?.path.length ? ` (${issue.path.join(".")})` : "";
+    return fail("error", "invalid_args", `Los argumentos de la herramienta no son válidos${field}: ${issue?.message ?? "revisá los datos"}.`);
+  }
   if (parsed.data && typeof parsed.data === "object" && (parsed.data as { askApproval?: unknown }).askApproval === true) requiresApproval = true;
 
   if (requiresApproval) {
@@ -383,6 +412,11 @@ export async function executeTool(runtime: Runtime, input: ExecuteToolInput): Pr
       return row!;
     });
     if (approval.status === "pending") throw new ApprovalPending(approval.id, tool.id);
+    if (approval.status === "expired") {
+      const result = await fail("rejected", "approval_expired",
+        `Venció la aprobación de «${tool.name}» sin decisión humana. Pedí el paso de nuevo o seguí por otro camino.`);
+      return job.commitStep(resultKey, async () => result);
+    }
     if (approval.status === "rejected") {
       const result = await fail("rejected", "approval_rejected",
         `Rechazaron el uso de «${tool.name}»${approval.reason ? `: ${approval.reason}` : "."}`);

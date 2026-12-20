@@ -90,7 +90,10 @@ export async function postMessage(db: Db, actor: Actor, roomId: string, input: P
     }
     await linkFilesToMessage(q, drive.fileIds, row.id);
     const message = toMessageDto(row);
-    const desk = await syncDeskMessage(q, { orgId: actor.orgId, roomId: room.id, author: actor.principal, text });
+    const desk = await syncDeskMessage(q, {
+      orgId: actor.orgId, roomId: room.id, author: actor.principal, text,
+      humanCanWrite: actor.principal.type === "human"
+    });
     const reply = actor.principal.type === "agent" && input.replyJobId ? { replyJobId: input.replyJobId } : {};
     await emit(q, { orgId: actor.orgId, roomId: room.id, type: MessageEvents.created, payload: { message, ...reply, ...(desk ? { desk } : {}) }, actor: actor.principal });
     return { message, created: true };

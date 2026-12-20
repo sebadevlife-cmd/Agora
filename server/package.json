@@ -14,10 +14,14 @@
     "migrate": "tsx src/scripts/migrate.ts",
     "seed": "tsx src/scripts/seed.ts",
     "db:reset": "tsx src/scripts/reset.ts",
+    "db:restore": "tsx src/scripts/restore.ts",
+    "db:doctor": "tsx src/scripts/doctor.ts",
+    "skills:sync": "tsx src/scripts/skills-sync.ts",
     "db:wire": "tsx src/scripts/pgwire.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "check": "npm run typecheck && npm run test"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",

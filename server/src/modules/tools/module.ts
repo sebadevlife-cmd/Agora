@@ -15,7 +15,7 @@ const putBody = z.object({
   config: z.record(z.string(), z.unknown()).optional()
 });
 const decisionBody = z.object({ reason: z.string().max(500).optional(), comment: z.string().max(500).optional() }).optional();
-const listQuery = z.object({ status: z.enum(["pending", "approved", "rejected"]).optional() });
+const listQuery = z.object({ status: z.enum(["pending", "approved", "rejected", "expired"]).optional() });
 const auditQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) });
 
 export default defineModule({

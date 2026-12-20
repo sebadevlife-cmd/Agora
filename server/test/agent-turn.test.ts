@@ -20,6 +20,8 @@ describe("idioma del turno y adjuntos", () => {
     expect(prompt).toMatch(/idioma del último mensaje/);
     expect(prompt).toMatch(/voseo/);
     expect(prompt).toMatch(/inglés/);
+    expect(prompt).toMatch(/1200 caracteres/);
+    expect(prompt).toMatch(/informe/);
     expect(wroteSpanish("como se soluciona?")).toBe(true);
     for (const line of CANNED) expect(acceptOfflineReply("como se soluciona?", line, false)).toBe(false);
 

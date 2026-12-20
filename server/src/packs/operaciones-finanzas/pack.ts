@@ -1,4 +1,5 @@
 import { defineDepartment } from "../_shared/department.ts";
+import { SKILLS_BY_PACK } from "../../modules/skills/assignments.ts";
 import { budgetSchema, cashflowForecastSchema, invoiceBatchSchema, purchaseRequestSchema } from "./artifacts.ts";
 import "./tools.ts";
 
@@ -9,6 +10,7 @@ export default defineDepartment({
   pack: "operaciones-finanzas",
   department: "Operaciones & Finanzas",
   order: 1220,
+  skills: SKILLS_BY_PACK["operaciones-finanzas"],
   room: {
     slug: "finanzas",
     name: "Operaciones & Finanzas",

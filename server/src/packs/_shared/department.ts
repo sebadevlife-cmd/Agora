@@ -70,6 +70,8 @@ export interface DepartmentSpec {
   workflows: DepartmentWorkflow[];
   mainWorkflow: string;
   tools: string[];
+  /** Skills de wondelai que recibe la sala al sembrarse. */
+  skills?: readonly string[];
   sample: { type: string; title: string; author: string; content: Record<string, unknown>; message: string };
   /** Referencias a otros packs, resueltas una vez cargados todos los módulos. */
   setup?: () => void;

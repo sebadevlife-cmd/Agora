@@ -6,9 +6,10 @@ import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
 import { findPeople, personKey } from "../../lib/people.ts";
-import { agentWakes, editDeskTask } from "../desk/ownership.ts";
-import { raiseAlert, resolveUnblocked } from "../alerts/service.ts";
-import { sweepAlerts } from "../alerts/lifecycle.ts";
+import { activeTaskOf, agentWakes, editDeskTask } from "../desk/ownership.ts";
+import { blockAndAlert, raiseAlert, resolveUnblocked } from "../alerts/service.ts";
+import { afterTaskTurn, sweepAlerts, TASK_WAKES } from "../alerts/lifecycle.ts";
+import { expireOverdueApprovals } from "../tools/service.ts";
 import { releaseStaleDeployRuns } from "../../packs/ai-factory/deploy-runs.ts";
 import { blockedAlertText, blockNote, type BlockedItem } from "./blocked-alerts.ts";
 import { agentHasTools, holderOfTools, toolsForTask } from "./task-tools.ts";
@@ -242,7 +243,7 @@ async function claimInbox(runtime: Runtime, now: Date): Promise<number> {
         AND NOT EXISTS (
           SELECT 1 FROM job
            WHERE job.room_id = agent_inbox.room_id AND job.agent_id = agent_inbox.agent_id
-             AND job.kind = ANY($2::text[]) AND job.status IN ('queued', 'running', 'waiting')
+             AND job.kind = ANY($2::text[]) AND job.status IN ('queued', 'running')
         )
       ORDER BY created_at
       LIMIT 20`,
@@ -261,7 +262,7 @@ async function claimInbox(runtime: Runtime, now: Date): Promise<number> {
       );
       if (!locked) return;
       const [busy] = await q.query(
-        `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running', 'waiting')`,
+        `SELECT 1 FROM job WHERE room_id = $1 AND agent_id = $2 AND kind = ANY($3::text[]) AND status IN ('queued', 'running')`,
         [locked.room_id, locked.agent_id, BUSY]
       );
       if (busy) return;
@@ -1090,8 +1091,12 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
     if (task.status === "bloqueado") {
       const note = blockNote(task.details, task.title);
       if (!note && owner?.type === "agent") {
-        if (await wakeNextStep(runtime, task, owner as { type: "agent"; id: string }, bucket, now)) touched += 1;
-        continue;
+        // Si el responsable agotó los pedidos de «Próximo paso», la tarea pasa al aviso de una persona.
+        const step = await wakeNextStep(runtime, task, owner as { type: "agent"; id: string }, bucket, now);
+        if (step !== "capped") {
+          if (step === "sent") touched += 1;
+          continue;
+        }
       }
       const group = grouped.get(task.project_id) ?? {
         projectTitle: task.project_title,
@@ -1150,7 +1155,19 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
           WHERE room_id = $1 AND agent_id = $2 AND summary = 'Vigilancia de tarea' AND created_at >= $3::timestamptz - interval '2 hours'`,
         [task.room_id, owner.id, now]
       );
-      if ((prior?.n ?? 0) >= SENTINEL_CAP) continue;
+      if ((prior?.n ?? 0) >= SENTINEL_CAP) {
+        // El tope de despertares no deja la tarea muda: avisa a una persona para que la destrabe.
+        await raiseAlert(runtime.db, {
+          orgId: task.org_id, roomId: task.room_id, kind: "stuck",
+          taskId: task.id, projectId: task.project_id, agentId: owner.id,
+          title: `Tarea sin avance: ${task.title}`.slice(0, 220),
+          reason: `«${task.title}» (${task.project_title}) llevaba ${minutes} minutos sin actividad y ya la desperté ${SENTINEL_CAP} veces en 2 horas.`,
+          needed: `${ownerName ?? "El responsable"} no está avanzando. Revisá la tarea: Reintentar para que la retome, reasignala o partila en pasos más chicos.`,
+          dedupeKey: `watch_cap:${task.id}`
+        });
+        touched += 1;
+        continue;
+      }
       const saved = await enqueueInbox(runtime.db, { orgId: task.org_id, principal: owner }, task.room_id, owner.id, {
         source: "schedule",
         summary: "Vigilancia de tarea",
@@ -1202,13 +1219,13 @@ export async function watchTasks(runtime: Runtime, now = new Date()): Promise<nu
 }
 
 /** El detalle no dice el bloqueo ni el próximo paso: lo escribe el responsable. */
-async function wakeNextStep(runtime: Runtime, task: WatchTaskRow, owner: { type: "agent"; id: string }, bucket: number, now: Date): Promise<boolean> {
+async function wakeNextStep(runtime: Runtime, task: WatchTaskRow, owner: { type: "agent"; id: string }, bucket: number, now: Date): Promise<"sent" | "duplicate" | "capped"> {
   const [prior] = await runtime.db.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM agent_inbox
       WHERE room_id = $1 AND agent_id = $2 AND summary = 'Próximo paso' AND created_at >= $3::timestamptz - interval '2 hours'`,
     [task.room_id, owner.id, now]
   );
-  if ((prior?.n ?? 0) >= SENTINEL_CAP) return false;
+  if ((prior?.n ?? 0) >= SENTINEL_CAP) return "capped";
   const saved = await enqueueInbox(runtime.db, { orgId: task.org_id, principal: owner }, task.room_id, owner.id, {
     source: "schedule",
     summary: "Próximo paso",
@@ -1219,7 +1236,7 @@ async function wakeNextStep(runtime: Runtime, task: WatchTaskRow, owner: { type:
     ].join("\n").slice(0, 4000),
     idempotencyKey: `next-step:${task.id}:${bucket}`
   });
-  return saved.created;
+  return saved.created ? "sent" : "duplicate";
 }
 
 interface ProjectWatchRow {
@@ -1277,7 +1294,19 @@ export async function watchProjects(runtime: Runtime, now = new Date()): Promise
           WHERE room_id = $1 AND agent_id = $2 AND summary = 'Control de proyecto' AND created_at >= $3::timestamptz - interval '2 hours'`,
         [project.room_id, project.coordinator_id, now]
       );
-      if ((prior?.n ?? 0) >= SENTINEL_CAP) continue;
+      if ((prior?.n ?? 0) >= SENTINEL_CAP) {
+        // Si el coordinador agotó sus despertares, el proyecto pasa a una persona.
+        await raiseAlert(runtime.db, {
+          orgId: project.org_id, roomId: project.room_id, kind: "stuck", projectId: project.id,
+          agentId: project.coordinator_id,
+          title: `Proyecto sin avance: ${project.title}`.slice(0, 220),
+          reason: `El proyecto «${project.title}» sigue abierto con ${open.length} tarea(s) sin cerrar y su coordinador agotó ${SENTINEL_CAP} controles en 2 horas.\n${list}`.slice(0, 1200),
+          needed: "Revisá qué falta, reasigná lo que no tiene dueño y destrabá lo bloqueado. El aviso se repite hasta que todas las tareas estén listas.",
+          dedupeKey: `watch_cap:project:${project.id}`
+        });
+        touched += 1;
+        continue;
+      }
       const saved = await enqueueInbox(runtime.db, { orgId: project.org_id, principal: { type: "agent", id: project.coordinator_id } }, project.room_id, project.coordinator_id, {
         source: "schedule",
         summary: "Control de proyecto",
@@ -1307,6 +1336,7 @@ export async function watchProjects(runtime: Runtime, now = new Date()): Promise
 
 /** Aprobaciones que llevan rato pendientes: una entrada con dueño y la acción concreta. */
 export async function watchPendingApprovals(runtime: Runtime, now = new Date()): Promise<number> {
+  const expired = await expireOverdueApprovals(runtime.db, now);
   const rows = await runtime.db.query<{
     id: string; org_id: string; room_id: string; tool_id: string; requested_by_type: "human" | "agent";
     requested_by_id: string; job_id: string; created_at: Date;
@@ -1315,10 +1345,11 @@ export async function watchPendingApprovals(runtime: Runtime, now = new Date()):
        FROM tool_approval a JOIN room r ON r.id = a.room_id AND r.archived_at IS NULL
       WHERE a.status = 'pending' AND r.always_on_paused = false
         AND a.created_at <= $1::timestamptz - interval '15 minutes'
+        AND a.expires_at > $1
       LIMIT 20`,
     [now]
   );
-  let touched = 0;
+  let touched = expired;
   for (const approval of rows) {
     const tool = approval.tool_id;
     const alert = await raiseAlert(runtime.db, {
@@ -1329,7 +1360,10 @@ export async function watchPendingApprovals(runtime: Runtime, now = new Date()):
       needed: `Aprobá o rechazá ${tool} en Aprobaciones. Si falta contexto, pedí la evidencia antes de decidir.`,
       dedupeKey: `approval:${approval.id}`
     });
-    if (alert.created) touched += 1;
+    if (alert.created) {
+      touched += 1;
+      await runtime.db.query("UPDATE tool_approval SET escalated_at = now() WHERE id = $1 AND escalated_at IS NULL", [approval.id]);
+    }
   }
   await runtime.db.query(
     `UPDATE alert SET status = 'resolved', resolved_at = now()
@@ -1416,6 +1450,14 @@ registerJobHandler(AGENT_WAKE_JOB, {
     const { job, runtime } = ctx;
     const inboxId = String(job.payload.inboxId ?? "");
     const instruction = String(job.payload.instruction ?? "");
+    // Un despertar de la mesa continúa la tarea apenas termina esta vuelta. Sin esto el ciclo
+    // dependía sólo de los vigilantes y la tarea podía quedarse esperando sin motivo.
+    const [inbox] = isUuid(inboxId)
+      ? await runtime.db.query<{ summary: string }>("SELECT summary FROM agent_inbox WHERE id = $1", [inboxId])
+      : [];
+    const before = inbox && TASK_WAKES.has(inbox.summary) && job.room_id && job.agent_id
+      ? await activeTaskOf(runtime.db, job.room_id, job.agent_id)
+      : null;
     const result = await runAgent(runtime, ctx, {
       orgId: job.org_id,
       roomId: job.room_id!,
@@ -1424,14 +1466,50 @@ registerJobHandler(AGENT_WAKE_JOB, {
       postReply: false,
       taskContext: WAKE_CONTEXT
     });
-    return ctx.commitStep("deliver", async (tx) => deliverWake(tx, job, inboxId, result.text));
+    const delivered = await ctx.commitStep("deliver", async (tx) => deliverWake(tx, job, inboxId, result.text));
+    if (before) {
+      try {
+        await ctx.memo("desk-continue", async () => afterTaskTurn(runtime.db, {
+          orgId: job.org_id,
+          roomId: job.room_id!,
+          agentId: job.agent_id!,
+          jobId: job.id,
+          before,
+          calls: result.toolCalls
+        }));
+      } catch (error) {
+        runtime.log.warn?.({ err: error, jobId: job.id }, "No se pudo continuar la tarea después del despertar");
+      }
+    }
+    return delivered;
   },
-  async onFailed(runtime, job) {
+  async onFailed(runtime, job, error) {
     const inboxId = String(job.payload.inboxId ?? "");
     if (!isUuid(inboxId)) return;
     await runtime.db.query("UPDATE agent_inbox SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'claimed'", [inboxId]);
+    await failTaskWake(runtime, job, error);
   }
 });
+
+/** Un despertar de tarea que falla de forma definitiva frena la tarea con un aviso para una persona. */
+export async function failTaskWake(runtime: Runtime, job: Pick<JobRow, "org_id" | "room_id" | "agent_id" | "payload">, error: { code: string; message: string }): Promise<boolean> {
+  const inboxId = String(job.payload.inboxId ?? "");
+  if (!isUuid(inboxId) || !job.room_id || !job.agent_id) return false;
+  const [inbox] = await runtime.db.query<{ summary: string }>("SELECT summary FROM agent_inbox WHERE id = $1", [inboxId]);
+  if (!inbox || !TASK_WAKES.has(inbox.summary)) return false;
+  const task = await activeTaskOf(runtime.db, job.room_id, job.agent_id);
+  if (!task || task.status === "bloqueado") return false;
+  await blockAndAlert(runtime.db, {
+    orgId: job.org_id,
+    roomId: job.room_id,
+    agentId: job.agent_id,
+    task,
+    kind: "stuck",
+    reason: `La sesión del agente falló: ${error.message}`.slice(0, 300),
+    needed: "Revisá la credencial o el error y usá Reintentar en la tarea."
+  });
+  return true;
+}
 
 async function deliverWake(tx: Db, job: JobRow, inboxId: string, text: string) {
   const actor: Actor = { orgId: job.org_id, principal: { type: "agent", id: job.agent_id! } };
@@ -1439,16 +1517,24 @@ async function deliverWake(tx: Db, job: JobRow, inboxId: string, text: string) {
     "SELECT outcome, body FROM agent_outbox WHERE job_id = $1",
     [job.id]
   );
-  const outcome = chosen?.outcome ?? inferOutcome(text);
+  let outcome = chosen?.outcome ?? inferOutcome(text);
   const body = stripToolEcho(chosen?.body || text);
   let messageId: string | null = null;
   if (outcome !== "silent" && body) {
-    const posted = outcome === "confirm" ? `Para seguir necesito un sí:\n\n${body}` : body;
-    const { message } = await messages.postMessage(tx, actor, job.room_id!, {
-      idempotencyKey: `job:${job.id}:wake`,
-      text: posted.slice(0, 12_000)
-    });
-    messageId = message.id;
+    const posted = (outcome === "confirm" ? `Para seguir necesito un sí:\n\n${body}` : body).slice(0, 12_000);
+    const [last] = await tx.query<{ text: string }>(
+      "SELECT text FROM message WHERE room_id = $1 AND author_type = 'agent' AND author_id = $2 ORDER BY seq DESC LIMIT 1",
+      [job.room_id, job.agent_id]
+    );
+    if (last && last.text.trim() === posted.trim()) {
+      outcome = "silent";
+    } else {
+      const { message } = await messages.postMessage(tx, actor, job.room_id!, {
+        idempotencyKey: `job:${job.id}:wake`,
+        text: posted
+      });
+      messageId = message.id;
+    }
   }
   await tx.query(
     `INSERT INTO agent_outbox (id, org_id, room_id, agent_id, job_id, inbox_id, outcome, body, message_id)
@@ -1514,7 +1600,7 @@ export async function stopRoomJobs(db: Db, actor: Actor, roomId: string) {
     const { room, role } = await requireRoomAccess(q, actor, roomId);
     editor(actor, role);
     const jobs = await q.query("UPDATE job SET status = 'cancelled' WHERE room_id = $1 AND status IN ('queued', 'running', 'waiting') RETURNING id", [room.id]);
-    await q.query("UPDATE agent_timer SET status = 'cancelled' WHERE room_id = $1 AND status = 'pending'", [room.id]);
+    await q.query("UPDATE agent_timer SET status = 'cancelled' WHERE room_id = $1 AND status = 'armed'", [room.id]);
     await q.query("UPDATE agent_inbox SET status = 'cancelled' WHERE room_id = $1 AND status = 'pending'", [room.id]);
     await publishPulse(q, actor.orgId, room.id);
     return { stopped: jobs.length, pulse: await roomPulse(q, room.id) };
@@ -1526,12 +1612,28 @@ export async function setRoomAutonomy(db: Db, actor: Actor, roomId: string, leve
     const { room, role } = await requireRoomAccess(q, actor, roomId);
     editor(actor, role);
     await q.query("UPDATE room SET autonomy_level = $2 WHERE id = $1", [room.id, level]);
-    const ghWrite = ["github.create_branch", "github.commit_files", "github.open_pr", "github.merge_pr"];
-    const opsDeploy = ["deploy.trigger", "ops.restart_agora"];
-    const ghApproval = level === "supervised";
-    const opsApproval = level !== "autonomous";
-    await q.query("UPDATE room_tool_setting SET requires_approval = $3, updated_at = now() WHERE room_id = $1 AND tool_id = ANY($2::text[])", [room.id, ghWrite, ghApproval]);
-    await q.query("UPDATE room_tool_setting SET requires_approval = $3, updated_at = now() WHERE room_id = $1 AND tool_id = ANY($2::text[])", [room.id, opsDeploy, opsApproval]);
+    // El modo reparte qué escrituras del repositorio corren solas. Fusionar, desplegar o reiniciar
+    // producción son puertas duras: siempre necesitan una aprobación humana registrada, así que
+    // su aprobación queda encendida en todos los modos (si se apagara, la tool se negaría con
+    // approval_required y no habría forma de aprobar el paso).
+    const ghWrite = ["github.create_branch", "github.commit_files", "github.open_pr"];
+    const ghGate = ["github.merge_pr"];
+    const opsGate = ["deploy.trigger", "ops.deploy", "ops.restart_agora"];
+    const settings: Array<[string[], boolean]> = [
+      [ghWrite, level === "supervised"],
+      [ghGate, true],
+      [opsGate, true]
+    ];
+    for (const [toolIds, requiresApproval] of settings) {
+      for (const toolId of toolIds) {
+        await q.query(
+          `INSERT INTO room_tool_setting (room_id, tool_id, enabled, requires_approval, config, updated_by_type, updated_by_id)
+           VALUES ($1, $2, NULL, $3, '{}'::jsonb, 'human', $4)
+           ON CONFLICT (room_id, tool_id) DO UPDATE SET requires_approval = EXCLUDED.requires_approval, updated_at = now()`,
+          [room.id, toolId, requiresApproval, actor.principal.id]
+        );
+      }
+    }
     await publishPulse(q, actor.orgId, room.id);
     return roomPulse(q, room.id);
   });

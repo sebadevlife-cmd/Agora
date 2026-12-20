@@ -4,6 +4,7 @@ import type { Actor } from "../../lib/principal.ts";
 import { saveProfile } from "../../modules/agents/config.ts";
 import * as messages from "../../modules/messages/service.ts";
 import { registerPackSeed, type DemoSeed } from "../../modules/packs/index.ts";
+import { ensureRoomSkills, SKILLS_BY_PACK } from "../../modules/skills/assignments.ts";
 import * as rooms from "../../modules/rooms/service.ts";
 import { createScheduleTx } from "../../modules/schedules/service.ts";
 import { getSoul, saveSoul } from "../../modules/soul/service.ts";
@@ -131,6 +132,7 @@ export async function ensureMarketingSpecialists(db: Db): Promise<Array<{ orgId:
   const placed: Array<{ orgId: string; agents: number }> = [];
   for (const row of roomsFound) {
     const seba: Actor = { orgId: row.org_id, principal: { type: "human", id: row.user_id } };
+    await ensureRoomSkills(db, { orgId: row.org_id, roomId: row.room_id, keys: SKILLS_BY_PACK.marketing, by: seba.principal });
     const ids: string[] = [];
     for (const member of SQUAD_SEED) {
       const id = await ensureAgent(db, row.org_id, member);
@@ -223,6 +225,7 @@ export async function seedMarketing(db: Db, seed: DemoSeed): Promise<void> {
   const roomId = seed.rooms.marketing;
   if (!sebaId || !roomId) return;
   const seba: Actor = { orgId: seed.orgId, principal: { type: "human", id: sebaId } };
+  await ensureRoomSkills(db, { orgId: seed.orgId, roomId, keys: SKILLS_BY_PACK.marketing, by: seba.principal });
 
   const ids = new Map<string, string>();
   for (const member of SQUAD_SEED) {

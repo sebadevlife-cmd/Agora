@@ -3,7 +3,7 @@ import { z } from "zod";
 import { registerJobHandler } from "../src/modules/jobs/queue.ts";
 import { runtimeOf, type Runtime } from "../src/modules/jobs/runtime.ts";
 import { registerTool } from "../src/modules/tools/registry.ts";
-import { executeTool } from "../src/modules/tools/service.ts";
+import { executeTool, expireOverdueApprovals } from "../src/modules/tools/service.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
 import { client, type RuntimeClient } from "./runtime-support.ts";
 
@@ -181,6 +181,25 @@ describe("registro y política de tools", () => {
     expect(done.status).toBe("succeeded");
     expect(done.result).toMatchObject({ ok: false, error: { code: "approval_rejected", message: "Rechazaron el uso de «Publicar afuera»: Todavía no" } });
     expect(published).toEqual(["Lanzamos la web"]);
+  });
+
+  it("una aprobación vencida libera el trabajo y no publica", async () => {
+    const { job } = await rt.queue.enqueue({
+      orgId: t.seed.orgId, kind: "test.publish_job", idempotencyKey: "pub-vencida", roomId: producto,
+      payload: { args: { text: "Anuncio vencido" } }, createdBy: { type: "agent", id: t.seed.agents.teo! }
+    });
+    await rt.queue.drain();
+    expect((await rt.queue.get(job.id))!.status).toBe("waiting");
+    await t.db.query("UPDATE tool_approval SET expires_at = now() - interval '1 minute' WHERE job_id = $1", [job.id]);
+    expect(await expireOverdueApprovals(rt.db)).toBeGreaterThanOrEqual(1);
+    expect((await rt.queue.get(job.id))!.status).toBe("queued");
+    await rt.queue.drain();
+    const done = (await rt.queue.get(job.id))!;
+    expect(done.status).toBe("succeeded");
+    expect(done.result).toMatchObject({ ok: false, error: { code: "approval_expired" } });
+    expect(published).not.toContain("Anuncio vencido");
+    const [row] = await t.db.query<{ status: string }>("SELECT status FROM tool_approval WHERE job_id = $1", [job.id]);
+    expect(row?.status).toBe("expired");
   });
 
   it("fuera de un trabajo, una tool con aprobación no se ejecuta", async () => {

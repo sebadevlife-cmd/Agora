@@ -10,6 +10,7 @@ import { createScheduleTx } from "../../modules/schedules/service.ts";
 import { getSoul, saveSoul } from "../../modules/soul/service.ts";
 import type { DepartmentSpec } from "./department.ts";
 import { writeDataPolicy } from "./policy.ts";
+import { defaultSkillsForRoom, ensureRoomSkills } from "../../modules/skills/assignments.ts";
 
 async function ensureAgent(db: Db, orgId: string, spec: DepartmentSpec, agent: DepartmentSpec["agents"][number]): Promise<string> {
   const [existing] = await db.query<{ id: string; role: string }>("SELECT id, role FROM agent WHERE org_id = $1 AND slug = $2", [orgId, agent.seed.slug]);
@@ -49,6 +50,11 @@ export async function seedDepartment(db: Db, seed: DemoSeed, spec: DepartmentSpe
     roomId = room.id;
   }
   seed.rooms[spec.room.slug] = roomId;
+  await ensureRoomSkills(db, {
+    orgId: seed.orgId, roomId,
+    keys: spec.skills ?? defaultSkillsForRoom({ slug: spec.room.slug }),
+    by: seba.principal
+  });
 
   const agentIds = new Map<string, string>();
   for (const agent of spec.agents) {

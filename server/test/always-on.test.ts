@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { executeTool } from "../src/modules/tools/service.ts";
-import { agreesToWork, drainInbox, inferOutcome, isStall, parsePauseDecision, pauseDelta, planNeedsWatch, planUpdates, rescueStalls, splitBuildTasks, watchAgreement, watchPause } from "../src/modules/always-on/service.ts";
+import { agreesToWork, drainInbox, failTaskWake, inferOutcome, isStall, parsePauseDecision, pauseDelta, planNeedsWatch, planUpdates, rescueStalls, splitBuildTasks, watchAgreement, watchPause, watchProjects, watchTasks } from "../src/modules/always-on/service.ts";
+import { afterTaskTurn } from "../src/modules/alerts/lifecycle.ts";
 import { newId } from "../src/lib/ids.ts";
 import { runtimeOf } from "../src/modules/jobs/runtime.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
@@ -182,6 +183,29 @@ describe("always-on", () => {
     expect(inbox[0]?.detail).toContain("Tarea:");
   });
 
+  it("una aprobación en espera no frena la bandeja del agente", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.tecnologia!;
+    const agentId = t.seed.agents.teo!;
+    await t.db.query("UPDATE job SET status = 'cancelled' WHERE room_id = $1 AND agent_id = $2 AND status IN ('queued', 'running', 'waiting')", [roomId, agentId]);
+    await t.db.query("UPDATE agent_inbox SET status = 'done' WHERE room_id = $1 AND agent_id = $2 AND status IN ('pending', 'claimed')", [roomId, agentId]);
+    const waitingJob = newId();
+    await t.db.query(
+      `INSERT INTO job (id, org_id, room_id, agent_id, kind, idempotency_key, status, created_by_type, created_by_id)
+       VALUES ($1, $2, $3, $4, 'agent.task', $5, 'waiting', 'agent', $4)`,
+      [waitingJob, t.seed.orgId, roomId, agentId, `waiting-${waitingJob}`]
+    );
+    const seba = t.as(await t.login("seba"));
+    const sent = await seba.post(`/rooms/${roomId}/agents/${agentId}/inbox`, {
+      summary: "Trabajo mientras espera una aprobación",
+      idempotencyKey: `wait-claim-${waitingJob}`
+    });
+    expect(sent.statusCode).toBe(201);
+    const drained = await drainInbox(runtime);
+    expect(drained.claimed).toBeGreaterThanOrEqual(1);
+    await t.db.query("UPDATE job SET status = 'cancelled' WHERE id = $1", [waitingJob]);
+  });
+
   it("a los 150 segundos un modelo decide una sola vez por pausa", async () => {
     const runtime = runtimeOf(t.app.agora);
     const roomId = t.seed.rooms.producto!;
@@ -223,5 +247,224 @@ describe("always-on", () => {
     expect(parsed.decision).toBe("sleep");
     expect(parsePauseDecision("no es json").decision).toBe("sleep");
     expect(parsePauseDecision('{"decision":"wake","reason":"falta el ajuste","wakes":[{"name":"Quique","instruction":"Corré la prueba."}]}').wakes[0]?.name).toBe("Quique");
+  });
+
+  it("el despertar de la mesa continúa la tarea del agente", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.producto!;
+    const agentId = t.seed.agents.teo!;
+    await t.db.query("UPDATE job SET status = 'cancelled' WHERE room_id = $1 AND agent_id = $2 AND status IN ('queued', 'running', 'waiting')", [roomId, agentId]);
+    await t.db.query("UPDATE agent_inbox SET status = 'done' WHERE room_id = $1 AND agent_id = $2 AND status IN ('pending', 'claimed')", [roomId, agentId]);
+    await t.db.query("UPDATE agent_timer SET status = 'cancelled' WHERE room_id = $1 AND agent_id = $2 AND status = 'armed'", [roomId, agentId]);
+    const projectId = newId();
+    const taskId = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id)
+       VALUES ($1, $2, $3, 'Proyecto del ciclo', 'agent', $4)`,
+      [projectId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, owner_type, owner_id)
+       VALUES ($1, $2, $3, 'Terminar la tarea del ciclo', 'terminar la tarea del ciclo', 'en curso', 'agent', $4)`,
+      [taskId, projectId, roomId, agentId]
+    );
+    const seba = t.as(await t.login("seba"));
+    const sent = await seba.post(`/rooms/${roomId}/agents/${agentId}/inbox`, {
+      summary: "Tu tarea", detail: "Seguí con la tarea.", idempotencyKey: `tu-tarea-${taskId}`
+    });
+    expect(sent.statusCode).toBe(201);
+    let idle = 0;
+    for (let i = 0; i < 3 && idle === 0; i += 1) {
+      await drainInbox(runtime);
+      await runtime.queue.drain();
+      const [task] = await t.db.query<{ idle_turns: number }>("SELECT idle_turns FROM desk_task WHERE id = $1", [taskId]);
+      idle = task?.idle_turns ?? 0;
+    }
+    expect(idle).toBeGreaterThan(0);
+  });
+
+  it("cambiar el modo de la sala ajusta las herramientas sin apagar las puertas duras", async () => {
+    const seba = t.as(await t.login("seba"));
+    const roomId = t.seed.rooms.web!;
+    const tools = ["github.commit_files", "github.merge_pr", "deploy.trigger"];
+    const settings = async () => new Map((await t.db.query<{ tool_id: string; requires_approval: boolean }>(
+      "SELECT tool_id, requires_approval FROM room_tool_setting WHERE room_id = $1 AND tool_id = ANY($2::text[])",
+      [roomId, tools]
+    )).map((row) => [row.tool_id, row.requires_approval]));
+
+    expect((await seba.post(`/rooms/${roomId}/pulse/autonomy`, { level: "supervised" })).statusCode).toBe(200);
+    let rows = await settings();
+    expect(rows.get("github.commit_files")).toBe(true);
+    expect(rows.get("github.merge_pr")).toBe(true);
+    expect(rows.get("deploy.trigger")).toBe(true);
+
+    await seba.post(`/rooms/${roomId}/pulse/autonomy`, { level: "semi" });
+    rows = await settings();
+    expect(rows.get("github.commit_files")).toBe(false);
+    expect(rows.get("github.merge_pr")).toBe(true);
+    expect(rows.get("deploy.trigger")).toBe(true);
+
+    await seba.post(`/rooms/${roomId}/pulse/autonomy`, { level: "autonomous" });
+    rows = await settings();
+    expect(rows.get("github.commit_files")).toBe(false);
+    expect(rows.get("github.merge_pr")).toBe(true);
+    expect(rows.get("deploy.trigger")).toBe(true);
+  });
+
+  it("detener los procesos cancela también los temporizadores armados", async () => {
+    const seba = t.as(await t.login("seba"));
+    const roomId = t.seed.rooms.tecnologia!;
+    const agentId = t.seed.agents.teo!;
+    const timer = await seba.post(`/rooms/${roomId}/agents/${agentId}/timers`, {
+      name: "Control", instruction: "Revisar la tarea.",
+      fireAt: new Date(Date.now() + 3600_000).toISOString(), idempotencyKey: "timer-stop-check"
+    });
+    expect(timer.statusCode).toBe(201);
+    const stopped = await seba.post(`/rooms/${roomId}/pulse/stop`, {});
+    expect(stopped.statusCode).toBe(200);
+    const [row] = await t.db.query<{ status: string }>("SELECT status FROM agent_timer WHERE idempotency_key = 'timer-stop-check'");
+    expect(row?.status).toBe("cancelled");
+  });
+
+  it("el tope de vigilancia no deja la tarea bloqueada sin aviso", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.producto!;
+    const agentId = t.seed.agents.teo!;
+    const projectId = newId();
+    const taskId = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id, status)
+       VALUES ($1, $2, $3, 'Proyecto trabado', 'agent', $4, 'activo')`,
+      [projectId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, owner_type, owner_id, block_kind, block_reason)
+       VALUES ($1, $2, $3, 'Tarea trabada', 'tarea trabada', 'bloqueado', 'agent', $4, 'stuck', 'Sin salida')`,
+      [taskId, projectId, roomId, agentId]
+    );
+    for (let i = 0; i < 3; i += 1) {
+      await t.db.query(
+        `INSERT INTO agent_inbox (id, org_id, room_id, agent_id, source, summary, detail, idempotency_key, status, created_by_type, created_by_id)
+         VALUES ($1, $2, $3, $4, 'schedule', 'Próximo paso', 'Pedido previo', $5, 'done', 'agent', $4)`,
+        [newId(), t.seed.orgId, roomId, agentId, `prev-next-step-${i}-${taskId}`]
+      );
+    }
+    await watchTasks(runtime, new Date());
+    const alerts = await t.db.query<{ dedupe_key: string }>(
+      "SELECT dedupe_key FROM alert WHERE project_id = $1 AND status = 'open'", [projectId]
+    );
+    expect(alerts.some((row) => row.dedupe_key.startsWith("blocked:"))).toBe(true);
+  });
+
+  it("el tope de control de proyecto avisa a una persona", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.producto!;
+    const agentId = t.seed.agents.teo!;
+    const projectId = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id, status)
+       VALUES ($1, $2, $3, 'Proyecto sin control', 'agent', $4, 'activo')`,
+      [projectId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, owner_type, owner_id)
+       VALUES ($1, $2, $3, 'Tarea sin control', 'tarea sin control', 'pendiente', 'agent', $4)`,
+      [newId(), projectId, roomId, agentId]
+    );
+    for (let i = 0; i < 3; i += 1) {
+      await t.db.query(
+        `INSERT INTO agent_inbox (id, org_id, room_id, agent_id, source, summary, detail, idempotency_key, status, created_by_type, created_by_id)
+         VALUES ($1, $2, $3, $4, 'schedule', 'Control de proyecto', 'Pedido previo', $5, 'done', 'agent', $4)`,
+        [newId(), t.seed.orgId, roomId, agentId, `prev-project-watch-${i}-${projectId}`]
+      );
+    }
+    await watchProjects(runtime, new Date(Date.now() + 3_600_000));
+    const alerts = await t.db.query<{ dedupe_key: string }>(
+      "SELECT dedupe_key FROM alert WHERE project_id = $1 AND status = 'open'", [projectId]
+    );
+    expect(alerts.some((row) => row.dedupe_key === `watch_cap:project:${projectId}`)).toBe(true);
+  });
+
+  it("al terminar la última tarea cierra el proyecto y sigue con el que estaba en espera", async () => {
+    const roomId = t.seed.rooms.producto!;
+    const agentId = t.seed.agents.teo!;
+    await t.db.query("UPDATE desk_project SET status = 'archivado' WHERE room_id = $1 AND status IN ('activo', 'espera')", [roomId]);
+    await t.db.query("DELETE FROM agent_inbox WHERE room_id = $1 AND agent_id = $2 AND status = 'pending'", [roomId, agentId]);
+    const firstId = newId();
+    const taskA = newId();
+    const secondId = newId();
+    const taskB = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id, status)
+       VALUES ($1, $2, $3, 'Proyecto que termina', 'agent', $4, 'activo')`,
+      [firstId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, owner_type, owner_id)
+       VALUES ($1, $2, $3, 'Tarea final', 'tarea final', 'listo', 'agent', $4)`,
+      [taskA, firstId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id, status)
+       VALUES ($1, $2, $3, 'Proyecto en espera', 'agent', $4, 'espera')`,
+      [secondId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, owner_type, owner_id)
+       VALUES ($1, $2, $3, 'Tarea siguiente', 'tarea siguiente', 'pendiente', 'agent', $4)`,
+      [taskB, secondId, roomId, agentId]
+    );
+    const outcome = await afterTaskTurn(t.db, {
+      orgId: t.seed.orgId, roomId, agentId, jobId: newId(), calls: [],
+      before: { id: taskA, title: "Tarea final", status: "en curso", project_id: firstId, room_id: roomId, idle_turns: 0, updated_at: new Date() }
+    });
+    expect(outcome).toBe("next");
+    const projects = await t.db.query<{ id: string; status: string }>(
+      "SELECT id, status FROM desk_project WHERE id = ANY($1::uuid[])", [[firstId, secondId]]
+    );
+    expect(projects.find((row) => row.id === firstId)?.status).toBe("listo");
+    expect(projects.find((row) => row.id === secondId)?.status).toBe("activo");
+    const inboxes = await t.db.query<{ summary: string; detail: string }>(
+      "SELECT summary, detail FROM agent_inbox WHERE room_id = $1 AND agent_id = $2 AND status = 'pending'", [roomId, agentId]
+    );
+    expect(inboxes.some((row) => row.summary === "Seguir tarea" && row.detail.includes("Tarea siguiente"))).toBe(true);
+  });
+
+  it("si el despertar de la tarea falla de forma definitiva, avisa a una persona", async () => {
+    const runtime = runtimeOf(t.app.agora);
+    const roomId = t.seed.rooms.producto!;
+    const agentId = t.seed.agents.teo!;
+    await t.db.query("UPDATE desk_project SET status = 'archivado' WHERE room_id = $1 AND status IN ('activo', 'espera')", [roomId]);
+    const projectId = newId();
+    const taskId = newId();
+    const inboxId = newId();
+    await t.db.query(
+      `INSERT INTO desk_project (id, org_id, room_id, title, coordinator_type, coordinator_id, status)
+       VALUES ($1, $2, $3, 'Proyecto que falla', 'agent', $4, 'activo')`,
+      [projectId, t.seed.orgId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO desk_task (id, project_id, room_id, title, stem, status, owner_type, owner_id)
+       VALUES ($1, $2, $3, 'Tarea que falla', 'tarea que falla', 'en curso', 'agent', $4)`,
+      [taskId, projectId, roomId, agentId]
+    );
+    await t.db.query(
+      `INSERT INTO agent_inbox (id, org_id, room_id, agent_id, source, summary, detail, idempotency_key, status, created_by_type, created_by_id)
+       VALUES ($1, $2, $3, $4, 'schedule', 'Tu tarea', 'Hacé la tarea', $5, 'claimed', 'agent', $4)`,
+      [inboxId, t.seed.orgId, roomId, agentId, `fail-wake-${taskId}`]
+    );
+    const burned = await failTaskWake(runtime, {
+      org_id: t.seed.orgId, room_id: roomId, agent_id: agentId, payload: { inboxId }
+    } as never, { code: "provider_error", message: "Sin credencial del modelo" });
+    expect(burned).toBe(true);
+    const [task] = await t.db.query<{ status: string; block_reason: string | null }>(
+      "SELECT status, block_reason FROM desk_task WHERE id = $1", [taskId]
+    );
+    expect(task?.status).toBe("bloqueado");
+    expect(task?.block_reason).toContain("Sin credencial del modelo");
+    const alerts = await t.db.query<{ dedupe_key: string }>(
+      "SELECT dedupe_key FROM alert WHERE task_id = $1 AND status = 'open'", [taskId]
+    );
+    expect(alerts.length).toBeGreaterThan(0);
   });
 });

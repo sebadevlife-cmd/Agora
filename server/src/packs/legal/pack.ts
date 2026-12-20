@@ -1,4 +1,5 @@
 import { defineDepartment } from "../_shared/department.ts";
+import { SKILLS_BY_PACK } from "../../modules/skills/assignments.ts";
 import { caseFileSchema, complianceChecklistSchema, dpiaSchema, legalReviewSchema } from "./artifacts.ts";
 import "./tools.ts";
 
@@ -12,6 +13,7 @@ export default defineDepartment({
   pack: "legal",
   department: "Legal & Compliance",
   order: 1230,
+  skills: SKILLS_BY_PACK.legal,
   room: {
     slug: "legal",
     name: "Legal & Compliance",
