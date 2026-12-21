@@ -270,7 +270,9 @@ export class MessageTrigger {
           orgId: row.org_id, roomId: row.room_id, text, artifactType: artifact?.type ?? null,
           defaultModel: env.defaultModel, group: humanCount > 1
         });
-        const assignments = await planTurn(txDb(db, q), actor, message, humanCount > 1, agent?.id);
+        // El piloto conserva las menciones explícitas. La afinidad automática no obliga a delegar.
+        const mode = env.directorPilot?.roomId === row.room_id ? env.directorPilot.mode : undefined;
+        const assignments = await planTurn(txDb(db, q), actor, message, humanCount > 1, agent, mode);
         if (!assignments) continue;
         for (const [index, plan] of assignments.entries()) {
           const steer = message.direction?.role === "handoff" || index ? "" : await steerFor(q, actor, row.room_id, plan.workerId, message);

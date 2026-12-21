@@ -247,3 +247,26 @@ test("el informe se pliega, el Director y A2UI siguen visibles y Roomy conserva 
   await files.getByText("Producto · Revisar el borrador").waitFor();
   assert.equal(await input.inputValue(),"Mi borrador");
 });
+
+test("el Director muestra la síntesis y pliega cada consulta como texto sin acciones", async t => {
+  const author = {type:"agent", id:"director", name:"Nico", role:"Estrategia", initials:"N"};
+  const messages = [{
+    author, id:"final", text:"Siguiente paso: evaluar el taller", createdAt:new Date().toISOString(),
+    direction:{role:"director", phase:"done", consultations:[
+      {title:"Público", phase:"done", text:"Detalle del segmento <button>Enviar</button>"},
+      {title:"Riesgos", phase:"error", text:"Sin datos suficientes"}
+    ]}
+  }];
+  const {page} = await fixture(t,{snapshot:{members:[{principal:author,role:"agent"}],messages}});
+  const reports = page.locator("details.specialist-report");
+  await reports.first().waitFor();
+  assert.equal(await reports.count(),2);
+  assert.equal(await page.locator("details.specialist-report[open]").count(),0);
+  assert.equal(await page.getByText("Siguiente paso: evaluar el taller").isVisible(),true);
+  await reports.first().locator("summary").click();
+  assert.equal(await reports.first().locator("p").isVisible(),true);
+  assert.equal(await reports.first().locator("button").count(),0);
+  assert.equal(await reports.last().locator("p").isVisible(),false);
+  await reports.first().locator("summary").press("Enter");
+  assert.equal(await reports.first().locator("p").isVisible(),false);
+});

@@ -63,7 +63,7 @@ registerJobHandler(AGENT_REPLY_JOB, {
           orgId: job.org_id, roomId, agentId: job.agent_id!, instruction, sourceMessage: { ...message, text: instruction },
           taskContext: [steer, delegated ? "Entregá al Director un informe breve con el resultado comprobado y el pendiente. No subdelegues."
             : "Sos el Director de la sala. Sintetizá acuerdos, resultado y próximo paso con responsable."].filter(Boolean).join("\n"),
-          disableFollowUps: Boolean(message.direction) || Number(job.payload.workerCount) > 1
+          disableFollowUps: Boolean(job.payload.directorMode) || Boolean(message.direction) || Number(job.payload.workerCount) > 1
         });
         const exhausted = result.flowCapped || await overLimit(runtime.db, job.org_id, roomId, job.agent_id!);
         if (exhausted || result.approvalPending || delegated || job.payload.taskId || message.direction || !result.messageId) {
