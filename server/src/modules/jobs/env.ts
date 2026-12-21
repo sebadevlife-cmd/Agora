@@ -12,6 +12,8 @@ const schema = z.object({
   JOBS_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   JOBS_BACKOFF_MS: z.coerce.number().int().positive().default(2000),
   AGENTS_AUTORUN: flag.optional(),
+  DIRECTOR_PILOT_ROOM_ID: z.string().uuid().optional(),
+  DIRECTOR_PILOT_MODE: z.enum(["classic", "skills", "adaptive"]).default("classic"),
   AGENT_DEFAULT_MODEL: z.string().optional(),
   AGENT_MAX_TURNS: z.coerce.number().int().min(1).max(12).default(4),
   PII_PSEUDONYMIZE: flag.default(true),
@@ -43,6 +45,7 @@ export interface RuntimeEnv {
   backoffMs: number;
   /** Arranca el worker y el disparador de mensajes. Por defecto apagado en tests. */
   autorun: boolean;
+  directorPilot?: { roomId: string; mode: "skills" | "adaptive" };
   defaultModel: string;
   maxTurns: number;
   pseudonymize: boolean;
@@ -69,6 +72,8 @@ export function loadRuntimeEnv(config: Pick<Config, "env">, env: NodeJS.ProcessE
     leaseMs: parsed.JOBS_LEASE_MS,
     maxAttempts: parsed.JOBS_MAX_ATTEMPTS,
     backoffMs: parsed.JOBS_BACKOFF_MS,
+    ...(parsed.DIRECTOR_PILOT_ROOM_ID && parsed.DIRECTOR_PILOT_MODE !== "classic"
+      ? { directorPilot: { roomId: parsed.DIRECTOR_PILOT_ROOM_ID, mode: parsed.DIRECTOR_PILOT_MODE } } : {}),
     autorun: parsed.AGENTS_AUTORUN ?? config.env !== "test",
     defaultModel: parsed.AGENT_DEFAULT_MODEL ?? (config.env === "test" ? "rules" : "auto"),
     maxTurns: parsed.AGENT_MAX_TURNS,

@@ -1,7 +1,14 @@
 import { json, type Queryable } from "../../lib/db.ts";
 import type { Principal } from "../../lib/principal.ts";
 
+export interface ConsultationReport {
+  title: string;
+  text: string;
+  phase: "done" | "error";
+}
+
 export interface Direction {
+  consultations?: ConsultationReport[];
   role: "director" | "specialist" | "handoff";
   phase: "running" | "done" | "approval" | "error" | "budget";
   directorId?: string;

@@ -269,10 +269,11 @@ describe("Roomy etapa 4: mover trabajo sin despertar agentes", () => {
   });
 });
 
-it("el handoff confirmado vuelve sólo al dueño, con estado del Director y sin duplicados", async () => {
+it.each(["classic","adaptive"] as const)("el handoff confirmado vuelve sólo al dueño, con estado del Director y sin duplicados (%s)", async mode => {
   const { runtimeOf } = await import("../src/modules/jobs/runtime.ts");
   const { triggerOf } = await import("../src/modules/agents/module.ts");
   const rt = runtimeOf(t.app.agora);
+  if (mode === "adaptive") rt.env.directorPilot = {roomId:productoId, mode};
   await triggerOf(rt).pollOnce();
   await enable("seba");
   pendingCalls = [{ name: "handoffs.propose", args: { toRoomId: productoId, summary: "Prepará el borrador de producto" } }];
@@ -288,6 +289,10 @@ it("el handoff confirmado vuelve sólo al dueño, con estado del Director y sin 
     "SELECT user_id,metadata FROM roomy_message WHERE metadata->>'sourceId'=$1 ORDER BY created_at", [source.id]);
   expect(events.map(e=>e.metadata.phase)).toEqual(["running","done"]);
   expect(events.every(e=>e.user_id===t.seed.users.seba)).toBe(true);
+  if (mode === "adaptive") {
+    expect(await t.db.query("SELECT id FROM job WHERE payload->>'messageId'=$1 AND payload->>'directorMode'='adaptive'",[source.id])).toHaveLength(1);
+    delete rt.env.directorPilot;
+  }
   expect(await t.db.query("SELECT 1 FROM desk_task WHERE room_id=$1 AND owner_type='agent' AND title=$2", [productoId,"Prepará el borrador de producto"])).toHaveLength(1);
 });
 

@@ -476,7 +476,13 @@
             const summary = visible.split("\n")[0].slice(0, 130);
             return `<div class="msg-part" data-id="${esc(item.id)}"><details class="specialist-report" data-message="${esc(item.id)}"${expanded.has(item.id) ? " open" : ""}><summary><strong>${esc(p.name)}</strong><span>${esc(status)}</span><small>${esc(summary)}</small></summary>${text}${attachment}${piece}</details>${blocksHtml}</div>`;
           }
-          return `<div class="msg-part" data-id="${esc(item.id)}">${text}${blocksHtml}${attachment}${piece}</div>`;
+          const consultations = direction?.role === "director" && Array.isArray(direction.consultations)
+            ? direction.consultations.map((report, index) => {
+              const key = item.id + "-consult-" + index;
+              const label = english ? "Independent analysis" : "Análisis independiente";
+              return `<details class="specialist-report" data-message="${esc(key)}"${expanded.has(key) ? " open" : ""}><summary><strong>${esc(report.title)}</strong><span>${esc(phases[report.phase] || phases.error)}</span><small>${label}</small></summary><p>${esc(report.text)}</p></details>`;
+            }).join("") : "";
+          return `<div class="msg-part" data-id="${esc(item.id)}">${text}${blocksHtml}${attachment}${piece}${consultations}</div>`;
         }).join("");
         if (direction?.role === "specialist") return `${separator}<article class="msg specialist-msg"><div class="msg-body">${content}</div></article>`;
         return `${separator}<article class="msg${m.pending?" is-pending":""}">${avatar(m.author,35)}<div class="msg-body"><div class="msg-head"><strong>${esc(p.name)}</strong>${role}${m.inferenceModel?`<span class="role-badge">${esc(m.inferenceModel)}</span>`:""}<time>${esc(m.time)}</time>${status}</div>${content}</div></article>`;

@@ -113,12 +113,12 @@ async function holderOf(db: Db, orgId: string, roomId: string, agentId: string, 
  * Faltan medios: primero se delega el paso a quien tenga la herramienta; si nadie la tiene
  * (o ya se delegó y volvió a fallar), la tarea se frena y se avisa a la persona.
  */
-export async function handleMissingMeans(db: Db, input: { orgId: string; roomId: string; agentId: string; calls: ToolCall[]; text: string }): Promise<"none" | "delegated" | "blocked" | "alerted"> {
+export async function handleMissingMeans(db: Db, input: { orgId: string; roomId: string; agentId: string; calls: ToolCall[]; text: string; allowDelegation?: boolean }): Promise<"none" | "delegated" | "blocked" | "alerted"> {
   const missing = missingMeans(input.calls, input.text);
   if (!missing) return "none";
   const task = await activeTaskOf(db, input.roomId, input.agentId);
   const agent: Actor = { orgId: input.orgId, principal: { type: "agent", id: input.agentId } };
-  if (task && missing.delegable && missing.tool) {
+  if (input.allowDelegation !== false && task && missing.delegable && missing.tool) {
     const holder = await holderOf(db, input.orgId, input.roomId, input.agentId, missing.tool);
     if (holder) {
       const saved = await enqueueInbox(db, agent, input.roomId, holder.id, {

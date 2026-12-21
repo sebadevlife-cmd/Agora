@@ -71,7 +71,8 @@ async function report(db: Db, orgId: string, source: MessageDto, directorId: str
   }
 }
 
-export async function planTurn(db: Db, actor: Actor, source: MessageDto, group: boolean, routed?: string) {
+export async function planTurn(db: Db, actor: Actor, source: MessageDto, group: boolean,
+  routed: { id: string; direct: boolean } | null, mode?: "skills" | "adaptive") {
   const roomId = source.roomId;
   const orgId = actor.orgId;
   const [room] = await db.query<{ preferred: string; human_reply: boolean }>(
@@ -125,7 +126,8 @@ export async function planTurn(db: Db, actor: Actor, source: MessageDto, group: 
     }
   }
   const mentions = mentionedAgents(text, agents).filter(a => a.id !== director.id);
-  const workers = mentions.length > 1 ? mentions.slice(0, 3) : [mentions[0] ?? agents.find(a => a.id === routed) ?? director];
+  const target = mode && !routed?.direct ? director : agents.find(a => a.id === routed?.id);
+  const workers = mentions.length > 1 ? mentions.slice(0, 3) : [mentions[0] ?? target ?? director];
   for (const id of new Set([director.id, ...workers.map(w => w.id)])) {
     if (await overLimit(db, orgId, roomId, id)) {
       await report(db, orgId, source, director.id, "budget", budgetText);
@@ -138,7 +140,8 @@ export async function planTurn(db: Db, actor: Actor, source: MessageDto, group: 
     const taskId = !humanCommitment(text) && (handoff || work.test(text)) && !/^\s*(tarea|proyecto):/i.test(text)
       ? await assignDirectedTask(db, { orgId, principal: { type: "agent", id: director.id } }, roomId,
         workers.length > 1 ? worker.name + " · " + title : title, { type: "agent", id: worker.id }) : undefined;
-    assignments.push({ directorId: director.id, workerId: worker.id, taskId, workerCount: workers.length });
+    assignments.push({ directorId: director.id, workerId: worker.id, taskId, workerCount: workers.length,
+      ...(mode && worker.id === director.id ? { directorMode: mode } : {}) });
   }
   const lead = workers[0] === director ? "Me ocupo del pedido." : "Coordino el pedido con " + workers.map(w=>w.name).join(", ") + ".";
   await report(db, orgId, source, director.id, "running", lead + (assignments.some(a=>a.taskId) ? " Ya figura en la Mesa de Trabajo." : ""), assignments[0]?.taskId);
