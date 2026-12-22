@@ -251,6 +251,36 @@ describe("registro de servidores SSH por organización", () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
+  it("bloquea grep recursivo y comodines sobre directorios sensibles o rutas relativas", async () => {
+    const blocked = [
+      "grep -r password /etc",
+      "grep -rn root /etc/ssh",
+      "grep -R foo /",
+      "grep -r odoo /root/odoo12",
+      "grep -r token /var/www",
+      "grep -r foo /proc/1",
+      "grep -r foo .",
+      "grep -r foo",
+      "grep --recursive odoo /etc",
+      "cat /etc/*",
+      "ls -R /etc"
+    ];
+    for (const command of blocked) {
+      const result = await readViaTool({ host: "odoo-ised", command });
+      expect(result).toMatchObject({ ok: false, error: { code: "ssh_path_not_allowed" } });
+    }
+    expect(spawnMock).not.toHaveBeenCalled();
+
+    spawnMock.mockImplementation(() => fakeChild({ stdout: "ok\n" }));
+    for (const command of [
+      "grep -r odoo /var/log",
+      "grep -n odoo /etc/hosts"
+    ]) {
+      expect(await readViaTool({ host: "odoo-ised", command })).toMatchObject({ ok: true });
+    }
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+  });
+
   it("bloquea comandos que se quedan colgados y acepta las variantes acotadas", async () => {
     const blocked = [
       "tail -f /var/log/sec-monitor.log",
@@ -287,6 +317,9 @@ describe("registro de servidores SSH por organización", () => {
     spawnMock.mockImplementation(() => fakeChild({
       stdout: [
         "POSTGRES_PASSWORD=supersecreto123",
+        "APP_PASSWORD=\"clave con espacios 123\"",
+        "api_key: 'otra clave con espacios'",
+        "client_secret = \"secreto mas largo\"",
         "url=postgres://odoo:claveSecreta@db:5432/odoo",
         "-----BEGIN OPENSSH PRIVATE KEY-----",
         "contenido-privado-de-prueba",
@@ -301,6 +334,9 @@ describe("registro de servidores SSH por organización", () => {
     expect(output).toContain("[oculto]");
     expect(output).toContain("[clave privada oculta]");
     expect(output).not.toContain("supersecreto123");
+    expect(output).not.toContain("clave con espacios");
+    expect(output).not.toContain("otra clave con espacios");
+    expect(output).not.toContain("secreto mas largo");
     expect(output).not.toContain("claveSecreta");
     expect(output).not.toContain("contenido-privado-de-prueba");
     expect(output).toContain("odoo12ised");
