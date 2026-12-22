@@ -88,6 +88,66 @@ const SENSITIVE_PATHS: readonly RegExp[] = [
   /\.(?:pem|key|ppk|p12|pfx|jks|keystore)($|[\s'";])/i
 ];
 
+/** Directorios que no se recorren en forma recursiva ni con comodines: pueden tener claves o secretos adentro. */
+const SENSITIVE_DIRS = [
+  "/", "/etc", "/root", "/home", "/proc", "/sys", "/var/lib", "/var/backups",
+  "/var/www", "/srv", "/usr/local/etc", "/run/secrets", "/opt"
+];
+
+/** True si la ruta es relativa o cae dentro de un directorio sensible. */
+function isSensitivePath(raw: string): boolean {
+  const path = raw.replace(/^['"]+|['"]+$/g, "");
+  if (!path) return true;
+  if (!path.startsWith("/")) return true;
+  const normalized = path.replace(/\/+/g, "/").replace(/\/\.(?=\/|$)/g, "").replace(/\/$/, "") || "/";
+  return SENSITIVE_DIRS.some((dir) => normalized === dir || normalized.startsWith(`${dir}/`));
+}
+
+/** `grep -r`/`ls -R` recorren directorios enteros y los comodines leen varios archivos: no pueden tocar rutas sensibles. */
+function assertNoSensitiveTraversal(clean: string): void {
+  const tokens = clean.split(" ");
+  const isGrep = /^grep\b/.test(clean);
+  const recursive = isGrep
+    ? tokens.some((token) => /^--(?:recursive|dereference-recursive)$/.test(token) || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(token))
+    : /^(?:ls|du)\b/.test(clean) && tokens.some((token) => /^-[a-zA-Z]*R[a-zA-Z]*$/.test(token));
+  const wildcardOnSensitiveDir = tokens.some((token) => {
+    const path = token.replace(/^['"]+|['"]+$/g, "");
+    if (!/[*?]/.test(path)) return false;
+    const prefix = path.replace(/[*?].*$/, "");
+    return prefix.startsWith("/") && isSensitivePath(prefix);
+  });
+  if (!recursive && !wildcardOnSensitiveDir) return;
+  let paths: string[];
+  if (isGrep && recursive) {
+    // El primer argumento que no es opción es el patrón; los siguientes son rutas.
+    paths = [];
+    let patternSeen = false;
+    for (let i = 1; i < tokens.length; i += 1) {
+      const token = tokens[i]!;
+      if (token === "-e" || token === "--regexp") {
+        patternSeen = true;
+        i += 1;
+        continue;
+      }
+      if (token.startsWith("-") && token !== "-") continue;
+      if (!patternSeen) {
+        patternSeen = true;
+        continue;
+      }
+      paths.push(token);
+    }
+    if (!paths.length) paths.push(".");
+  } else {
+    paths = tokens.slice(1).filter((token) => !token.startsWith("-"));
+  }
+  if (paths.length === 0 || paths.some(isSensitivePath)) {
+    throw badRequest(
+      "ssh_path_not_allowed",
+      "No se puede recorrer en forma recursiva ni con comodines /etc, /root, /home, /proc, /sys, /var/lib ni otros directorios sensibles, ni usar rutas relativas. Usá una ruta absoluta concreta."
+    );
+  }
+}
+
 /** `-f` o `--follow` dejan la sesión esperando para siempre. En docker compose, `-f` antes de `logs` es el archivo. */
 function hasFollowFlag(clean: string): boolean {
   const tokens = clean.split(" ");
@@ -125,8 +185,13 @@ export function redactSshSecrets(output: string): string {
   return output
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[clave privada oculta]")
     .replace(
-      /((?:[A-Za-z0-9]+[_-])*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?token|passphrase)["']?\s*[:=]\s*)(["']?)([^\s"',;]{3,})\2/gi,
-      "$1$2[oculto]$2"
+      /((?:[A-Za-z0-9]+[_-])*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|auth[_-]?token|passphrase)["']?\s*[:=]\s*)(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s"',;]{3,}))/gi,
+      (_match, prefix: string, doubleQuoted?: string, singleQuoted?: string) =>
+        doubleQuoted !== undefined
+          ? `${prefix}"[oculto]"`
+          : singleQuoted !== undefined
+            ? `${prefix}'[oculto]'`
+            : `${prefix}[oculto]`
     )
     .replace(/\b(Authorization\s*:\s*Bearer\s+)\S+/gi, "$1[oculto]")
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s@]+)(@)/gi, "$1[oculto]$3");
@@ -153,6 +218,7 @@ export function assertReadOnlyCommand(command: string): string {
       "El comando toca un archivo o ruta sensible (claves, .env, contraseñas o historiales). No se puede leer por SSH."
     );
   }
+  assertNoSensitiveTraversal(clean);
   assertNoHang(clean);
   return clean;
 }

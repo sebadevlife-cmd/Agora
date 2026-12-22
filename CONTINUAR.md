@@ -335,3 +335,10 @@ No commitees secretos, server/node_modules, server/dist ni server/.data. Un solo
   4. Probar con `ssh.read` los comandos de solo lectura: `docker ps`, `uptime`, `tail -n 100 /var/log/sec-monitor.log`.
 - La conexión real NO se probó desde este workspace (no hay acceso al servidor ni a Rooms en producción). La tool `ssh.read` usa spawn mockeado en tests.
 - Archivos tocados (16): `server/migrations/1310_ssh_hosts.sql`, `server/src/modules/ssh/{module,tools}.ts`, `server/test/ssh-hosts.test.ts`, y modificaciones en `server/src/modules/agents/{activity,config,runtime,templates,tools,turn-input}.ts`, `server/src/modules/desk/ownership.ts`, `server/src/modules/superadmin/{module,ssh-hosts}.ts`, `server/src/modules/tools/{registry,service}.ts`, `server/src/packs/ai-factory/agents.ts`.
+
+## Cierre 2026-12-22: cierre de bypass en `ssh.read`
+
+- `origin/main` ya contiene el trabajo SSH previo (`73961a3` y anteriores; `feat/ssh-odoo-ised` era ancestro de `main`). El PR #67 no existe; se abrió un PR nuevo desde `feat/ssh-odoo-ised` actualizado a `main`.
+- Cambios en `server/src/modules/superadmin/ssh-hosts.ts`: se bloquean `grep -r`/`-R`/`--recursive`, `ls -R` y comodines sobre `/etc`, `/root`, `/home`, `/proc`, `/sys`, `/var/lib`, `/var/backups`, `/var/www`, `/srv`, `/usr/local/etc`, `/run/secrets`, `/opt` y la raíz `/`; también se rechazan rutas relativas y `grep -r` sin ruta. `redactSshSecrets` ahora tacha valores entre comillas simples o dobles aunque tengan espacios.
+- Validación local: `npm run typecheck` OK; `npx vitest run test/ssh-hosts.test.ts` 16/16 OK.
+- No se mergeó ni se tocó producción.
