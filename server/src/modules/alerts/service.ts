@@ -9,6 +9,7 @@ import { postMessage } from "../messages/service.ts";
 import { capabilitiesFor } from "../permissions/capabilities.ts";
 import { getTool } from "../tools/registry.ts";
 import type { ApprovalRow } from "../tools/service.ts";
+import { alertFingerprint, esProyectoEjemplo } from "./fingerprint.ts";
 
 /**
  * Avisos: todo lo que necesita que una persona mire o destrabe. Las aprobaciones de
@@ -44,6 +45,16 @@ export interface AlertRow {
   created_at: Date;
   notified_at: Date | null;
   reminded_at: Date | null;
+  fingerprint?: string | null;
+  occurrences?: number;
+  last_seen_at?: Date | null;
+  cause?: string | null;
+  state?: string;
+  human_request?: unknown;
+  assigned_to?: string | null;
+  request_id?: string | null;
+  request_question?: string | null;
+  request_fields?: unknown;
 }
 
 export interface RaiseAlertInput {
@@ -59,13 +70,15 @@ export interface RaiseAlertInput {
   needed?: string;
   means?: string | null;
   dedupeKey: string;
+  fingerprint?: string;
+  cause?: string;
 }
 
 const KIND_LABEL: Record<AlertKind, string> = {
-  missing_means: "Faltan medios",
-  stuck: "Tarea atascada",
-  review: "Revisión pendiente",
-  denied: "Aprobación denegada",
+  missing_means: "Falta algo para seguir",
+  stuck: "La tarea no avanza",
+  review: "Listo para revisar",
+  denied: "Permiso denegado",
   project_done: "Proyecto terminado"
 };
 
@@ -83,18 +96,60 @@ export async function raiseAlert(db: Db, input: RaiseAlertInput): Promise<{ aler
  * persona ya sabe lo que pasó (p. ej. ella misma denegó) y no hace falta un mensaje en la sala.
  */
 export async function insertAlert(q: Queryable, input: RaiseAlertInput): Promise<{ alert: AlertRow; created: boolean }> {
+  const dedupeKey = input.dedupeKey.slice(0, 300);
+  const fingerprint = (input.fingerprint ?? alertFingerprint(input.kind, dedupeKey, input.title)).slice(0, 300);
+  // El cierre de un proyecto de ejemplo no abre avisos nuevos: sólo suma al que ya esté abierto.
+  if (input.kind === "project_done" && esProyectoEjemplo(input.title)) {
+    const [existing] = await q.query<AlertRow>(
+      "SELECT * FROM alert WHERE org_id = $1 AND fingerprint = $2 AND status = 'open' ORDER BY created_at ASC LIMIT 1",
+      [input.orgId, fingerprint]
+    );
+    if (existing) {
+      const [updated] = await q.query<AlertRow>(
+        "UPDATE alert SET occurrences = occurrences + 1, last_seen_at = now() WHERE id = $1 RETURNING *",
+        [existing.id]
+      );
+      return { alert: updated!, created: false };
+    }
+    // No hay aviso abierto: no se crea uno para un proyecto de ejemplo.
+    return {
+      alert: {
+        id: "00000000-0000-0000-0000-000000000000", org_id: input.orgId, room_id: input.roomId,
+        kind: input.kind, severity: input.severity ?? "info", task_id: input.taskId ?? null,
+        project_id: input.projectId ?? null, agent_id: input.agentId ?? null, title: clip(input.title, 220),
+        reason: clip(input.reason, 1200), needed: clip(input.needed, 800), means: input.means ?? null,
+        status: "dismissed", dedupe_key: dedupeKey, created_at: new Date(), notified_at: null, reminded_at: null,
+        fingerprint, occurrences: 0, last_seen_at: new Date(), cause: input.cause ?? "proyecto_ejemplo",
+        state: "cerrado", human_request: null, assigned_to: null
+      },
+      created: false
+    };
+  }
   const [row] = await q.query<AlertRow>(
-    `INSERT INTO alert (id, org_id, room_id, kind, severity, task_id, project_id, agent_id, title, reason, needed, means, dedupe_key)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+    `INSERT INTO alert (id, org_id, room_id, kind, severity, task_id, project_id, agent_id, title, reason, needed, means, dedupe_key, fingerprint, occurrences, last_seen_at, cause)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 1, now(), $15)
      ON CONFLICT (org_id, dedupe_key) WHERE status = 'open' DO NOTHING
      RETURNING *`,
     [newId(), input.orgId, input.roomId, input.kind, input.severity ?? "action", input.taskId ?? null, input.projectId ?? null,
-      input.agentId ?? null, clip(input.title, 220), clip(input.reason, 1200), clip(input.needed, 800), input.means ?? null, input.dedupeKey.slice(0, 300)]
+      input.agentId ?? null, clip(input.title, 220), clip(input.reason, 1200), clip(input.needed, 800), input.means ?? null,
+      dedupeKey, fingerprint, input.cause ?? null]
   );
   if (!row) {
+    // Mismo problema con otra clave: si hay un aviso abierto con la misma huella, se suma el contador.
+    const [byFingerprint] = await q.query<AlertRow>(
+      "SELECT * FROM alert WHERE org_id = $1 AND fingerprint = $2 AND status = 'open' ORDER BY created_at ASC LIMIT 1",
+      [input.orgId, fingerprint]
+    );
+    if (byFingerprint) {
+      const [updated] = await q.query<AlertRow>(
+        "UPDATE alert SET occurrences = occurrences + 1, last_seen_at = now() WHERE id = $1 RETURNING *",
+        [byFingerprint.id]
+      );
+      return { alert: updated!, created: false };
+    }
     const [existing] = await q.query<AlertRow>(
       "SELECT * FROM alert WHERE org_id = $1 AND dedupe_key = $2 AND status = 'open'",
-      [input.orgId, input.dedupeKey.slice(0, 300)]
+      [input.orgId, dedupeKey]
     );
     return { alert: existing!, created: false };
   }
@@ -131,12 +186,12 @@ export async function responsibleHuman(q: Queryable, roomId: string, projectId: 
 /** El mensaje del protocolo de aviso: qué pasó, por qué y qué hace falta de la persona. */
 export function noticeText(row: Pick<AlertRow, "kind" | "severity" | "title" | "reason" | "needed">, mention: string | null, reminder: boolean): string {
   const head = reminder
-    ? `Recordatorio · ${KIND_LABEL[row.kind]}: ${row.title}`
-    : row.severity === "info" ? `${KIND_LABEL[row.kind]}: ${row.title}` : `Aviso · ${KIND_LABEL[row.kind]}: ${row.title}`;
+    ? `¿Seguís con esto? · ${KIND_LABEL[row.kind]}: ${row.title}`
+    : `${KIND_LABEL[row.kind]}: ${row.title}`;
   const lines = [head];
-  if (row.reason) lines.push(`Motivo: ${row.reason}`);
-  if (row.needed) lines.push(`Necesito: ${row.needed}`);
-  if (row.severity === "action") lines.push("Lo ves en Avisos, arriba a la derecha.");
+  if (row.reason) lines.push(row.reason);
+  if (row.needed) lines.push(`Qué necesito de vos: ${row.needed}`);
+  if (row.severity === "action") lines.push("Lo podés responder en Avisos, arriba a la derecha.");
   if (mention) lines.push(`@${mention}`);
   return lines.join("\n");
 }
@@ -161,6 +216,7 @@ export async function remindAlerts(db: Db, now = new Date()): Promise<number> {
   const rows = await db.query<AlertRow>(
     `SELECT * FROM alert
       WHERE status = 'open' AND severity = 'action' AND reminded_at IS NULL
+        AND state <> 'esperando_persona' AND assigned_to IS NULL
         AND notified_at IS NOT NULL AND notified_at <= $1::timestamptz
       ORDER BY created_at LIMIT 20`,
     [new Date(now.getTime() - REMIND_AFTER_MS)]
@@ -182,8 +238,13 @@ async function unblockTask(q: Queryable, taskId: string | null): Promise<boolean
 
 async function closeAlert(q: Queryable, row: AlertRow, status: "resolved" | "dismissed", by?: Principal): Promise<void> {
   await q.query(
-    `UPDATE alert SET status = $2, resolved_at = now(), resolved_by_type = $3, resolved_by_id = $4 WHERE id = $1 AND status = 'open'`,
+    `UPDATE alert SET status = $2, state = 'cerrado', resolved_at = now(), resolved_by_type = $3, resolved_by_id = $4 WHERE id = $1 AND status = 'open'`,
     [row.id, status, by?.type ?? null, by?.id ?? null]
+  );
+  // Si el aviso tenía un pedido del centinela esperando respuesta, queda atendido.
+  await q.query(
+    "UPDATE centinela_request SET status = 'resuelto', resolved_at = now() WHERE alert_id = $1 AND status = 'pendiente'",
+    [row.id]
   );
   await emit(q, { orgId: row.org_id, roomId: row.room_id, type: AlertEvents.resolved, payload: { alertId: row.id, status }, actor: by });
 }
@@ -345,7 +406,7 @@ export async function onApprovalRejected(q: Queryable, approval: ApprovalRow, ac
   await insertAlert(q, {
     orgId: approval.org_id, roomId: approval.room_id, kind: "denied", taskId: task.id, projectId: task.project_id,
     agentId: approval.requested_by_id, title: task.title, reason,
-    needed: `Pedile a alguien con rol owner o editor en la sala «${roomName}» que habilite la capacidad «${capability}», o Reintentar para que el agente busque otro camino.`,
+    needed: `Pedile a alguien con rol owner o editor en la sala «${roomName}» que habilite la capacidad «${capability}», o tocá Reintentar para que el agente busque otro camino.`,
     dedupeKey: `denied:${task.id}`
   });
   await q.query("UPDATE alert SET notified_at = now() WHERE dedupe_key = $1 AND status = 'open' AND notified_at IS NULL", [`denied:${task.id}`]);
@@ -369,6 +430,10 @@ export interface AlertDto {
   toolId?: string;
   args?: unknown;
   requestedBy?: string;
+  /** Pedido del centinela esperando respuesta de una persona de la sala. */
+  request?: { id: string; question: string; fields: Array<{ name: string; label: string; secreto?: boolean }> } | null;
+  assignedTo?: string | null;
+  state?: string;
   /** De dónde salió el pedido, para que «Revisar» lleve al contexto correcto. */
   origin?: ApprovalOrigin;
 }
@@ -394,10 +459,13 @@ export function approvalOrigin(jobKind: string | null, payload: Record<string, u
 }
 
 function toDto(row: AlertRow, roomName: string, canAct: boolean): AlertDto {
+  const fields = Array.isArray(row.request_fields) ? row.request_fields as Array<{ name: string; label: string; secreto?: boolean }> : [];
   return {
     source: "alert", id: row.id, kind: row.kind, kindLabel: KIND_LABEL[row.kind], severity: row.severity,
     roomId: row.room_id, roomName, title: row.title, reason: row.reason, needed: row.needed,
-    taskId: row.task_id, createdAt: new Date(row.created_at).toISOString(), canAct
+    taskId: row.task_id, createdAt: new Date(row.created_at).toISOString(), canAct,
+    request: row.request_id ? { id: row.request_id, question: row.request_question ?? "", fields } : null,
+    assignedTo: row.assigned_to ?? null, state: row.state ?? "abierto"
   };
 }
 
@@ -405,10 +473,14 @@ function toDto(row: AlertRow, roomName: string, canAct: boolean): AlertDto {
 export async function listAlerts(q: Queryable, actor: Actor): Promise<AlertDto[]> {
   if (actor.principal.type !== "human") throw forbidden();
   const alerts = await q.query<AlertRow & { room_name: string; role: string }>(
-    `SELECT a.*, r.name AS room_name, m.role
+    `SELECT a.*, r.name AS room_name, m.role, cr.id AS request_id, cr.question AS request_question, cr.fields AS request_fields
        FROM alert a
        JOIN room r ON r.id = a.room_id AND r.archived_at IS NULL
        JOIN room_membership m ON m.room_id = a.room_id AND m.principal_type = 'human' AND m.principal_id = $1
+       LEFT JOIN LATERAL (
+         SELECT cr.id, cr.question, cr.fields FROM centinela_request cr
+          WHERE cr.alert_id = a.id AND cr.status = 'pendiente' ORDER BY cr.created_at LIMIT 1
+       ) cr ON true
       WHERE a.org_id = $2 AND a.status = 'open'
       ORDER BY a.created_at ASC LIMIT 100`,
     [actor.principal.id, actor.orgId]

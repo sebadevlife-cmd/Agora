@@ -5,6 +5,7 @@ import { enqueueInbox } from "../always-on/service.ts";
 import { type ActiveTask, activeTaskOf, promoteIfEmpty, publishDesk } from "../desk/ownership.ts";
 import { getTool } from "../tools/registry.ts";
 import { blockAndAlert, raiseAlert, remindAlerts, resolveStale } from "./service.ts";
+import { esProyectoEjemplo } from "./fingerprint.ts";
 
 /**
  * Ciclo de vida de la tarea de un agente:
@@ -58,16 +59,16 @@ export function missingMeans(calls: ToolCall[], text: string): MissingMeans | nu
     const means = `tool:${call.name}`;
     switch (call.code) {
       case "repo_required":
-        return { tool: call.name, code: call.code, means, delegable: false, needed: `Indicá el repositorio para ${label}: configuralo en las herramientas de GitHub de la sala.` };
+        return { tool: call.name, code: call.code, means, delegable: false, needed: `Falta indicar el repositorio para ${label}. Se configura en las herramientas de GitHub de la sala.` };
       case "github_not_connected":
       case "gh_missing":
-        return { tool: call.name, code: call.code, means, delegable: false, needed: `Conectá GitHub en Conectores para que ${label} funcione.` };
+        return { tool: call.name, code: call.code, means, delegable: false, needed: `GitHub no está conectado. Conectalo en Conectores para que ${label} funcione.` };
       case "connector_forbidden":
-        return { tool: call.name, code: call.code, means, delegable: false, needed: `La credencial que usa ${label} no tiene permiso para esta acción (el servicio respondió 401/403). Cargá en Conectores una con ese permiso; al guardarla, la tarea sigue sola.` };
+        return { tool: call.name, code: call.code, means, delegable: false, needed: `La credencial que usa ${label} no tiene permiso para esta acción. Cargá en Conectores una credencial con permiso; al guardarla, la tarea sigue sola.` };
       case "connector_not_configured":
       case "n8n_unconfigured":
       case "ssh_unconfigured":
-        return { tool: call.name, code: call.code, means, delegable: false, needed: `Cargá en Conectores la credencial que usa ${label}.` };
+        return { tool: call.name, code: call.code, means, delegable: false, needed: `Falta la credencial que usa ${label}. Cargala en Conectores y la tarea sigue sola.` };
       case "google_not_connected":
       case "google_scope_missing":
       case "google_reconnect_required":
@@ -78,7 +79,7 @@ export function missingMeans(calls: ToolCall[], text: string): MissingMeans | nu
       case "tool_not_assigned":
       case "role_forbidden":
       case "capability_denied":
-        return { tool: call.name, code: call.code, means, delegable: true, needed: `Dale ${label} a este agente o asigná la tarea a quien la tenga.` };
+        return { tool: call.name, code: call.code, means, delegable: true, needed: `Asignale ${label} a este agente o pasá la tarea a quien la tenga.` };
     }
   }
   const wrote = calls.some(isProgressCall);
@@ -133,8 +134,8 @@ export async function handleMissingMeans(db: Db, input: { orgId: string; roomId:
   const [agentRow] = await db.query<{ name: string }>("SELECT name FROM agent WHERE id = $1", [input.agentId]);
   const agentName = agentRow?.name ?? "El agente";
   const reason = missing.tool
-    ? `${agentName}: ${toolLabel(missing.tool)} no está disponible (${missing.code}).`
-    : `${agentName} dice que no tiene la herramienta o el acceso para seguir.`;
+    ? `${agentName} necesita ${toolLabel(missing.tool)} para seguir, pero no está disponible.`
+    : `${agentName} no tiene la herramienta o el acceso para seguir.`;
   if (task) {
     await blockAndAlert(db, {
       orgId: input.orgId, roomId: input.roomId, agentId: input.agentId, task,
@@ -188,7 +189,7 @@ export async function afterTaskTurn(db: Db, input: {
         taskId: before.id,
         title: `En revisión: ${before.title}`,
         reason: "La tarea quedó en revisión esperando tu aprobación.",
-        needed: "Aprobala para marcarla Lista y disparar el cierre/deploy si corresponde.",
+        needed: "Revisala: si está bien, marcala como lista. Si falta algo, devolvela al agente.",
         dedupeKey: `review:${before.id}`
       });
     }
@@ -215,7 +216,7 @@ export async function afterTaskTurn(db: Db, input: {
   await blockAndAlert(db, {
     orgId: input.orgId, roomId: input.roomId, agentId: input.agentId, task: before, kind: "stuck",
     reason: `${STUCK_AFTER} vueltas seguidas sin un cambio real${used ? ` (usó ${used})` : ""}.`,
-    needed: "Mirá la tarea: Reintentar para que siga, o reasignala o partila en pasos más chicos."
+    needed: "Mirá la tarea: podés reintentarla, reasignarla o partirla en pasos más chicos."
   });
   return "stuck";
 }
@@ -255,6 +256,8 @@ export async function closeFinishedProjects(db: Db): Promise<number> {
     });
     if (!changed) continue;
     closed += 1;
+    // Un proyecto de ejemplo o prueba no genera aviso de cierre: se agrupa y se cierra.
+    if (esProyectoEjemplo(project.title)) continue;
     const list = tasks.map((task) => `· ${task.title}`).join("\n");
     await raiseAlert(db, {
       orgId: project.org_id, roomId: project.room_id, kind: "project_done", severity: "info",
@@ -286,7 +289,7 @@ export async function reviewAlerts(db: Db): Promise<number> {
     await raiseAlert(db, {
       orgId: task.org_id, roomId: task.room_id, kind: "review", taskId: task.id, projectId: task.project_id, agentId,
       title: task.title, reason: "La tarea quedó en revisión.",
-      needed: "Revisala: Resolver la marca lista; Reintentar la devuelve con lo que falta.",
+      needed: "Revisala: si está bien, marcala como lista. Si falta algo, devolvela al agente.",
       dedupeKey: `review:${task.id}`
     });
   }

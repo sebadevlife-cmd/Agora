@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.build.json",
     "start:dist": "node dist/server.js",
     "migrate": "tsx src/scripts/migrate.ts",
+    "centinela:pasada": "tsx src/scripts/centinela-pasada.ts",
     "seed": "tsx src/scripts/seed.ts",
     "db:reset": "tsx src/scripts/reset.ts",
     "db:restore": "tsx src/scripts/restore.ts",

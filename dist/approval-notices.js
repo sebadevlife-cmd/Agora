@@ -4,7 +4,7 @@
   let api, toast, trigger, dialog, banner, items = [], currentRefresh, serviceWorker;
   let seen, deciding = false;
   const dismissed = new Set();
-  const tx = (key) => window.AgoraI18n?.text(key) || key;
+  const tx = (key, vars) => window.AgoraI18n?.text(key, vars) || key;
   const key = item => item.type + ':' + item.id;
   const actionable = item => item.severity !== 'info';
   function element(parent, tag, text, className) {
@@ -117,6 +117,9 @@
     } else if (item.kind === 'review') {
       add('alerts.sendBack', 'retry');
       add('alerts.approveTask', 'resolve', true);
+    } else if (item.request) {
+      add('alerts.dismiss', 'dismiss');
+      add('alerts.resolved', 'resolve', true);
     } else {
       add('alerts.dismiss', 'dismiss');
       add('alerts.resolved', 'resolve');
@@ -124,7 +127,8 @@
     }
   }
   function details(parent, item) {
-    element(parent, 'small', [item.roomName, item.kindLabel].filter(Boolean).join(' · '));
+    const meta = [item.roomName, item.kindLabel, item.assignedTo ? tx('alerts.for', { name: item.assignedTo }) : ''].filter(Boolean);
+    element(parent, 'small', meta.join(' · '));
     element(parent, 'h3', item.title);
     if (item.message) {
       // El motivo del vigilante trae una línea por tarea y, debajo, la Evidencia y el Detalle.
@@ -136,6 +140,9 @@
       }
     }
     if (item.needed) element(parent, 'p', tx('alerts.needed') + ' ' + item.needed, 'alert-needed');
+    if (item.request?.fields?.length) {
+      element(parent, 'small', item.request.fields.map(field => field.label || field.name).join(' · '), 'alert-fields');
+    }
     if (item.origin) element(parent, 'p', 'Origen: ' + item.origin.label + (item.requestedBy ? ' · ' + item.requestedBy : ''), 'alert-origin');
     if (item.data && Object.keys(item.data).length) {
       const box = element(parent, 'details', '');
@@ -184,11 +191,13 @@
   }
   function fromAlert(item) {
     const approval = item.source === 'tool_approval';
+    const request = approval ? null : (item.request || null);
     return {
       type: approval ? 'approval' : 'alert', id: item.id, kind: item.kind, severity: item.severity,
       roomId: item.roomId, roomName: item.roomName, kindLabel: approval ? tx('alerts.toolApproval') : item.kindLabel,
-      title: item.title, message: item.reason, needed: item.needed, data: approval ? item.args : null,
-      canAct: item.canAct, at: item.createdAt, origin: item.origin || null, requestedBy: item.requestedBy || ''
+      title: item.title, message: item.reason, needed: request?.question || item.needed, data: approval ? item.args : null,
+      canAct: item.canAct, at: item.createdAt, origin: item.origin || null, requestedBy: item.requestedBy || '',
+      request, assignedTo: item.assignedTo || ''
     };
   }
   function refresh() {
