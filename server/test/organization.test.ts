@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { RoomRow } from "../src/lib/access.ts";
 import { defaultConfig } from "../src/modules/agents/config.ts";
 import { buildContext } from "../src/modules/agents/context.ts";
+import { runtimeOf } from "../src/modules/jobs/runtime.ts";
+import { executeTool } from "../src/modules/tools/service.ts";
 import { createTestContext, type TestContext } from "./helpers.ts";
 
 let t: TestContext;
@@ -53,5 +55,28 @@ describe("Empresa", () => {
     const knowledge = sections.find((section) => section.key === "org-knowledge");
     expect(knowledge?.content).toContain("Política de marca");
     expect(knowledge?.content).toContain("verde de marca");
+
+    const profile = sections.find((section) => section.key === "org-profile");
+    expect(profile?.content).toContain("Estudio Norte");
+    expect(profile?.content).toContain("Estudio de diseño.");
+
+    const other = await buildContext({
+      db: t.db,
+      actor: t.actor("seba"),
+      room,
+      role: "owner",
+      agent,
+      config: defaultConfig(agent, "test"),
+      instruction: "Definí el ICP de Estudio Norte",
+      sourceMessage: null
+    });
+    expect(other.find((section) => section.key === "org-profile")?.content).toContain("Estudio Norte");
+
+    const search = await executeTool(runtimeOf(t.app.agora), {
+      toolId: "knowledge.search", args: { query: "Estudio Norte" }, actor: t.actor("seba"),
+      roomId: t.seed.rooms.tecnologia!, agentConfig: { toolIds: ["knowledge.search"] }
+    });
+    if (!search.ok) throw new Error(search.error.message);
+    expect((search.data as { results: Array<{ title: string }> }).results.map((hit) => hit.title)).toContain("Empresa: Estudio Norte");
   });
 });

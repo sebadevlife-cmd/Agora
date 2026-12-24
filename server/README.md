@@ -382,6 +382,53 @@ Fábrica de software para la sala de Tecnología: 8 agentes (`aifactory.tech-lea
 - `github.merge_pr`, `deploy.trigger`, `n8n.activate_workflow` (publish) y `ops.server_command` exigen además una aprobación humana registrada para ese paso, aunque la sala desactive `requiresApproval`.
 - Sandbox local (`sandbox.run`): directorio temporal por ejecución, `node --permission` con lectura/escritura sólo ahí, sin procesos hijos, red bloqueada, entorno vacío, perfiles `node-test|node|lint`, tiempo (30 s, máx. 120 s), memoria (256 MB, máx. 512 MB) y salida (256 KB) acotados. Para producción, implementá `SandboxRunner` sobre contenedores, Firecracker o Vercel Sandbox y registralo con `setSandboxRunner`.
 
+## Accesos y credenciales
+
+Mapa de lo que el código lee de verdad. El estado real de `server/.env` y de la bóveda en producción no se puede saber desde el repo: acá se indica qué existe y dónde se consume. Las referencias son a `server/src/` salvo que se aclare otra ruta.
+
+### (a) En uso y necesarios hoy en producción
+
+| Qué | Variable o secreto | Dónde se consume |
+| --- | --- | --- |
+| Servidor HTTP y modo | `NODE_ENV=production`, `HOST`, `PORT`, `LOG_LEVEL` | `lib/config.ts` |
+| Base de datos | `DATABASE_URL` (Postgres) o `PGLITE_DIR` (embebido) | `lib/config.ts`, `lib/db.ts` |
+| Sesiones | `COOKIE_SECURE` (true en producción por defecto), `SESSION_TTL_HOURS`; `DEV_LOGIN` queda apagado en producción | `lib/config.ts`, `lib/auth.ts` |
+| Cifrado de la bóveda | `VAULT_MASTER_KEY` (64 hex, base64 de 32 bytes o frase de 32+; obligatoria en producción) | `modules/vault/crypto.ts`, `modules/jobs/env.ts` |
+| Descargas de Drive | `DRIVE_URL_SECRET` (32+; obligatoria en producción); `DRIVE_DIR`, `DRIVE_MAX_MB`, `DRIVE_URL_TTL_SECONDS`; S3 opcional (`S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_FORCE_PATH_STYLE`) | `modules/drive/settings.ts` |
+| Modelo que razona | Proveedor cargado en Administración → Modelos (la clave se guarda cifrada en la bóveda como `llm-<nombre>`) o conexión de arranque por entorno `<PREFIJO>_API_KEY`, `<PREFIJO>_BASE_URL`, `<PREFIJO>_MODEL`: `OPENAI_*`, `ANTHROPIC_*`, `GEMINI_*` (o `GOOGLE_API_KEY`), `AZURE_OPENAI_*`, `MISTRAL_*`, `DEEPSEEK_*`, `XAI_*`, `GROQ_*`, `TOGETHER_*`, `FIREWORKS_*`, `PERPLEXITY_*`, `ZAI_*`, `MOONSHOT_*`, `DASHSCOPE_*`, `OPENROUTER_*`, `INCEPTION_*`, `SUBQ_*`; Bedrock con `AWS_*`/`BEDROCK_REGION`/`AWS_BEARER_TOKEN_BEDROCK`; Vertex con `VERTEX_PROJECT`, `VERTEX_LOCATION`, `GOOGLE_APPLICATION_CREDENTIALS_JSON` o `VERTEX_ACCESS_TOKEN`; `AGENT_DEFAULT_MODEL` (`auto` por defecto) | `modules/llm/connections.ts`, `modules/llm/kinds.ts`, `modules/jobs/env.ts` |
+| Web pública | `PUBLIC_BASE_URL` (callbacks y enlaces); `WEB_DIR` | `integrations/google/settings.ts`, `app.ts` |
+| Respaldo lógico | `BACKUP_INTERVAL_MS`, `BACKUP_DISABLED` (carpeta `server/.data/backups`) | `server.ts`, `lib/backup.ts` |
+| Despliegue | `deploy.sh` lee `APP_DIR`, `BACKUP_DIR`, `HEALTH_URL`, `PG_CONTAINER` opcional y `server/.env` (`DATABASE_URL`); además necesita acceso git/SSH a `origin/main` y `systemctl restart agora` | `../deploy.sh` |
+
+Las claves de modelo por organización no son variables de entorno: viven cifradas en la bóveda y se cargan desde la app. Qué proveedor está activo hoy en producción es **no determinable desde el repo**.
+
+### (b) Opcional o dormido; se activa para mejorar la plataforma
+
+| Integración | Variable o secreto | Dónde se consume |
+| --- | --- | --- |
+| Modelos locales o alternativos | `OLLAMA_BASE_URL`, `LMSTUDIO_BASE_URL`, `VLLM_BASE_URL`, `LLAMACPP_BASE_URL`, `LOCALAI_BASE_URL`, `TGI_BASE_URL`, `CUSTOM_LLM_BASE_URL` (+ `CUSTOM_LLM_API_KEY`), `LOCAL_LLM_HOSTS`; `SUBQ_ENABLED`, `SUBQ_SNAP_MODE` | `modules/llm/kinds.ts`, `modules/llm/connections.ts`, `modules/jobs/env.ts`, `modules/agents/runtime.ts` |
+| Cola distribuida | `REDIS_URL`, `JOBS_POLL_MS`, `JOBS_CONCURRENCY`, `JOBS_LEASE_MS`, `JOBS_MAX_ATTEMPTS`, `JOBS_BACKOFF_MS`, `AGENTS_AUTORUN` | `modules/jobs/env.ts`, `modules/jobs/queue.ts` |
+| Rutinas y mantenimiento | `SCHEDULER_ENABLED`, `SCHEDULER_TICK_MS`, `SCHEDULER_GRACE_SECONDS`, `MAINTENANCE_INTERVAL_MS`; `ALWAYS_ON_TASK_STALE_MINUTES` | `modules/schedules/module.ts`, `modules/always-on/service.ts` |
+| Agentes | `AGENT_DEFAULT_MODEL`, `AGENT_MAX_TURNS`, `PII_PSEUDONYMIZE`, `MODEL_TIMEOUT_MS`, `AGENT_STREAMING`, `AGENT_STREAM_THROTTLE_MS` | `modules/jobs/env.ts` |
+| Google Workspace (Drive, Docs, Gmail, Calendar, Meet, contactos) | `GOOGLE_MODE` (`auto`/`mock`/`live`), `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GOOGLE_WEBHOOK_URL`, `GOOGLE_SYNC_INTERVAL_MS`, `GOOGLE_MAX_ITEMS_PER_LINK`, `GOOGLE_MAX_DEPTH`, `GOOGLE_MAX_FILE_MB`, `GOOGLE_CONVERT_OFFICE`; tokens en bóveda `google.oauth.<id>` y `google.service_account` | `integrations/google/settings.ts`, `integrations/google/connections.ts` |
+| Meet y voz | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_TOKEN_TTL_SECONDS`, `LIVEKIT_JOIN_URL`, `LIVEKIT_AGENT_NAME`, `MEET_JITSI_BASE`, `MEET_TURN_TIMEOUT_MS`, `MEET_SERVICE_TOKEN_TTL_MINUTES`, `MEET_GUEST_SECRET`, `MEET_GUEST_MAX_HOURS`, `MEET_EGRESS_PREFIX`, `AGORA_PUBLIC_URL`; grabación con `S3_*`; worker de voz: `deepgram_api_key`/`DEEPGRAM_API_KEY`, `elevenlabs_api_key`/`ELEVEN_API_KEY`/`ELEVENLABS_API_KEY`, `cartesia_api_key`/`CARTESIA_API_KEY`, `openai_api_key`/`OPENAI_API_KEY`, `WHISPER_URL`, `PIPER_URL`, `STT_PROVIDER`, `TTS_PROVIDER`, `STT_MODEL`, `TTS_MODEL`, `TTS_VOICE` | `modules/meet/providers.ts`, `modules/meet/context.ts`, `../voice-agent/src/core/voice-config.ts` |
+| WhatsApp | Vinculación por QR (Baileys) sin variable: sesión en `server/.data/wa-auth` (se respalda en `deploy.sh`); plantillas Cloud API con bóveda `whatsapp.credentials` y `whatsapp.webhook` | `modules/whatsapp/link.ts`, `modules/vault/connectors.ts` |
+| Email / mailing | `mailing.credentials` (API tipo Brevo: `apiKey`, `senderEmail`, `senderName`, `baseUrl`); Gmail usa la conexión de Google. No hay SMTP ni nodemailer en el código | `packs/marketing/connectors/outreach.ts`, `integrations/google/tools.ts` |
+| Anuncios, CRM y analítica de Marketing | Bóveda: `meta.credentials`, `google_ads.credentials`, `openai_ads.credentials`, `ga4.credentials`, `odoo.credentials`, `retell.credentials`, `n8n.credentials`, `n8n.webhook`, `typeform.webhook`; `MARKETING_CONNECTORS_MODE=mock` fuerza modo simulado | `packs/marketing/connectors/*.ts`, `packs/marketing/connectors/base.ts` |
+| AI Factory (código, PR, deploy, n8n, SSH) | Bóveda: `github.token`, `git.token`, `n8n.api_key`, `deploy.hook_url`, `deploy.token`, `ssh.private_key`, `ssh.agora_read`, `ssh.agora_deploy`; entorno: `AIFACTORY_MODE` (`mock`/`live`/`auto`), `GITHUB_API_URL`, `GITHUB_TOKEN`/`GH_TOKEN`, `N8N_BASE_URL`, `AIFACTORY_DEFAULT_REPO`, `AIFACTORY_GIT_ALLOWED_HOSTS`, `AIFACTORY_GIT_USER`, `AIFACTORY_SSH_USER`, `AIFACTORY_SSH_PORT`, `AIFACTORY_DEPLOY_SSH_USER`, `AIFACTORY_DEPLOY_SSH_PORT`, `AIFACTORY_DEPLOY_PROVIDER`, `AIFACTORY_AGORA_RESTART_DIR`, `SSH_KNOWN_HOSTS_FILE` | `packs/ai-factory/mode.ts`, `packs/ai-factory/repo.ts`, `packs/ai-factory/tools/*.ts`, `modules/superadmin/ssh-hosts.ts` |
+| Sandbox de AI Factory | `AIFACTORY_SANDBOX` (`disabled`), `AIFACTORY_SANDBOX_DIR`, `AIFACTORY_SANDBOX_CONCURRENCY`, `AIFACTORY_SANDBOX_ALLOW_NETWORK`, `AIFACTORY_SEMGREP` (`off`), `AIFACTORY_SEMGREP_CONFIG`, `AIFACTORY_NPM_AUDIT`, `AGORA_CHECK_TIMEOUT_MS`; un runner externo (contenedores) requiere implementar `SandboxRunner` y registrarlo con `setSandboxRunner` | `packs/ai-factory/sandbox/runner.ts`, `packs/ai-factory/security/sast.ts`, `packs/ai-factory/tools/runners.ts`, `packs/ai-factory/tools/local.ts` |
+| AWS (S3, OpenSearch, Bedrock, API Gateway, Lambda, SageMaker, DynamoDB) | `AWS_TRANSPORT=double` en desarrollo; en real usa STS AssumeRole con roleArn y la credencial `bootstrap` guardada en bóveda `aws.<id>.bootstrap` | `modules/aws/transport.ts`, `modules/aws/service.ts` |
+| HTTP a terceros | `HTTP_FETCH_ALLOWLIST` (dominios permitidos) y un secreto opcional de bóveda por herramienta; `PYBOT_PYTHON` para el asistente local | `modules/tools/core.ts`, `modules/llm/pybot.ts` |
+| Operación del servidor (superadmin) | Bóveda: `wordpress_ised`, `wordpress.credentials`, `ssh.ised_agent`, `ssh.aws_ised`, `ssh.private_key`, `ssh.agora_read`, `ssh.agora_deploy` | `modules/superadmin/tools.ts`, `modules/superadmin/wordpress-pm2.ts`, `packs/ai-factory/tools/deploy-run.ts` |
+
+No hay integración con Slack, Microsoft 365/Teams, Outlook ni un buscador o scraper web general en el código. Si se agregan, sus credenciales habrá que definirlas como módulo o conector nuevo. Qué conectores tienen secreto cargado hoy en la bóveda de producción es **no determinable desde el repo**.
+
+### (c) Mínimo para desplegar y ver el contexto «Empresa» en Marketing
+
+- El cambio de contexto «Empresa» no pide variables ni secretos nuevos: lee el perfil de `organization` (Administración → Empresa) en `modules/organization/service.ts` y lo suma al prompt en `modules/organization/module.ts`; `knowledge.search` combina perfil, documentos de la empresa y conocimiento del agente en `modules/agents/tools.ts`. No agrega migraciones.
+- Alcanza con commitear y desplegar el código (por ejemplo con `deploy.sh`), reiniciar el servicio y verificar `/health`. El servidor actual debe seguir arrancando con `NODE_ENV=production`, `DATABASE_URL` o `PGLITE_DIR`, `VAULT_MASTER_KEY`, `DRIVE_URL_SECRET` y al menos un proveedor de modelo activo con credencial para que el agente responda (si no, cae al determinista `rules`).
+- No determinable desde el repo: si producción usa Postgres o PGlite, qué proveedor de modelo está activo y qué credenciales ya tiene la bóveda.
+
 ## Pendiente fuera de esta fase
 
 Límite de intentos en el login, CSRF más allá de SameSite=Lax + JSON obligatorio, varios espacios por organización, backpressure en SSE y limpieza de archivos de Drive borrados.

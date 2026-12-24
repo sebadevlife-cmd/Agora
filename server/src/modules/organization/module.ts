@@ -9,6 +9,14 @@ import * as service from "./service.ts";
 const idParams = z.object({ id: z.string().uuid() });
 
 registerContextProvider({
+  name: "org-profile",
+  order: 105,
+  async provide({ db, actor }) {
+    return service.profileSection(db, actor.orgId);
+  }
+});
+
+registerContextProvider({
   name: "org-knowledge",
   order: 110,
   async provide({ db, actor, instruction }) {

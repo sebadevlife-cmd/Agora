@@ -136,7 +136,9 @@ export class LocalProcessSandbox implements SandboxRunner {
   private readonly slots: Semaphore;
 
   constructor(options: { rootDir?: string; concurrency?: number } = {}) {
-    const base = options.rootDir ?? process.env.AIFACTORY_SANDBOX_DIR ?? join(tmpdir(), "agora-sandbox");
+    // Un directorio por usuario del sistema: dos cuentas en el mismo host no comparten permisos.
+    const user = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
+    const base = options.rootDir ?? process.env.AIFACTORY_SANDBOX_DIR ?? join(tmpdir(), `agora-sandbox${user}`);
     this.root = base;
     this.slots = new Semaphore(options.concurrency ?? Number(process.env.AIFACTORY_SANDBOX_CONCURRENCY ?? 2));
   }

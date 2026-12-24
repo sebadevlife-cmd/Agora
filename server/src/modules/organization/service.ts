@@ -167,6 +167,45 @@ export async function readFileDocument(q: Queryable, actor: Actor, id: string): 
   return { name: row.file_name || row.title, mime: row.mime || "application/octet-stream", data: await readFile(filePath(row.storage_key)) };
 }
 
+/** Perfil de la empresa (nombre y qué hace) que ven todos los agentes en cada respuesta. */
+export async function profileSection(q: Queryable, orgId: string): Promise<ContextSection | null> {
+  const [row] = await q.query<{ name: string; summary: string | null }>(
+    "SELECT name, summary FROM organization WHERE id = $1",
+    [orgId]
+  );
+  if (!row || (!row.name?.trim() && !row.summary?.trim())) return null;
+  const lines = [row.name?.trim() ? `Nombre: ${row.name.trim()}` : ""];
+  if (row.summary?.trim()) lines.push(`Qué hace: ${row.summary.trim()}`);
+  return {
+    key: "org-profile",
+    title: "Empresa",
+    content: lines.filter(Boolean).join("\n"),
+    data: { name: row.name.trim(), summary: row.summary?.trim() ?? "" }
+  };
+}
+
+/** Búsqueda en el conocimiento de la empresa: perfil y documentos cargados. */
+export async function searchOrgKnowledge(q: Queryable, orgId: string, query: string, limit = 5) {
+  const [row] = await q.query<{ name: string; summary: string | null }>(
+    "SELECT name, summary FROM organization WHERE id = $1",
+    [orgId]
+  );
+  const rows = await q.query<Pick<DocRow, "id" | "title" | "body">>(
+    "SELECT id, title, body FROM org_document WHERE org_id = $1 ORDER BY created_at DESC LIMIT 200",
+    [orgId]
+  );
+  const items = [
+    ...(row && row.summary?.trim() ? [{
+      id: "org-profile",
+      title: `Empresa: ${row.name}`,
+      kind: "text" as const,
+      content: `${row.name}. ${row.summary.trim()}`
+    }] : []),
+    ...rows.map((doc) => ({ id: doc.id, title: doc.title, kind: "text" as const, content: doc.body }))
+  ];
+  return searchKnowledge(items, query, limit);
+}
+
 /** Fragmentos del material de la empresa que coinciden con lo que se está preguntando. */
 export async function knowledgeSection(q: Queryable, orgId: string, instruction: string): Promise<ContextSection | null> {
   const rows = await q.query<Pick<DocRow, "id" | "title" | "body">>(
