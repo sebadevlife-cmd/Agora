@@ -22,6 +22,7 @@ export const CATALOG: Array<{ key: string; es: string; en: string }> = [
   { key: "tag.live", es: "En vivo", en: "Live" },
   { key: "locale.label", es: "Idioma de la interfaz", en: "Interface language" },
   { key: "chat.tab", es: "Conversación", en: "Conversation" },
+  { key: "chat.panel", es: "Panel", en: "Panel" },
   { key: "chat.files", es: "Archivos", en: "Files" },
   { key: "chat.meet", es: "Reunión", en: "Meeting" },
   { key: "chat.desk", es: "Mesa", en: "Desk" },

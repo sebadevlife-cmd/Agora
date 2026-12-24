@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="chat-background.css">
   <link rel="stylesheet" href="home.css">
   <link rel="stylesheet" href="roomy-panel.css">
+  <link rel="stylesheet" href="panel.css">
   <script src="model.js" defer></script>
   <script src="api.js" defer></script>
   <script src="media.js" defer></script>
@@ -25,6 +26,7 @@
   <link rel="stylesheet" href="prospecting.css">
   <script src="prospecting.js" defer></script>
   <script src="surface.js" defer></script>
+  <script src="panel.js" defer></script>
   <script src="admin.js" defer></script>
   <script src="approval-notices.js" defer></script>
   <script src="i18n.js" defer></script>
@@ -57,7 +59,7 @@
     </aside>
     <button class="scrim" data-act="menu" aria-label="Cerrar navegación"></button>
     <main class="main">
-      <header class="topbar compact-room"><button class="ib menu-toggle" data-act="menu" data-i18n-aria="nav.open" aria-label="Abrir navegación" data-icon="panel-left"></button><h1 id="room-title">Lanzamiento Forma</h1><nav id="room-menu" class="room-menu" aria-label="Herramientas de la sala"></nav><button class="demo" id="mode-pill" data-act="about"><span class="demo-dot"></span>Demo local</button><div class="team-tools"><button type="button" id="roomy-toggle" class="roomy-toggle" aria-controls="roomy-panel" aria-expanded="false" hidden><span aria-hidden="true">✦</span><span>Roomy</span></button><button class="avatar-stack" data-act="members" id="team-stack" aria-label="Ver participantes"></button><button class="invite" data-act="members"><span data-icon="user-round-plus"></span><span data-i18n="nav.invite">Invitar</span></button></div></header>
+      <header class="topbar compact-room"><button class="ib menu-toggle" data-act="menu" data-i18n-aria="nav.open" aria-label="Abrir navegación" data-icon="panel-left"></button><h1 id="room-title">Lanzamiento Forma</h1><nav id="room-menu" class="room-menu" aria-label="Herramientas de la sala"></nav><div id="top-pulse" class="top-pulse" hidden></div><button class="demo" id="mode-pill" data-act="about"><span class="demo-dot"></span>Demo local</button><div class="team-tools"><button type="button" id="roomy-toggle" class="roomy-toggle" aria-controls="roomy-panel" aria-expanded="false" hidden><span aria-hidden="true">✦</span><span>Roomy</span></button><button class="avatar-stack" data-act="members" id="team-stack" aria-label="Ver participantes"></button><button class="invite" data-act="members"><span data-icon="user-round-plus"></span><span data-i18n="nav.invite">Invitar</span></button></div></header>
       <section id="office-home" class="office-home" hidden>
         <div class="home-scroll">
           <header class="home-hero">
@@ -223,7 +225,7 @@
       </section>
       <div class="body-panes">
         <section class="chat" aria-label="Conversación de la sala">
-          <div class="chat-tabs" aria-label="Contenido de la sala"><button id="tab-chat" data-act="chat"><span data-icon="message-square"></span><span data-i18n="chat.tab">Conversación</span></button><button id="tab-files" data-act="files"><span data-icon="paperclip"></span><span data-i18n="chat.files">Archivos</span></button><button id="tab-meet" type="button" data-meet-dock="show"><span data-icon="video"></span><span data-i18n="chat.meet">Reunión</span></button><button id="tab-work" class="mobile-work" data-act="work"><span data-icon="panels-top-left"></span><span data-i18n="chat.desk">Mesa</span></button></div>
+          <div class="chat-tabs" aria-label="Contenido de la sala"><button id="tab-chat" data-act="chat"><span data-icon="message-square"></span><span data-i18n="chat.tab">Conversación</span></button><button id="tab-panel" type="button" data-act="panel" title="Panel de mando: pasá el puntero para verlo o hacé clic para fijarlo" aria-label="Panel de mando de la sala"><span data-icon="layout-dashboard"></span><span data-i18n="chat.panel">Panel</span></button><button id="tab-files" data-act="files"><span data-icon="paperclip"></span><span data-i18n="chat.files">Archivos</span></button><button id="tab-meet" type="button" data-meet-dock="show"><span data-icon="video"></span><span data-i18n="chat.meet">Reunión</span></button><button id="tab-work" class="mobile-work" data-act="work"><span data-icon="panels-top-left"></span><span data-i18n="chat.desk">Mesa</span></button></div>
           <div id="meet-dock" class="meet-dock" role="region" aria-label="Reunión de la sala">
             <div class="meet-dock-bar">
               <span class="meet-dock-live" aria-hidden="true"></span>
@@ -236,6 +238,7 @@
             </div>
             <div id="meet-dock-frame" class="meet-dock-frame"></div>
           </div>
+          <div id="panel-view" class="panel-view" role="region" aria-label="Panel de mando de la sala" hidden></div>
           <div class="chat-history">
             <div class="chat-glass" aria-hidden="true"><span></span><span></span></div>
             <div id="messages" class="messages"></div>
