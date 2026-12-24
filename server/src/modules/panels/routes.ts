@@ -6,6 +6,7 @@ import { SSH_ADDRESS, SSH_HOST_SLUG, SSH_SECRET, SSH_USER } from "../superadmin/
 import {
   addWidget,
   getPanel,
+  getPanelPulse,
   registerServerFromPanel,
   removeWidget,
   resetPanel,
@@ -57,6 +58,11 @@ export async function panelRoutes(api: FastifyInstance, { db }: ModuleContext) {
   api.get("/rooms/:roomId/panel", async (request) => {
     const { roomId } = roomParams.parse(request.params);
     return getPanel(db, actorOf(request), roomId);
+  });
+
+  api.get("/rooms/:roomId/panel/pulse", async (request) => {
+    const { roomId } = roomParams.parse(request.params);
+    return getPanelPulse(db, actorOf(request), roomId);
   });
 
   api.put("/rooms/:roomId/panel", async (request) => {

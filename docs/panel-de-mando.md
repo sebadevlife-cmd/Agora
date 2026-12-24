@@ -36,6 +36,17 @@ Rutas HTTP (bajo `/api/v1`, requieren membresía; editar requiere rol de escritu
 - `POST /rooms/:roomId/panel/widgets`, `PUT|DELETE /rooms/:roomId/panel/widgets/:widgetId`
 - `POST /rooms/:roomId/panel/reset`
 - `POST /rooms/:roomId/panel/servers`, `PUT /rooms/:roomId/panel/servers/:hostId`
+- `GET /rooms/:roomId/panel/pulse` (pulso liviano para la barra superior)
+
+## Mini-panel de la barra superior
+
+La cabecera de la sala muestra un pulso compacto (`#top-pulse`) sin abrir el panel:
+
+- **Servicios supervisados:** un chip luminoso con un punto por servidor de `ssh_host` de la organización. Verde = habilitado y con clave en bóveda; ámbar = habilitado sin clave; gris = vigilancia pausada. Si la sala admite el widget `servers`, hacer clic en el chip fija la pestaña Panel; si no, solo informa con tooltip. Muestra hasta 4 nombres y «+N».
+- **Emergencias:** solo se renderiza cuando la sala tiene avisos abiertos con severidad `action` (los `info` no salen). Muestra beacon rojo, etiqueta «Emergencia» con el total, título, motivo y botón **Ver aviso**, que abre el diálogo de Avisos. Si hay más de uno, indica «+N».
+- Se actualiza por SSE (`alert.*`, `tool.approval_*`, `desk.updated`, `room.panel_updated`, `snapshot`) y con un sondeo liviano cada 20 s. Si la sala no tiene servicios ni emergencias, el pulso queda oculto.
+
+**Límite actual:** sin collector, el estado de cada servicio refleja registro + clave en bóveda, no una sonda en vivo. Cuando exista serverops (Fase 1), `connectivity` y los hallazgos alimentan este mismo pulso y las emergencias críticas se espejan como avisos `action`.
 
 ## Panel de Ciberinteligencia
 

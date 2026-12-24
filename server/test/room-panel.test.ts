@@ -257,4 +257,49 @@ describe("panel de mando por sala", () => {
     expect(alerts.data.items[0]).toMatchObject({ title: "Falta la credencial del servidor", badge: "Acción" });
     expect(alerts.data.metrics[0]).toMatchObject({ label: "Avisos abiertos", value: "1" });
   });
+
+  it("expone el pulso de la barra superior: servicios supervisados y emergencias accionables", async () => {
+    const formaPulse = await seba.get(`/rooms/${forma}/panel/pulse`);
+    expect(formaPulse.statusCode).toBe(200);
+    const fp = formaPulse.json();
+    expect(fp.serversInPanel).toBe(false);
+    expect(fp.services).toEqual([expect.objectContaining({ id: "odoo-ised", label: "Odoo de ISED", state: "off" })]);
+    expect(fp.emergency).toMatchObject({ active: true, count: 1 });
+    expect(fp.emergency.alerts[0]).toMatchObject({
+      title: "Falta la credencial del servidor",
+      detail: "Cargá la credencial en la bóveda."
+    });
+    expect(JSON.stringify(fp)).not.toContain("BEGIN OPENSSH PRIVATE KEY");
+
+    const ctiPulse = (await seba.get(`/rooms/${cti}/panel/pulse`)).json();
+    expect(ctiPulse.serversInPanel).toBe(true);
+    expect(ctiPulse.services).toEqual([expect.objectContaining({ id: "odoo-ised", state: "off" })]);
+    expect(ctiPulse.emergency).toEqual({ active: false, count: 0, alerts: [] });
+
+    const infoId = newId();
+    await t.db.query(
+      `INSERT INTO alert (id, org_id, room_id, kind, severity, title, reason, dedupe_key)
+       VALUES ($1, $2, $3, 'project_done', 'info', 'Proyecto terminado', 'Sólo es un resumen.', $4)`,
+      [infoId, t.seed.orgId, cti, `pulse-info:${infoId}`]
+    );
+    expect((await seba.get(`/rooms/${cti}/panel/pulse`)).json().emergency).toEqual({ active: false, count: 0, alerts: [] });
+
+    const alertId = newId();
+    await t.db.query(
+      `INSERT INTO alert (id, org_id, room_id, kind, severity, title, reason, needed, dedupe_key)
+       VALUES ($1, $2, $3, 'missing_means', 'action', '[ALERT] Odoo ISED (159.69.44.204)', 'Disco al 94 % en /var/lib/docker.', 'Revisá el disco del servidor.', $4)`,
+      [alertId, t.seed.orgId, cti, `pulse-action:${alertId}`]
+    );
+    const emergency = (await seba.get(`/rooms/${cti}/panel/pulse`)).json().emergency;
+    expect(emergency).toMatchObject({ active: true, count: 1 });
+    expect(emergency.alerts[0]).toMatchObject({
+      id: alertId,
+      title: "[ALERT] Odoo ISED (159.69.44.204)",
+      detail: "Disco al 94 % en /var/lib/docker.",
+      needed: "Revisá el disco del servidor."
+    });
+
+    expect((await julia.get(`/rooms/${cti}/panel/pulse`)).statusCode).toBe(200);
+    expect((await ana.get(`/rooms/${cti}/panel/pulse`)).statusCode).toBe(404);
+  });
 });

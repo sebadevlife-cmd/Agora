@@ -422,3 +422,149 @@
   .rp-form-row { grid-template-columns: minmax(0, 1fr); }
   .rp-item-side { max-width: 42%; }
 }
+
+/* Pulso de la barra superior: servicios supervisados + emergencias. */
+.top-pulse {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: min(540px, 48vw);
+  flex: 0 1 auto;
+  margin-right: 4px;
+  overflow: hidden;
+}
+.top-pulse[hidden] { display: none !important; }
+
+.tp-services {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 10px;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, #fff 0%, var(--soft) 100%);
+  box-shadow: 0 1px 2px #0000000a, inset 0 1px 0 #fff;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--secondary);
+  white-space: nowrap;
+  cursor: default;
+}
+button.tp-services { cursor: pointer; }
+button.tp-services:hover {
+  border-color: #9fd3ba;
+  box-shadow: 0 2px 10px #36976733, inset 0 1px 0 #fff;
+}
+button.tp-services:focus-visible { outline: 2px solid var(--blue-border); outline-offset: 2px; }
+
+.tp-service { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.tp-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #a5abb4;
+  box-shadow: 0 0 0 2px #0000000d;
+}
+.tp-name { max-width: 96px; overflow: hidden; text-overflow: ellipsis; font-weight: 560; }
+.tp-ok .tp-dot {
+  background: var(--green-dot);
+  box-shadow: 0 0 0 3px #3697671f, 0 0 9px #36976799;
+  animation: tp-glow 2.8s ease-in-out infinite;
+}
+.tp-warn .tp-dot { background: #d98a1c; box-shadow: 0 0 0 3px #d98a1c1f, 0 0 9px #d98a1caa; }
+.tp-warn .tp-name { color: #8a5610; }
+.tp-off .tp-dot { box-shadow: none; }
+.tp-off .tp-name { color: var(--muted); }
+.tp-rest { padding-left: 7px; border-left: 1px solid var(--line); font-size: 11px; color: var(--quiet); }
+@keyframes tp-glow {
+  0%, 100% { box-shadow: 0 0 0 3px #3697671f, 0 0 6px #36976788; }
+  50% { box-shadow: 0 0 0 4px #36976714, 0 0 12px #369767cc; }
+}
+
+.tp-emergency {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 0 8px 0 10px;
+  border-radius: 10px;
+  border: 1px solid #f1b7b7;
+  background: linear-gradient(180deg, #fff6f6 0%, #ffe9e9 100%);
+  box-shadow: 0 0 0 3px #e5484d14, 0 4px 14px #e5484d26;
+  color: #7d1c21;
+}
+.tp-beacon {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+  background: #e5484d;
+  box-shadow: 0 0 0 3px #e5484d2e, 0 0 12px #e5484db3;
+  animation: tp-alert 1.4s ease-in-out infinite;
+}
+@keyframes tp-alert {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 0 3px #e5484d2e, 0 0 8px #e5484d99; }
+  50% { transform: scale(1.08); box-shadow: 0 0 0 5px #e5484d14, 0 0 16px #e5484dcc; }
+}
+.tp-emergency-kicker {
+  flex: none;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.tp-emergency-copy { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }
+.tp-emergency-copy strong {
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tp-emergency-copy small {
+  font-size: 10.5px;
+  color: #9b3a3f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tp-emergency-open {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid #e9a3a3;
+  background: #fff;
+  color: #8d2329;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tp-emergency-open:hover { background: #ffecec; border-color: #d97b7b; }
+.tp-emergency-open:focus-visible { outline: 2px solid #e5484d66; outline-offset: 1px; }
+
+@media (min-width: 761px) {
+  .compact-room .room-menu { min-width: 64px; }
+}
+@media (max-width: 1100px) {
+  .tp-name { max-width: 64px; }
+  .tp-emergency-copy small { display: none; }
+}
+@media (max-width: 760px) {
+  .top-pulse { gap: 5px; margin-right: 0; }
+  .tp-services { height: 26px; padding: 0 7px; gap: 6px; }
+  .tp-name { display: none; }
+  .tp-emergency { height: 28px; padding: 0 6px 0 8px; gap: 5px; max-width: 46vw; }
+  .tp-emergency-kicker { display: none; }
+  .tp-emergency-copy strong { font-size: 11px; }
+  .tp-emergency-open { height: 22px; padding: 0 6px; font-size: 10px; }
+}

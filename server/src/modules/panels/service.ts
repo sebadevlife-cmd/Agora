@@ -95,6 +95,32 @@ export interface PanelPayload {
   widgets: PanelWidgetDto[];
 }
 
+export type PulseServiceState = "ok" | "warn" | "off";
+
+export interface PulseService {
+  id: string;
+  label: string;
+  state: PulseServiceState;
+  detail: string;
+}
+
+export interface PulseAlert {
+  id: string;
+  kind: string;
+  title: string;
+  detail: string;
+  needed: string;
+  at?: string;
+}
+
+export interface PanelPulse {
+  roomId: string;
+  services: PulseService[];
+  emergency: { active: boolean; count: number; alerts: PulseAlert[] };
+  serversInPanel: boolean;
+  updatedAt: string;
+}
+
 interface PanelRow {
   room_id: string;
   org_id: string;
@@ -210,6 +236,35 @@ async function namesFor(
 }
 
 // --- Lectura y datos por widget -----------------------------------------------
+
+/** Servidores SSH de la organización con indicador de clave en bóveda (nunca la clave). */
+async function listOrgServers(q: Queryable, orgId: string): Promise<ServerView[]> {
+  const rows = await q.query<{
+    id: string; label: string; address: string; port: number; username: string; secret_name: string; enabled: boolean;
+  }>(
+    `SELECT id, label, address, port, username, secret_name, enabled FROM ssh_host
+      WHERE org_id = $1 ORDER BY created_at, id`,
+    [orgId]
+  );
+  const stored = new Set<string>();
+  if (rows.length) {
+    const secrets = await q.query<{ name: string }>(
+      "SELECT name FROM vault_secret WHERE org_id = $1 AND name = ANY($2::text[])",
+      [orgId, rows.map((row) => row.secret_name)]
+    );
+    for (const secret of secrets) stored.add(secret.name);
+  }
+  return rows.map((row) => ({
+    id: row.id,
+    label: row.label,
+    address: row.address,
+    port: Number(row.port),
+    user: row.username,
+    secretName: row.secret_name,
+    enabled: row.enabled,
+    keyStored: stored.has(row.secret_name)
+  }));
+}
 
 async function widgetData(
   q: Queryable,
@@ -440,31 +495,7 @@ async function widgetData(
     }
 
     case "servers": {
-      const rows = await q.query<{
-        id: string; label: string; address: string; port: number; username: string; secret_name: string; enabled: boolean;
-      }>(
-        `SELECT id, label, address, port, username, secret_name, enabled FROM ssh_host
-          WHERE org_id = $1 ORDER BY created_at, id`,
-        [orgId]
-      );
-      const stored = new Set<string>();
-      if (rows.length) {
-        const secrets = await q.query<{ name: string }>(
-          "SELECT name FROM vault_secret WHERE org_id = $1 AND name = ANY($2::text[])",
-          [orgId, rows.map((row) => row.secret_name)]
-        );
-        for (const secret of secrets) stored.add(secret.name);
-      }
-      const servers: ServerView[] = rows.map((row) => ({
-        id: row.id,
-        label: row.label,
-        address: row.address,
-        port: Number(row.port),
-        user: row.username,
-        secretName: row.secret_name,
-        enabled: row.enabled,
-        keyStored: stored.has(row.secret_name)
-      }));
+      const servers = await listOrgServers(q, orgId);
       const withKey = servers.filter((server) => server.keyStored).length;
       const missing = servers.length - withKey;
       const disabled = servers.filter((server) => !server.enabled).length;
@@ -643,6 +674,65 @@ export async function getPanel(db: Db, actor: Actor, roomId: string): Promise<Pa
     await q.query("SELECT id FROM room WHERE id = $1 FOR UPDATE", [room.id]);
     const panel = await ensurePanel(q, room);
     return buildPanel(q, actor, room, role, panel);
+  });
+}
+
+/**
+ * Pulso liviano para la barra superior de la sala: estado de los servicios
+ * supervisados (servidores registrados + clave en bóveda) y avisos abiertos
+ * que requieren acción humana. La sección de emergencia sólo se activa con
+ * esos avisos; los informativos no salen acá. No crea filas ni toca el panel.
+ */
+export async function getPanelPulse(db: Db, actor: Actor, roomId: string): Promise<PanelPulse> {
+  return db.tx(async (q) => {
+    const { room } = await requireRoomAccess(q, actor, roomId, "read");
+    const pack = normalizePack(room);
+    const servers = await listOrgServers(q, actor.orgId);
+    const services: PulseService[] = servers.map((server) => ({
+      id: server.id,
+      label: server.label || server.id,
+      state: !server.enabled ? "off" : server.keyStored ? "ok" : "warn",
+      detail: !server.enabled
+        ? "Vigilancia pausada"
+        : server.keyStored
+          ? "Vigilado, clave en bóveda"
+          : "Falta la clave en la bóveda"
+    }));
+    const [stats] = await q.query<{ total: number }>(
+      "SELECT count(*)::int AS total FROM alert WHERE room_id = $1 AND org_id = $2 AND status = 'open' AND severity = 'action'",
+      [room.id, actor.orgId]
+    );
+    const count = Number(stats?.total ?? 0);
+    const rows = count
+      ? await q.query<{
+          id: string; kind: string; title: string; reason: string; needed: string; created_at: Date | string;
+        }>(
+          `SELECT id, kind, title, reason, needed, created_at FROM alert
+            WHERE room_id = $1 AND org_id = $2 AND status = 'open' AND severity = 'action'
+            ORDER BY created_at DESC LIMIT 3`,
+          [room.id, actor.orgId]
+        )
+      : [];
+    const clean = (value: string | null | undefined, max: number) =>
+      String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+    return {
+      roomId: room.id,
+      services,
+      emergency: {
+        active: count > 0,
+        count,
+        alerts: rows.map((row) => ({
+          id: row.id,
+          kind: row.kind,
+          title: clean(row.title, 180),
+          detail: clean(row.reason || row.needed, 240),
+          needed: clean(row.needed, 160),
+          at: iso(row.created_at)
+        }))
+      },
+      serversInPanel: widgetAllowed("servers", pack),
+      updatedAt: new Date().toISOString()
+    };
   });
 }
 

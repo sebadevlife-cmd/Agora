@@ -16,7 +16,10 @@
     refreshTimer: 0
   };
 
+  const pulseState = { roomId: null, data: null, loading: false, requestSeq: 0, timer: 0, scheduled: 0 };
+
   const el = () => document.getElementById("panel-view");
+  const pulseEl = () => document.getElementById("top-pulse");
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const notify = (message) => { if (window.AgoraToast) window.AgoraToast(message); };
   const base = (roomId) => `/rooms/${encodeURIComponent(roomId)}/panel`;
@@ -217,6 +220,7 @@
       state.error = "";
       if (data) apply(data);
       else await load(false);
+      void loadPulse(true);
       if (okMessage) notify(okMessage);
       return true;
     } catch (error) {
@@ -324,6 +328,7 @@
    * por hover; preview = sólo vista previa (todavía no está fijado como pestaña).
    */
   function show(roomId, options = {}) {
+    showPulse(roomId || null);
     const visible = Boolean(options.visible);
     const preview = Boolean(options.preview);
     if (!visible) {
@@ -359,11 +364,126 @@
 
   /** Eventos SSE de la sala: refresca los datos sin pisar un formulario en uso. */
   function notifyRoom(roomId, event) {
-    if (!state.visible || roomId !== state.roomId) return;
     const type = String(event?.type || "");
+    if (roomId && roomId === pulseState.roomId && /^(alert\.|tool\.approval_|desk\.updated|room\.panel_updated|snapshot)/.test(type)) {
+      clearTimeout(pulseState.scheduled);
+      pulseState.scheduled = setTimeout(() => { if (pulseState.roomId === roomId) void loadPulse(true); }, 450);
+    }
+    if (!state.visible || roomId !== state.roomId) return;
     if (!/^(message\.created|desk\.updated|alert\.|tool\.approval_|room\.member_|artifact\.|room\.panel_updated|snapshot)/.test(type)) return;
     clearTimeout(state.refreshTimer);
     state.refreshTimer = setTimeout(() => { void load(true); }, type === "message.created" ? 1500 : 500);
+  }
+
+  // --- Pulso de la barra superior ------------------------------------------------
+
+  function renderPulse() {
+    const root = pulseEl();
+    if (!root) return;
+    const data = pulseState.data;
+    if (!pulseState.roomId || !data) {
+      root.hidden = true;
+      root.replaceChildren();
+      return;
+    }
+    const services = Array.isArray(data.services) ? data.services : [];
+    const emergency = data.emergency?.active && Number(data.emergency.count) > 0 ? data.emergency : null;
+    if (!services.length && !emergency) {
+      root.hidden = true;
+      root.replaceChildren();
+      return;
+    }
+    let html = "";
+    if (emergency) {
+      const first = emergency.alerts?.[0] || { title: "Hay una emergencia en la sala." };
+      const extra = Math.max(0, Number(emergency.count) - 1);
+      const detail = first.detail || first.needed || "";
+      html += `<div class="tp-emergency" role="alert" aria-live="assertive">
+        <span class="tp-beacon" aria-hidden="true"></span>
+        <span class="tp-emergency-kicker">Emergencia${extra > 0 ? ` +${extra}` : ""}</span>
+        <span class="tp-emergency-copy" title="${esc([first.title, detail].filter(Boolean).join(" — "))}">
+          <strong>${esc(first.title || "Emergencia en la sala")}</strong>${detail ? `<small>${esc(detail)}</small>` : ""}
+        </span>
+        <button type="button" class="tp-emergency-open" data-tp="notices">Ver aviso</button>
+      </div>`;
+    }
+    if (services.length) {
+      const shown = services.slice(0, 4);
+      const rest = services.length - shown.length;
+      const summary = services.map((service) => `${service.label}: ${service.detail}`).join("; ");
+      const dots = shown.map((service) =>
+        `<span class="tp-service tp-${esc(service.state || "off")}" title="${esc(`${service.label}: ${service.detail || ""}`)}"><span class="tp-dot" aria-hidden="true"></span><span class="tp-name">${esc(service.label)}</span></span>`
+      ).join("") + (rest > 0 ? `<span class="tp-rest">+${rest}</span>` : "");
+      if (data.serversInPanel) {
+        html += `<button type="button" class="tp-services" data-tp="panel" title="${esc(summary)}" aria-label="Servicios supervisados: ${esc(summary)}. Abrir el panel.">${dots}</button>`;
+      } else {
+        html += `<div class="tp-services" title="${esc(summary)}" aria-label="Servicios supervisados: ${esc(summary)}">${dots}</div>`;
+      }
+    }
+    root.innerHTML = html;
+    root.hidden = false;
+  }
+
+  async function loadPulse(silent) {
+    const roomId = pulseState.roomId;
+    if (!roomId || pulseState.loading) return;
+    const seq = ++pulseState.requestSeq;
+    pulseState.loading = true;
+    try {
+      const data = await Api.api.get(`${base(roomId)}/pulse`);
+      if (seq !== pulseState.requestSeq || pulseState.roomId !== roomId) return;
+      pulseState.loading = false;
+      const changed = JSON.stringify(data) !== JSON.stringify(pulseState.data);
+      pulseState.data = data;
+      if (changed || !silent) renderPulse();
+    } catch {
+      if (seq !== pulseState.requestSeq || pulseState.roomId !== roomId) return;
+      pulseState.loading = false;
+      if (!pulseState.data) {
+        const root = pulseEl();
+        if (root) { root.hidden = true; root.replaceChildren(); }
+      }
+    }
+  }
+
+  function showPulse(roomId) {
+    const root = pulseEl();
+    if (!root) return;
+    if (!roomId) {
+      pulseState.roomId = null;
+      pulseState.data = null;
+      pulseState.loading = false;
+      pulseState.requestSeq += 1;
+      clearTimeout(pulseState.scheduled);
+      clearInterval(pulseState.timer);
+      pulseState.timer = 0;
+      root.hidden = true;
+      root.replaceChildren();
+      return;
+    }
+    if (pulseState.roomId !== roomId) {
+      pulseState.roomId = roomId;
+      pulseState.data = null;
+      pulseState.loading = false;
+      pulseState.requestSeq += 1;
+      root.hidden = true;
+      root.replaceChildren();
+      void loadPulse(false);
+    } else if (pulseState.data) {
+      renderPulse();
+    } else if (!pulseState.loading) {
+      void loadPulse(false);
+    }
+    if (!pulseState.timer) {
+      pulseState.timer = setInterval(() => { if (pulseState.roomId && !document.hidden) void loadPulse(true); }, 20000);
+    }
+  }
+
+  function onPulseClick(event) {
+    const button = event.target.closest("[data-tp]");
+    if (!button) return;
+    if (button.dataset.tp === "notices") document.querySelector(".approval-trigger")?.click();
+    if (button.dataset.tp === "panel") document.getElementById("tab-panel")?.click();
   }
 
   function init() {
@@ -371,9 +491,10 @@
     if (!root) return;
     root.addEventListener("click", onClick);
     root.addEventListener("submit", onSubmit);
+    pulseEl()?.addEventListener("click", onPulseClick);
   }
 
-  window.AgoraPanel = { show, notify: notifyRoom, refresh: () => { void load(true); }, state };
+  window.AgoraPanel = { show, notify: notifyRoom, refresh: () => { void load(true); }, pulse: () => { void loadPulse(true); }, state };
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
   else init();
