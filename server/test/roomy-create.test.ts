@@ -146,10 +146,13 @@ describe("Roomy etapa 3: crear sin efectos externos", () => {
     const tasksBefore = Number((await t.db.query<{ count: string }>("SELECT count(*) AS count FROM desk_task"))[0]!.count);
     const jobsBefore = Number((await t.db.query<{ count: string }>("SELECT count(*) AS count FROM job"))[0]!.count);
     const docsBefore = Number((await t.db.query<{ count: string }>("SELECT count(*) AS count FROM org_document"))[0]!.count);
+    // Keep scheduled fixtures in the future regardless of the CI run date.
+    const now = Date.now();
+    const hour = 60 * 60 * 1000;
     pendingCalls = [
       { name: "messages.draft", args: { text: "[roomy-test] Mensaje para el equipo", roomId: formaId, title: "Aviso" } },
-      { name: "events.create", args: { title: "[roomy-test] Revisión semanal", startsAt: "2026-12-20T15:00:00-03:00", endsAt: "2026-12-20T16:00:00-03:00", location: "Sala de reuniones" } },
-      { name: "reminders.create", args: { text: "[roomy-test] Confirmar presupuesto", remindAt: "2026-12-22T10:00:00-03:00", roomId: formaId } },
+      { name: "events.create", args: { title: "[roomy-test] Revisión semanal", startsAt: new Date(now + 24 * hour).toISOString(), endsAt: new Date(now + 25 * hour).toISOString(), location: "Sala de reuniones" } },
+      { name: "reminders.create", args: { text: "[roomy-test] Confirmar presupuesto", remindAt: new Date(now + 48 * hour).toISOString(), roomId: formaId } },
       { name: "documents.create", args: { title: "[roomy-test] Propuesta de contenidos", body: "Contenido del documento de prueba.", roomId: formaId } }
     ];
     const res = await seba.post("/roomy/me/messages", { text: "Prepará un borrador, un evento, un recordatorio y un documento.", roomId: formaId });
