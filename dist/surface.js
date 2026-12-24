@@ -440,7 +440,7 @@
       if (action === 'external' && dockState.url) window.open(dockState.url.split('#')[0], '_blank', 'noopener');
       if (action === 'leave') leaveDock();
     });
-    for (const id of ['tab-chat', 'tab-files']) {
+    for (const id of ['tab-chat', 'tab-files', 'tab-panel']) {
       document.getElementById(id)?.addEventListener('click', () => {
         if (document.getElementById('app')?.classList.contains('meet-docked')) holdDock();
       });

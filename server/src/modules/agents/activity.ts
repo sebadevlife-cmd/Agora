@@ -125,6 +125,9 @@ const TOOLS: Record<string, Repertoire> = {
   "artifact.propose_revision": {
     plain: [P("Escribiendo la pieza, con cuidado"), P("Armando la propuesta para revisar"), P("Ajustando el borrador de la pieza")]
   },
+  "room.panel": {
+    plain: [P("Acomodando el panel de mando"), P("Ordenando los widgets de la sala"), P("Ajustando el tablero de la sala")]
+  },
   "desk.add_task": {
     plain: [P("Anotando la tarea en la mesa"), P("Ubicando lo que falta hacer"), P("Ordenando la mesa, sin apuro")],
     humor: [P("Moviendo tareas como quien ordena el escritorio")]
@@ -157,6 +160,7 @@ const PREFIXES: Array<{ test: RegExp; plain: Phrase[]; humor?: Phrase[] }> = [
   { test: /^(github|git)\./, plain: [P("Revisando el código del repositorio"), P("Mirando archivos y ramas"), P("Preparando el próximo paso en el código")] },
   { test: /^(ops|deploy)\./, plain: [P("Revisando el servidor, sin tocar nada de más"), P("Mirando el estado del entorno"), P("Preparando el próximo paso en el servidor")] },
   { test: /^desk\./, plain: [P("Ordenando la mesa de trabajo"), P("Ubicando tareas y responsables"), P("Poniendo la mesa en orden")] },
+  { test: /^room\.panel$/, plain: [P("Acomodando el panel de mando"), P("Ordenando los widgets de la sala")] },
   { test: /^(artifact|legal)\./, plain: [P("Revisando la pieza, con cuidado"), P("Ajustando el documento"), P("Leyendo lo que hay que cambiar")] },
   { test: /^memory\./, plain: [P("Repasando las notas de la sala"), P("Buscando antecedentes"), P("Mirando lo que ya se anotó")] },
   { test: /^(room|message|whatsapp|email)\./, plain: [P("Redactando el mensaje"), P("Preparando lo que hay que decir"), P("Revisando el texto antes de enviarlo")] },

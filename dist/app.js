@@ -120,7 +120,7 @@
     "share":'<path d="M4 12v7h16v-7M12 3v12m-4-8 4-4 4 4"/>',"play":'<path d="m7 4 13 8-13 8z"/>',"link":'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
     "shield":'<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/>',"refresh":'<path d="M20 11a8 8 0 0 0-14.6-4.5L3 9m0-5v5h5M4 13a8 8 0 0 0 14.6 4.5L21 15m0 5v-5h-5"/>'
   };
-  icons.layers = icons["layers-3"]; icons["user-plus"]=icons["user-round-plus"];icons["layout-panel-left"]=icons["panel-left"];
+  icons.layers = icons["layers-3"]; icons["user-plus"]=icons["user-round-plus"];icons["layout-panel-left"]=icons["panel-left"]; icons["layout-dashboard"]='<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>';
   Object.assign(icons, {
     "mic":'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
     "mic-off":'<path d="m3 3 18 18M15 9.3V6a3 3 0 0 0-5.7-1.3M9 9v2a3 3 0 0 0 5.1 2.1M19 11a7 7 0 0 1-1.1 3.8M5 11a7 7 0 0 0 11.3 5.5M12 18v3"/>',
@@ -144,6 +144,7 @@
     if (/余额不足|可用资源包|insufficient_quota/i.test(message)) message="La cuenta del proveedor agotó su saldo o cuota. Revisá la facturación o elegí otra conexión.";
     clearTimeout(toastTimer);$("toast").textContent=M?.lastSaveSucceeded===false?message+" · Cambios solo en esta sesión":message;
     toastTimer=setTimeout(()=>$("toast").textContent="",3700);
+    window.AgoraToast = toast;
   }
 
   // Modo: offline (file:// o servir.mjs, demo en localStorage) o en vivo contra la API.
@@ -164,7 +165,7 @@
   let state = M.load();
   let viewingHome = true;
   let roomId = null;
-  let tab = "chat", historyOpen = false;
+  let tab = "chat", historyOpen = false, panelPreview = false;
   const drafts = new Map(), draftFiles = new Map(), jobs = new Map();
   let speakAloud = false;
   try { speakAloud = sessionStorage.getItem("agora.speak") === "1"; } catch {}
@@ -416,10 +417,22 @@
   }
   function renderChat(scroll=false) {
     const r=current(), board=$("messages"), previous=board.scrollTop;
-    $("composer-region").hidden=tab==="files";
-    $("tab-chat").classList.toggle("active",tab==="chat");$("tab-files").classList.toggle("active",tab==="files");
-    $("tab-work").classList.toggle("active",tab==="work");$("app").classList.toggle("mobile-work-open",tab==="work");
-    for(const [id,name] of [["tab-chat","chat"],["tab-files","files"],["tab-work","work"]])$(id).setAttribute("aria-pressed",String(name===tab));renderSuggestions();
+    const panelVisible = tab === "panel" || panelPreview;
+    const activeTab = panelVisible ? "panel" : tab;
+    $("composer-region").hidden = tab === "files" || panelVisible;
+    document.querySelector(".chat")?.classList.toggle("panel-open", panelVisible);
+    const chatHistory = document.querySelector(".chat-history");
+    if (chatHistory) chatHistory.hidden = panelVisible;
+    const panelView = $("panel-view");
+    if (panelView) panelView.hidden = !panelVisible;
+    window.AgoraPanel?.show(roomId, { visible: panelVisible, preview: panelPreview && tab !== "panel" });
+    $("tab-chat").classList.toggle("active", activeTab === "chat");
+    $("tab-panel")?.classList.toggle("active", activeTab === "panel");
+    $("tab-files").classList.toggle("active", activeTab === "files");
+    $("tab-work").classList.toggle("active", activeTab === "work");
+    $("app").classList.toggle("mobile-work-open", activeTab === "work");
+    for (const [id, name] of [["tab-chat", "chat"], ["tab-files", "files"], ["tab-panel", "panel"], ["tab-work", "work"]]) $(id)?.setAttribute("aria-pressed", String(name === activeTab));
+    renderSuggestions();
     if(live&&!r.loaded){
       board.innerHTML=r.openError
         ? `<div class="empty-area"><h3>No pudimos abrir la sala</h3><p>${esc(r.openError)}</p><button type="button" class="muted-btn" data-act="retry-room">Reintentar</button></div>`
@@ -948,10 +961,10 @@
     paintPulse();
     renderPill();
     window.AgoraApprovals?.paint?.();
-    if (viewingHome) { renderHome(); window.AgoraSurface?.update(); return; }
+    if (viewingHome) { window.AgoraPanel?.show(null, { visible: false }); renderHome(); window.AgoraSurface?.update(); return; }
     $("app").classList.remove("show-home");
     $("office-home").hidden = true;
-    if(!current()){renderEmpty();window.AgoraSurface?.update();return;}
+    if(!current()){window.AgoraPanel?.show(null, { visible: false });renderEmpty();window.AgoraSurface?.update();return;}
     renderHeader();renderNav();renderChat();renderWork();renderDraftFile();window.AgoraSurface?.update();
   }
   function closePopovers(){$("mention-pop").hidden=true;$("workspace-pop").hidden=true;$("sidebar").querySelector(".workspace").setAttribute("aria-expanded","false");window.AgoraSurface?.closeMenu();}
@@ -1009,7 +1022,7 @@
     viewingHome = false;
     noteRoomUse(id);
     room.openError="";
-    drafts.set(roomId,$("input").value);roomId=id;tab="chat";historyOpen=false;
+    drafts.set(roomId,$("input").value);roomId=id;tab="chat";panelPreview=false;historyOpen=false;
     try{sessionStorage.setItem("agora.openRoom",id);}catch{}
     $("input").value=drafts.get(id)||"";closePopovers();$("app").classList.remove("nav-open");render();
     if(live){
@@ -1089,6 +1102,7 @@
     if(type==="tool.approval_requested")toast("Un agente pide aprobación para usar una herramienta. La ves en Avisos.");
     if(type.startsWith("workflow.")||type.startsWith("alert.")||type.startsWith("tool.approval_")||type==="desk.updated"||type==="room.member_removed")window.AgoraApprovals?.refresh();
     window.AgoraSurface?.notify(id,event);
+    window.AgoraPanel?.notify(id,event);
     if (!viewingHome && id === roomId) {
       const liveJob = event?.data?.payload?.job;
       const tool = String(liveJob?.progress?.tool || "");
@@ -1196,7 +1210,7 @@
     if(!version)return;
     dialog("expand",{...current(),artifact:version.artifact,name:current().name+" · "+version.label});
   }
-  function setTab(value) {tab=value;closePopovers();renderChat();if(value!=="work")$("messages").scrollTop=0;}
+  function setTab(value) {panelPreview=false;tab=value;closePopovers();renderChat();if(value!=="work")$("messages").scrollTop=0;}
   async function setLocale(next) {
     if (next !== "es" && next !== "en") return;
     if (live) {
@@ -1352,7 +1366,7 @@
       case "account": setRailMenu(false); dialog(live?"account":"members"); break;
       case "search":case "members":case "about":case "expand":case "edit":case "create":dialog(a);break;
       case "create-project":case "create-department":dialog("create");$("dialog").querySelector(`input[name="kind"][value="${a.slice(7)}"]`).checked=true;break;
-      case "chat":case "files":case "work":setTab(a);break;
+      case "chat":case "files":case "work":case "panel":setTab(a);break;
       case "history":historyOpen=!historyOpen;renderWork();if(historyOpen)$("work-body").querySelector(".history-section").scrollIntoView({block:"nearest"});break;
       case "activate-project": changeProject(button.dataset.id, "activate"); break;
       case "remove-project": changeProject(button.dataset.id, "remove"); break;
@@ -1578,6 +1592,21 @@ case "a2ui-btn":{const ep=button.dataset.endpoint||"";const local=button.dataset
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){e.preventDefault();dialog("search");}
     if(e.key==="Escape"){closePopovers();$("app").classList.remove("nav-open");}
   });
+  const panelTab = $("tab-panel");
+  const chatPaneForPanel = document.querySelector(".chat");
+  if (panelTab && chatPaneForPanel) {
+    panelTab.addEventListener("pointerenter", (event) => {
+      if (event.pointerType === "touch" || tab === "panel" || panelPreview) return;
+      if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+      panelPreview = true;
+      renderChat();
+    });
+    chatPaneForPanel.addEventListener("pointerleave", () => {
+      if (!panelPreview) return;
+      panelPreview = false;
+      renderChat();
+    });
+  }
   window.addEventListener("resize",()=>{if(window.innerWidth>760&&tab==="work")setTab("chat");});
   if(!live)window.addEventListener("storage",e=>{if(e.key!==M.storageKey)return;state=M.load();if(!M.getRoom(state,roomId))roomId=state.rooms[0].id;render();});
   window.addEventListener("agora-room-deleted", (event) => {
