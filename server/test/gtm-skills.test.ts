@@ -258,7 +258,7 @@ it("sincroniza solo el hilo correcto, frena la cola, prepara Gmail y valida Cale
   const sent = (await api.get(path)).json().contacts[0];
   const live = { ...input, campaignVersion: 3, version: sent.version };
   const fake = googleFor(rt.env).fake!;
-  const acceptance = "Me interesa la reunión el lunes a las 11";
+  const acceptance = "Me interesa la reunión el lunes a las 12";
   const subject = "Re: " + p.sequence[0].subject;
   const msg = {
     id: "r1",
@@ -305,7 +305,7 @@ it("sincroniza solo el hilo correcto, frena la cola, prepara Gmail y valida Cale
   expect(fake.sent).toHaveLength(0);
   const start = new Date();
   start.setUTCDate(start.getUTCDate() + 8 - start.getUTCDay());
-  start.setUTCHours(11, 0, 0, 0);
+  start.setUTCHours(12, 0, 0, 0);
   const timeZone = "UTC",
     duration = 30;
   const slots = await approved("axel", "slots", { ...live, timeZone, duration, from: start.toISOString() });

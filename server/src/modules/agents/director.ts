@@ -56,16 +56,34 @@ async function report(db: Db, orgId: string, source: MessageDto, directorId: str
     direction: { role: "director", directorId, phase, taskId }
   });
   if (!posted.created || source.direction?.role !== "handoff") return;
-  const [bridge] = await db.query<{ name: string }>(
-    `SELECT r.name FROM roomy_handoff h JOIN room r ON r.id=h.to_room_id AND r.org_id=h.org_id
-     WHERE h.message_id=$1 AND h.org_id=$2 AND h.user_id=$3 AND h.to_room_id=$4`,
+  const [bridge] = await db.query<{ name: string; room_id: string; handoff_id: string; request_id: string | null }>(
+    `SELECT r.name, r.id AS room_id, h.id AS handoff_id, h.request_id
+       FROM roomy_handoff h JOIN room r ON r.id=h.to_room_id AND r.org_id=h.org_id
+      WHERE h.message_id=$1 AND h.org_id=$2 AND h.user_id=$3 AND h.to_room_id=$4`,
     [source.id, orgId, source.author.id, roomId]);
   if (!bridge) return;
+  const summary = brief(text).replace(/\s+/g, " ").slice(0, 240);
+  await db.query("UPDATE roomy_handoff SET status=$2, result_summary=$3 WHERE id=$1",
+    [bridge.handoff_id, phase, summary]);
+  let owner: { kind: "human" | "agent_specialist"; name: string } | undefined;
+  if (taskId) {
+    const [task] = await db.query<{ owner_type: "human" | "agent" | null; name: string | null }>(
+      `SELECT t.owner_type, COALESCE(a.name, u.name) AS name
+         FROM desk_task t
+         LEFT JOIN agent a ON t.owner_type='agent' AND a.id=t.owner_id
+         LEFT JOIN app_user u ON t.owner_type='human' AND u.id=t.owner_id
+        WHERE t.id=$1 AND t.room_id=$2`, [taskId, roomId]);
+    if (task?.owner_type && task.name) owner = { kind: task.owner_type === "human" ? "human" : "agent_specialist", name: task.name };
+  }
+  const dispatch = {
+    requestId: bridge.request_id, roomId: bridge.room_id, roomName: bridge.name, state: phase,
+    ...(taskId ? { taskId } : {}), ...(owner ? { owner } : {}), summary
+  };
   const user = { orgId, principal: source.author };
   try {
     await requireRoomyFeature(db, user, "read");
     await appendMessage(db, user, { role: "event", contextRoomId: roomId, body: bridge.name + " · " + brief(text).slice(0, 600),
-      metadata: { sourceId: source.id, directorId, phase, taskId, replyId: posted.message.id } });
+      metadata: { sourceId: source.id, directorId, phase, taskId, replyId: posted.message.id, requestId: bridge.request_id, dispatch } });
   } catch (e) {
     if (!(e instanceof AppError && [403,404].includes(e.statusCode))) throw e;
   }
@@ -143,8 +161,10 @@ export async function planTurn(db: Db, actor: Actor, source: MessageDto, group: 
     assignments.push({ directorId: director.id, workerId: worker.id, taskId, workerCount: workers.length,
       ...(mode && worker.id === director.id ? { directorMode: mode } : {}) });
   }
+  const topic = brief(text).replace(/^(?:@[\p{L}\d._-]+[:, ]*)+/u, "").replace(/^(?:tarea|proyecto)\s*:\s*/i, "").slice(0, 140);
   const lead = workers[0] === director ? "Me ocupo del pedido." : "Coordino el pedido con " + workers.map(w=>w.name).join(", ") + ".";
-  await report(db, orgId, source, director.id, "running", lead + (assignments.some(a=>a.taskId) ? " Ya figura en la Mesa de Trabajo." : ""), assignments[0]?.taskId);
+  await report(db, orgId, source, director.id, "running",
+    lead + (topic ? ` Recibí: «${topic}».` : "") + (assignments.some(a=>a.taskId) ? " Ya figura en la Mesa de Trabajo." : ""), assignments[0]?.taskId);
   return assignments;
 }
 

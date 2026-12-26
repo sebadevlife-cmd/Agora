@@ -585,7 +585,7 @@
       return `<li class="linear-task ${state[1]}${openTaskId === task.id ? " is-open-editor" : ""}">
         <button type="button" class="task-check" data-act="task-check" data-id="${esc(task.id)}" aria-pressed="${complete}" aria-label="${complete ? "Marcar por hacer" : "Marcar lista"}">${complete ? "✓" : ""}</button>
         <button type="button" class="task-open" data-act="task-open" data-id="${esc(task.id)}"><span class="task-label">${esc(task.title)}</span><small class="task-status">${esc(statusName(task.status))}</small></button>
-        <button type="button" class="task-owner-btn" data-act="task-open" data-id="${esc(task.id)}">${esc(task.owner ? (task.owner.type === "human" ? (window.AgoraI18n?.locale === "en" ? "Human" : "Persona") : (window.AgoraI18n?.locale === "en" ? "Agent" : "Agente")) + " · " + task.owner.name : "Sin responsable")}</button>
+        <button type="button" class="task-owner-btn" data-act="task-open" data-id="${esc(task.id)}">${esc(task.owner ? (() => { const kind = task.owner.kind || (task.owner.type === "human" ? "human" : "agent_specialist"); const en = window.AgoraI18n?.locale === "en"; return (kind === "human" ? (en ? "Human" : "Persona") : (en ? "Specialist agent" : "Agente especialista")) + " · " + task.owner.name; })() : "Sin responsable")}</button>
         ${taskEditor(task, room)}
       </li>`;
     }).join("");

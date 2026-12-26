@@ -1,9 +1,10 @@
 import { requireRoomAccess } from "../../lib/access.ts";
-import type { Queryable } from "../../lib/db.ts";
+import { json, type Queryable } from "../../lib/db.ts";
 import { AppError, badRequest, conflict, forbidden, notFound } from "../../lib/errors.ts";
 import { newId } from "../../lib/ids.ts";
 import { emit } from "../../lib/outbox.ts";
 import type { Actor } from "../../lib/principal.ts";
+import { Pseudonymizer } from "../agents/pii.ts";
 import { activeProject, publishDesk, skillFor, taskStem } from "../desk/ownership.ts";
 import type { Runtime } from "../jobs/runtime.ts";
 import { MessageEvents } from "../messages/events.ts";
@@ -635,11 +636,24 @@ export async function proposeFollowup(
   });
 }
 
+const VAGUE_HANDOFF = /\b(?:eso|esto|aquello|algo|lo de siempre|lo que hablamos|lo mismo)\b/;
+
+/** Un handoff sin objeto ni alcance claro se pregunta antes de salir de la sala. */
+export function handoffAmbiguity(summary: string, scope?: string | null): string | null {
+  if (scope?.trim()) return null;
+  const clean = summary.trim().replace(/\s+/g, " ");
+  const folded = clean.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  if (clean.length < 12 || VAGUE_HANDOFF.test(folded)) {
+    return "El handoff es ambiguo: falta qué trabajo se pasa o con qué alcance. Preguntá antes de proponerlo.";
+  }
+  return null;
+}
+
 export async function proposeHandoff(
   runtime: Runtime,
   actor: Actor,
   ctx: ToolAuditContext,
-  input: { toRoomId: string; fromRoomId?: string | null; summary: string }
+  input: { toRoomId: string; fromRoomId?: string | null; summary: string; scope?: string | null; contextRefs?: string[] }
 ) {
   return runtime.db.tx(async (q) => {
     await requireRoomyFeature(q, actor, "create");
@@ -647,12 +661,16 @@ export async function proposeHandoff(
     const { room: toRoom } = await requireRoomAccess(q, actor, input.toRoomId, "write");
     if (input.fromRoomId) await requireRoomAccess(q, actor, input.fromRoomId, "read");
     const summary = cleanBody(input.summary, 11000, "El handoff");
+    const scope = input.scope?.trim() ? cleanLine(input.scope, 500, "El alcance") : null;
+    const ambiguity = handoffAmbiguity(summary, scope);
+    if (ambiguity) throw badRequest("handoff_ambiguous", ambiguity);
+    const contextRefs = [...new Set((input.contextRefs ?? []).map((ref) => ref.trim().slice(0, 80)).filter(Boolean))].slice(0, 10);
     return proposeAction(q, actor, ctx, {
       actionType: "handoff.propose",
       targetType: "handoff",
       targetRoomId: toRoom.id,
       summary: `Proponer un handoff a ${toRoom.name}: «${summary.slice(0, 80)}${summary.length > 80 ? "…" : ""}»`,
-      payload: { toRoomId: toRoom.id, fromRoomId: input.fromRoomId ?? null, summary }
+      payload: { toRoomId: toRoom.id, fromRoomId: input.fromRoomId ?? null, summary, scope, contextRefs }
     });
   });
 }
@@ -917,6 +935,9 @@ async function runHandoff(q: Queryable, actor: Actor, confirmationId: string, pa
   const toRoomId = stringField(payload, "toRoomId");
   const fromRoomId = nullableStringField(payload, "fromRoomId");
   const summary = cleanBody(stringField(payload, "summary"), 11000, "El handoff");
+  const scope = nullableStringField(payload, "scope");
+  const contextRefs = Array.isArray(payload.contextRefs)
+    ? payload.contextRefs.filter((ref): ref is string => typeof ref === "string").slice(0, 10) : [];
   const { room: toRoom } = await requireRoomAccess(q, actor, toRoomId, "write");
   let fromRoomName: string | null = null;
   if (fromRoomId) {
@@ -926,13 +947,21 @@ async function runHandoff(q: Queryable, actor: Actor, confirmationId: string, pa
   const header = fromRoomName ? `Handoff desde ${fromRoomName}` : "Handoff";
   const { message } = await publishRoomyMessage(q, actor, toRoom.id, summary, confirmationId, header, true);
   const handoffId = newId();
+  const [cap] = await q.query<{ max_cost: string | null }>("SELECT max_cost FROM room WHERE id = $1", [toRoom.id]);
+  const request = {
+    id: handoffId, requestId: handoffId, fromUserId: actor.principal.id, fromRoomId: fromRoomId ?? null,
+    toRoomId: toRoom.id, intent: new Pseudonymizer().pseudonymize(summary), scope: scope ? new Pseudonymizer().pseudonymize(scope) : null,
+    contextRefs, via: "roomy" as const,
+    ...(cap?.max_cost != null ? { maxCost: Number(cap.max_cost) } : {}),
+    createdAt: new Date().toISOString()
+  };
   await q.query(
-    `INSERT INTO roomy_handoff (id, org_id, user_id, from_room_id, to_room_id, summary, message_id, confirmation_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-    [handoffId, actor.orgId, actor.principal.id, fromRoomId, toRoom.id, summary, message.id, confirmationId]
+    `INSERT INTO roomy_handoff (id, org_id, user_id, from_room_id, to_room_id, summary, message_id, confirmation_id, request_id, request, status, result_summary)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, 'received', '')`,
+    [handoffId, actor.orgId, actor.principal.id, fromRoomId, toRoom.id, summary, message.id, confirmationId, handoffId, json(request)]
   );
   return {
-    result: { handoff: { id: handoffId, fromRoomId, toRoomId: toRoom.id, summary, message } },
+    result: { handoff: { id: handoffId, fromRoomId, toRoomId: toRoom.id, summary, scope, request, message } },
     targetType: "handoff",
     targetId: handoffId,
     resultSummary: `Handoff de Roomy publicado en ${toRoom.name}.`

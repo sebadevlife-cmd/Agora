@@ -113,7 +113,7 @@ export interface DeskTaskView {
   skill: string | null;
   sequence: number;
   details: string;
-  owner: { type: "human" | "agent"; id: string; name: string } | null;
+  owner: { type: "human" | "agent"; id: string; name: string; kind: "human" | "agent_specialist" } | null;
 }
 
 export interface DeskProjectView {
@@ -617,7 +617,8 @@ export async function deskSnapshot(q: Queryable, roomId: string): Promise<DeskVi
     const view: DeskTaskView[] = [];
     for (const task of tasks.filter((item) => item.project_id === source.id)) {
       const owner = task.owner_type && task.owner_id
-        ? { type: task.owner_type, id: task.owner_id, name: await person(task.owner_type, task.owner_id) }
+        ? { type: task.owner_type, id: task.owner_id, name: await person(task.owner_type, task.owner_id),
+            kind: task.owner_type === "human" ? "human" as const : "agent_specialist" as const }
         : null;
       view.push({ id: task.id, title: task.title, status: task.status, skill: task.skill, sequence: task.sequence, details: task.details || "", owner });
     }

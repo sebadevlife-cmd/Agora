@@ -185,6 +185,8 @@ export function fallbackReply(
 }
 
 const FACTORY_GITHUB_READ = new Set(["github.read_tree", "github.read_file"]);
+/** Un especialista delegado no recibe secretos, panel, workflows, credenciales ni despliegue. */
+const DELEGATED_DENIED = /^(?:vault\.|room\.panel$|star\.|llm\.ask_credential$|agents\.|admin\.|deploy\.|ops\.(?:deploy|restart|budget))/;
 
 export function composeSystemPrompt(config: AgentConfig, sections: ContextSection[], taskContext?: string, readTools?: readonly string[], directorMode?: "skills" | "adaptive"): string {
   const method = config.methodology;
@@ -461,7 +463,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const fullContext = await buildContext({
     db, actor, room, role, agent, config, instruction: input.instruction, sourceMessage: input.sourceMessage ?? null
   });
-  const sections = delegated ? fullContext.filter(s => ["room", "artifact", "knowledge", "soul"].includes(s.key))
+  const sections = delegated ? fullContext.filter(s => ["room", "artifact", "knowledge", "soul", "org-profile", "org-knowledge"].includes(s.key))
     .map(s => ({ ...s, content: s.content.slice(0, 2500) })) : fullContext;
   const artifactData = sections.find((section) => section.key === "artifact")?.data as RulesHints["artifact"] | undefined;
   const pilot = env.providerEnv.SUBQ_ENABLED === "true";
@@ -488,6 +490,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     .filter(({ tool, setting }) => !pilot || !FACTORY_GITHUB_READ.has(tool.id) ||
       (setting.config.mode === "live" && Array.isArray(setting.config.allowedRepos) && setting.config.allowedRepos.length > 0))
     .filter(({ tool }) => input.allowArtifactEdit !== false || !["artifact.propose_revision", "aifactory.save_artifact", "desk.move_task", "desk.add_task", "desk.update_task"].includes(tool.id))
+    .filter(({ tool }) => !delegated || (tool.risk !== "external" && tool.risk !== "publish" && !DELEGATED_DENIED.test(tool.id)))
     .map(({ tool }) => ({ name: tool.id, description: tool.description, parameters: toolJsonSchema(tool) }));
   const modelToolConfig = pilot || parallel ? { ...config, toolIds: tools.map(tool => tool.name) } : config;
 
