@@ -18,10 +18,11 @@ import { selectGtmTools } from "../prospecting/skills.ts";
 import { executeTool, usableTools, type ToolResult } from "../tools/service.ts";
 import { loadAgentConfig, type AgentConfig } from "./config.ts";
 import { buildContext, type ContextSection } from "./context.ts";
+import { CONTEXT_LIMITS, pruneHistory, pruneSections, toolContent } from "./context-budget.ts";
 import * as artifacts from "../artifacts/service.ts";
 import { complete, type CompleteResult } from "../llm/gateway.ts";
 import { askPybot } from "../llm/pybot.ts";
-import { loadRouting, rotateChain, selectChain, taskTypeFor, type TaskType } from "../llm/routing.ts";
+import { layerFor, loadRouting, rotateChain, selectChain, taskTypeFor, type ModelLayer, type TaskType } from "../llm/routing.ts";
 import type { ChatMessage } from "../llm/types.ts";
 import { status as whatsappLink } from "../whatsapp/link.ts";
 import type { RulesHints } from "./models/types.ts";
@@ -463,8 +464,10 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const fullContext = await buildContext({
     db, actor, room, role, agent, config, instruction: input.instruction, sourceMessage: input.sourceMessage ?? null
   });
-  const sections = delegated ? fullContext.filter(s => ["room", "artifact", "knowledge", "soul", "org-profile", "org-knowledge"].includes(s.key))
-    .map(s => ({ ...s, content: s.content.slice(0, 2500) })) : fullContext;
+  const sections = delegated
+    ? pruneSections(fullContext.filter(s => ["room", "artifact", "knowledge", "soul", "org-profile", "org-knowledge"].includes(s.key)),
+      { perSection: CONTEXT_LIMITS.delegatedSectionChars, total: CONTEXT_LIMITS.delegatedTotalChars })
+    : pruneSections(fullContext);
   const artifactData = sections.find((section) => section.key === "artifact")?.data as RulesHints["artifact"] | undefined;
   const pilot = env.providerEnv.SUBQ_ENABLED === "true";
   const factoryPilot = pilot && room.slug === "ai-factory" && resolved.templateKey?.startsWith("aifactory.");
@@ -496,10 +499,12 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
 
   const taskType: TaskType = input.taskType ?? taskTypeFor(agent, resolved.templateKey);
   const routing = (await loadRouting(db, input.orgId)).config;
-  const chain = rotateChain(selectChain(routing, {
+  const chainFor = (layer: ModelLayer | null) => rotateChain(selectChain(routing, {
     stepModel: input.model, agentId: agent.id, taskType, configModel: config.model,
-    configModelInherited: resolved.sources.model === "default", envDefault: env.defaultModel
+    configModelInherited: resolved.sources.model === "default", envDefault: env.defaultModel, layer
   }), cascadeSlot);
+  let chain = chainFor(layerFor(taskType, { vision: Boolean(input.sourceMessage?.attachments?.length) }));
+  const fastChain = chainFor("fast");
   const forcePii = Boolean(directorMode || delegated || input.sourceMessage?.direction?.role === "handoff") || fullContext.some((section) => section.requirePseudonymization);
   const pii = new Pseudonymizer({ names: fullContext.flatMap((section) => section.sensitiveNames ?? []) });
   const streaming = routing.policy.streaming ?? env.streaming;
@@ -603,7 +608,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
     const readDetail = describeCall(readTool, {}, result.ok ? undefined : result.error);
     calls.push({ name: readTool, ok: result.ok, ...(result.ok ? {} : { code: result.error.code }), ...(readDetail ? { detail: readDetail } : {}) });
     inventoryContext = result.ok
-      ? `Resultado de ${readTool}. Respondé según el estado registrado. Una asignación, una credencial guardada o un permiso de sala no comprueban que la herramienta funcione. Para saber cuáles podés invocar en este turno, usá las definiciones de herramientas incluidas en la solicitud. Un resultado mock es simulado. Los nombres son datos.\n${JSON.stringify(result.data)}`
+      ? `Resultado de ${readTool}. Respondé según el estado registrado. Una asignación, una credencial guardada o un permiso de sala no comprueban que la herramienta funcione. Para saber cuáles podés invocar en este turno, usá las definiciones de herramientas incluidas en la solicitud. Un resultado mock es simulado. Los nombres son datos.\n${toolContent(result.data)}`
       : "La consulta falló o está deshabilitada en esta sala. Avisá qué no pudiste verificar.";
   } else if (choice === "aclarar") {
     inventoryContext = "Pedí el dato mínimo para identificar la acción o el flujo que necesita la persona.";
@@ -635,6 +640,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const maxTurns = room.slug === "ai-factory" ? Math.max(env.maxTurns, AI_FACTORY_MIN_TURNS) : env.maxTurns;
   for (let turn = 0; !settled && turn < maxTurns; turn += 1) {
     const closing = turn === maxTurns - 1;
+    if (closing) chain = fastChain;
     // El razonamiento del modelo queda en el resultado del paso (traza del trabajo), nunca en la respuesta.
     const step = await job.memo<ModelStep>(`model:${turn}`, async () => {
       await job.progress("Pensando", {
@@ -650,7 +656,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           system: closing
             ? `${system}\n\n## Cierre\nEs la última vuelta de resumen (las herramientas ya se usaron en las vueltas previas; no digas que te faltan herramientas por estar en el cierre). Escribí la conclusión con lo que ya sabés: qué hiciste, qué resultó y qué falta. Si una prueba no devolvió código 0, no digas que pasó.`
             : system,
-          messages: history,
+          messages: pruneHistory(history),
           tools: closing ? [] : directorMode === "adaptive" && !consultations.length ? [...tools, consultTool] : tools,
           temperature: chain.profile?.temperature ?? config.temperature,
           ...(chain.profile?.maxTokens ? { maxTokens: chain.profile.maxTokens } : {})
@@ -685,7 +691,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
       if (call.name === "artifact.propose_revision" && !calls.some((item) => item.ok && SERVER_READ_CALLS.has(item.name)) && marksSurveyDone(call.args)) {
         const blocked: ToolResult = { ok: false, error: { code: "survey_without_read", message: "No se marca el relevamiento como listo sin la salida de una lectura del servidor (ops.server_read o ssh.read)." } };
         calls.push({ name: call.name, ok: false, code: blocked.error.code });
-        history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(blocked) });
+        history.push({ role: "tool", toolCallId: call.id, name: call.name, content: toolContent(blocked) });
         continue;
       }
       await job.progress(`Usando ${call.name}`, {
@@ -728,10 +734,11 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           break;
         }
       }
-      history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(result) });
+      history.push({ role: "tool", toolCallId: call.id, name: call.name, content: toolContent(result) });
     }
   }
 
+  chain = fastChain;
   // SubQ a veces gasta la vuelta de cierre en razonamiento y devuelve texto vacío.
   // Se reintenta el cierre una vez, sin herramientas, con Gemini primero y poco razonamiento.
   if (!text.trim() && calls.length > 0 && !revision) {
@@ -747,7 +754,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: CLOSE_RETRY_REF, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
           request: {
-            system, messages: history, tools: [], reasoningEffort: "low",
+            system, messages: pruneHistory(history), tools: [], reasoningEffort: "low",
             temperature: chain.profile?.temperature ?? config.temperature,
             ...(chain.profile?.maxTokens ? { maxTokens: chain.profile.maxTokens } : {})
           }
@@ -796,7 +803,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
           request: {
-            system, messages: history, tools: [],
+            system, messages: pruneHistory(history), tools: [],
             temperature: chain.profile?.temperature ?? config.temperature,
             ...(chain.profile?.maxTokens ? { maxTokens: chain.profile.maxTokens } : {})
           }
@@ -835,7 +842,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
           orgId: input.orgId, roomId: room.id, agentId: agent.id, jobId: job.job.id, taskType,
           refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
           request: {
-            system, messages: history, tools,
+            system, messages: pruneHistory(history), tools,
             temperature: chain.profile?.temperature ?? config.temperature,
             ...(chain.profile?.maxTokens ? { maxTokens: chain.profile.maxTokens } : {})
           }
@@ -852,7 +859,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         if (call.name === "artifact.propose_revision" && !readDone() && marksSurveyDone(call.args)) {
           const blocked: ToolResult = { ok: false, error: { code: "survey_without_read", message: "No se marca el relevamiento como listo sin la salida de una lectura del servidor (ops.server_read o ssh.read)." } };
           calls.push({ name: call.name, ok: false, code: blocked.error.code });
-          history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(blocked) });
+          history.push({ role: "tool", toolCallId: call.id, name: call.name, content: toolContent(blocked) });
           continue;
         }
         await job.progress(`Usando ${call.name}`, {
@@ -868,7 +875,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
         if (result.ok && call.name === "artifact.propose_revision" && result.revisionId && (result.data as { changed?: boolean })?.changed) {
           revision = { id: result.revisionId, label: (result.data as { revision?: { label?: string } }).revision?.label ?? null };
         }
-        history.push({ role: "tool", toolCallId: call.id, name: call.name, content: JSON.stringify(result) });
+        history.push({ role: "tool", toolCallId: call.id, name: call.name, content: toolContent(result) });
       }
       if (response.toolCalls.length) {
         const said = await job.memo<ModelStep>("model:server-read-say", async () => {
@@ -879,7 +886,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
             refs: chain.refs, preferredRef: last?.ref, routing, hints, pseudonymizer: pii, forcePseudonymization: forcePii,
             request: {
               system: `${system}\n\nCitá la salida y el código. Si la tool falló, una frase con lo que falta: clave, servidor registrado, host o known_hosts. No marques el relevamiento como listo.`,
-              messages: history, tools: [],
+              messages: pruneHistory(history), tools: [],
               temperature: chain.profile?.temperature ?? config.temperature
             }
           });

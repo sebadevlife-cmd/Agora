@@ -7,6 +7,10 @@ import { requireOrgAdmin } from "./admin.ts";
 export const TASK_TYPES = ["general", "technical", "creative", "analysis", "summarization", "voice"] as const;
 export type TaskType = (typeof TASK_TYPES)[number];
 
+/** Capas de modelo: rápida para tareas simples y resumen; frontera para criterio y análisis. */
+export const MODEL_LAYERS = ["fast", "frontier"] as const;
+export type ModelLayer = (typeof MODEL_LAYERS)[number];
+
 /** Referencia a un modelo: "rules", "<conexión>/<modelo>", "<tipo>[:<modelo>]" o el nombre de un perfil. */
 const ref = z.string().trim().min(1).max(200);
 const profileName = z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,62}$/, "Nombre de perfil inválido (minúsculas, números, - _ .).");
@@ -25,6 +29,11 @@ export const routingSchema = z.object({
   fallbacks: z.array(ref).max(10).default([]),
   profiles: z.record(profileName, profileSchema).default({}),
   taskTypes: z.partialRecord(z.enum(TASK_TYPES), ref).default({}),
+  /** Modelo o perfil por capa. Si falta una capa, se conserva el ruteo existente. */
+  layers: z.object({
+    fast: ref.optional(),
+    frontier: ref.optional()
+  }).strict().default({}),
   agents: z.record(z.uuid(), z.partialRecord(z.enum([...TASK_TYPES, "default"]), ref)).default({}),
   /** Residencia de datos: salas donde no se permite ningún proveedor en la nube. */
   rooms: z.record(z.uuid(), z.object({ localOnly: z.boolean().default(false) })).default({}),
@@ -78,14 +87,25 @@ export interface ChainSelection {
   /** Referencias en orden: primaria, fallbacks propios, fallbacks globales. */
   refs: string[];
   /** De dónde salió la primaria (para la traza). */
-  source: "step" | "agent" | "config" | "task_type" | "default" | "env";
+  source: "step" | "agent" | "config" | "layer" | "task_type" | "default" | "env";
   profile: Profile | null;
 }
 
 /**
+ * Capa de modelo para una tarea. Criterio (técnico, análisis, creativo) o imagen va a
+ * frontera; resumen, voz y general van a rápida. El cierre siempre va a rápida.
+ */
+export function layerFor(taskType: TaskType, options: { closing?: boolean; vision?: boolean } = {}): ModelLayer {
+  if (options.closing) return "fast";
+  if (options.vision) return "frontier";
+  if (taskType === "technical" || taskType === "analysis" || taskType === "creative") return "frontier";
+  return "fast";
+}
+
+/**
  * Precedencia: modelo del paso > ruteo del agente (tipo de tarea, luego default) > modelo de la
- * configuración del agente (si no es el heredado) > ruteo por tipo de tarea > modelo por defecto
- * de la organización > AGENT_DEFAULT_MODEL.
+ * configuración del agente (si no es el heredado) > capa (rápida/frontera) > ruteo por tipo de
+ * tarea > modelo por defecto de la organización > AGENT_DEFAULT_MODEL.
  */
 export function selectChain(routing: RoutingConfig, input: {
   stepModel?: string | null;
@@ -94,12 +114,14 @@ export function selectChain(routing: RoutingConfig, input: {
   configModel?: string | null;
   configModelInherited?: boolean;
   envDefault: string;
+  layer?: ModelLayer | null;
 }): ChainSelection {
   const agentRoutes = input.agentId ? routing.agents[input.agentId] : undefined;
   const picks: Array<[ChainSelection["source"], string | null | undefined]> = [
     ["step", input.stepModel],
     ["agent", agentRoutes?.[input.taskType] ?? agentRoutes?.default],
     ["config", input.configModelInherited ? null : input.configModel],
+    ["layer", input.layer ? routing.layers[input.layer] : null],
     ["task_type", routing.taskTypes[input.taskType]],
     ["default", routing.defaultModel],
     ["env", input.envDefault || "rules"]
