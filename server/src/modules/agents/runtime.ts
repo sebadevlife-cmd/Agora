@@ -461,7 +461,7 @@ async function runAgentInner(runtime: Runtime, job: JobContext, input: AgentRunI
   const fullContext = await buildContext({
     db, actor, room, role, agent, config, instruction: input.instruction, sourceMessage: input.sourceMessage ?? null
   });
-  const sections = delegated ? fullContext.filter(s => ["room", "artifact", "knowledge", "soul"].includes(s.key))
+  const sections = delegated ? fullContext.filter(s => ["room", "artifact", "knowledge", "soul", "org-profile", "org-knowledge"].includes(s.key))
     .map(s => ({ ...s, content: s.content.slice(0, 2500) })) : fullContext;
   const artifactData = sections.find((section) => section.key === "artifact")?.data as RulesHints["artifact"] | undefined;
   const pilot = env.providerEnv.SUBQ_ENABLED === "true";
