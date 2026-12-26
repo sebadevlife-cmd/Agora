@@ -1,4 +1,5 @@
 import { cases } from "./transfer-cases.ts";
+import { deskSnapshot } from "../src/modules/desk/ownership.ts";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { loadRuntimeEnv } from "../src/modules/jobs/env.ts";
 import { runtimeOf, type Runtime } from "../src/modules/jobs/runtime.ts";
@@ -166,6 +167,25 @@ it("mantiene la aprobación y no repite las consultas al reanudar el job", async
   await rt.queue.drain({ignoreDelay:true});
   expect(requests.filter(r=>r.system.startsWith("Analizá únicamente"))).toHaveLength(2);
   expect(await t.db.query("SELECT id FROM message WHERE text='Prueba aprobación local'")).toHaveLength(1);
+});
+
+it("etiqueta al responsable especialista y no da herramientas sensibles a un delegado", async () => {
+  const own = await dispatch("Diseñá un cartel de Transfer");
+  expect(own.jobs[0]!.agent_id).toBe(director);
+  const directorTools = requests[0]!.tools.map(t => t.name);
+  expect(directorTools).toContain("vault.request_secret");
+  expect(directorTools).toContain("room.panel");
+  requests.length = 0;
+  const delegated = await dispatch("@Clara, diseñá otra versión del cartel");
+  expect(delegated.jobs[0]!.agent_id).toBe(t.seed.agents.clara);
+  const claraTools = requests.at(-1)!.tools.map(t => t.name);
+  expect(claraTools).not.toContain("vault.request_secret");
+  expect(claraTools).not.toContain("room.panel");
+  expect(claraTools).not.toContain("llm.ask_credential");
+  expect(claraTools).toContain("knowledge.search");
+  const desk = await deskSnapshot(t.db, room);
+  const task = desk.tasks.find(item => item.owner?.id === t.seed.agents.clara && /otra versión del cartel/i.test(item.title));
+  expect(task?.owner).toMatchObject({ type: "agent", kind: "agent_specialist" });
 });
 
 // Ejecutamos el flujo completo, sin usar modelos ni servicios externos.

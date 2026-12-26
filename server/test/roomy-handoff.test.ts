@@ -221,7 +221,11 @@ describe("Roomy etapa 4: mover trabajo sin despertar agentes", () => {
     const handoffDone = await confirmAndExecute(seba, handoffConfirmation.id, handoffConfirmation.payloadHash);
     expect(handoffDone.statusCode).toBe(200);
     const handoff = handoffDone.json().result.handoff;
-    expect(handoff).toMatchObject({ fromRoomId: formaId, toRoomId: productoId });
+    expect(handoff).toMatchObject({ fromRoomId: formaId, toRoomId: productoId, scope: null });
+    expect(handoff.request).toMatchObject({
+      requestId: handoff.id, fromUserId: t.seed.users.seba, fromRoomId: formaId, toRoomId: productoId,
+      via: "roomy", intent: "[roomy-test] Paso el tema de producto al equipo de Producto."
+    });
     expect(handoff.message.text).toContain("Roomy (en nombre de ");
     expect(handoff.message.text).toContain("Handoff desde Lanzamiento Forma");
     expect(handoff.message.text).toContain("[roomy-test] Paso el tema de producto");
@@ -229,6 +233,12 @@ describe("Roomy etapa 4: mover trabajo sin despertar agentes", () => {
     expect((await seba.get(`/rooms/${productoId}/messages`)).json().messages).toHaveLength(productoBefore + 1);
     const [handoffRow] = await t.db.query<{ from_room_id: string; to_room_id: string; message_id: string }>("SELECT from_room_id, to_room_id, message_id FROM roomy_handoff WHERE id = $1", [handoff.id]);
     expect(handoffRow).toMatchObject({ from_room_id: formaId, to_room_id: productoId, message_id: handoff.message.id });
+    const [requestRow] = await t.db.query<{ request_id: string; status: string; result_summary: string; intent: string }>(
+      "SELECT request_id, status, result_summary, request->>'intent' AS intent FROM roomy_handoff WHERE id = $1", [handoff.id]);
+    expect(requestRow).toMatchObject({
+      request_id: handoff.id, status: "received", result_summary: "",
+      intent: "[roomy-test] Paso el tema de producto al equipo de Producto."
+    });
     expect(handoffDone.json().action).toMatchObject({ status: "executed", targetType: "handoff", targetId: handoff.id });
 
     expect(await countJobs()).toBe(jobsBefore);
@@ -285,15 +295,41 @@ it.each(["classic","adaptive"] as const)("el handoff confirmado vuelve sólo al 
   await triggerOf(rt).pollOnce();
   await rt.queue.drain({ignoreDelay:true});
   await triggerOf(rt).pollOnce();
-  const events = await t.db.query<{user_id:string;metadata:{phase:string}}>(
+  const events = await t.db.query<{user_id:string;metadata:{phase:string;dispatch?:{state:string;requestId:string;roomId:string;taskId?:string;owner?:{kind:string;name:string};summary:string}}}>(
     "SELECT user_id,metadata FROM roomy_message WHERE metadata->>'sourceId'=$1 ORDER BY created_at", [source.id]);
   expect(events.map(e=>e.metadata.phase)).toEqual(["running","done"]);
   expect(events.every(e=>e.user_id===t.seed.users.seba)).toBe(true);
+  const dispatched = events.at(-1)!.metadata.dispatch!;
+  expect(dispatched).toMatchObject({ state: "done", roomId: productoId });
+  expect(dispatched.requestId).toBeTruthy();
+  if (mode === "classic") {
+    expect(dispatched.taskId).toBeTruthy();
+    expect(dispatched.owner?.kind).toBe("agent_specialist");
+  }
+  expect(dispatched.summary.length).toBeGreaterThan(0);
+  const [handoffRow] = await t.db.query<{ status: string; result_summary: string; request_id: string }>(
+    "SELECT status, result_summary, request_id FROM roomy_handoff WHERE message_id=$1", [source.id]);
+  expect(handoffRow).toMatchObject({ status: "done", request_id: dispatched.requestId });
+  expect(handoffRow!.result_summary.length).toBeGreaterThan(0);
   if (mode === "adaptive") {
     expect(await t.db.query("SELECT id FROM job WHERE payload->>'messageId'=$1 AND payload->>'directorMode'='adaptive'",[source.id])).toHaveLength(1);
     delete rt.env.directorPilot;
   }
   expect(await t.db.query("SELECT 1 FROM desk_task WHERE room_id=$1 AND owner_type='agent' AND title=$2", [productoId,"Prepará el borrador de producto"])).toHaveLength(1);
+});
+
+it("pide precisión antes de proponer un handoff ambiguo", async () => {
+  const { runtimeOf } = await import("../src/modules/jobs/runtime.ts");
+  const { triggerOf } = await import("../src/modules/agents/module.ts");
+  const rt = runtimeOf(t.app.agora);
+  await triggerOf(rt).pollOnce();
+  await enable("seba");
+  pendingCalls = [{ name: "handoffs.propose", args: { toRoomId: productoId, summary: "Pasá eso." } }];
+  const response = await seba.post("/roomy/me/messages", { text: "Pasale eso a Producto." });
+  expect(response.statusCode).toBe(200);
+  expect(response.json().message.body).toContain("handoff_ambiguous");
+  expect((await listConfirmations(seba)).filter((item) => item.actionType === "handoff.propose")).toHaveLength(0);
+  expect(await t.db.query("SELECT 1 FROM roomy_handoff WHERE summary = 'Pasá eso.'")).toHaveLength(0);
 });
 
 it("al alcanzar max_cost avisa a la sala y a Roomy sin delegar", async () => {
